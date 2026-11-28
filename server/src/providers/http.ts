@@ -119,12 +119,15 @@ async function readBoundedJson(response: Response, maxBytes: number, controller:
 export async function fetchProvider(id: string, url: string, opts: {
   timeoutMs?: number; as?: 'json' | 'text'; headers?: Record<string, string>;
   jsonRpc?: { request: object; maxResponseBytes: number; decode: (reply: unknown) => unknown };
+  maxJsonBytes?: number;
+  rejectRedirects?: boolean;
 } = {}): Promise<any> {
   const info = registry.get(id);
   if (!info) throw new ProviderError(id, 'unregistered provider');
   if (config.offline) throw new ProviderError(id, 'offline mode');
-  if (opts.jsonRpc && (!Number.isSafeInteger(opts.jsonRpc.maxResponseBytes) || opts.jsonRpc.maxResponseBytes <= 0))
-    throw new ProviderError(id, 'invalid JSON-RPC byte limit');
+  const maxBytes = opts.jsonRpc?.maxResponseBytes ?? opts.maxJsonBytes;
+  if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || opts.as === 'text'))
+    throw new ProviderError(id, 'invalid JSON byte limit');
   // Checked before rate limiting or health accounting: a refused destination is a code defect, not a provider outage.
   const denial = providerDestinationDenial(id, url);
   if (denial) throw new ProviderError(id, denial);
@@ -145,7 +148,7 @@ export async function fetchProvider(id: string, url: string, opts: {
     // Redirects are followed manually so every hop is checked against the same allowlist.
     let res = await fetch(url, init), target = new URL(url);
     for (let hop = 0; REDIRECT.has(res.status); hop++) {
-      if (opts.jsonRpc) throw new ProviderError(id, 'JSON-RPC redirect refused', res.status);
+      if (opts.jsonRpc || opts.rejectRedirects) throw new ProviderError(id, 'redirect refused', res.status);
       const location = res.headers.get('location');
       if (!location || hop >= MAX_REDIRECTS) throw new ProviderError(id, 'redirect refused (missing location or too many hops)', res.status);
       target = new URL(location, target);
@@ -163,8 +166,9 @@ export async function fetchProvider(id: string, url: string, opts: {
       throw Object.assign(new ProviderError(id, 'HTTP 404 (resource not found)', 404), { resourceMiss: true });
     }
     if (!res.ok) throw new ProviderError(id, `HTTP ${res.status}`, res.status);
-    const body = opts.jsonRpc ? opts.jsonRpc.decode(await readBoundedJson(res, opts.jsonRpc.maxResponseBytes, ctl))
+    const raw = maxBytes !== undefined ? await readBoundedJson(res, maxBytes, ctl)
       : opts.as === 'text' ? await res.text() : await res.json();
+    const body = opts.jsonRpc ? opts.jsonRpc.decode(raw) : raw;
     const ms = performance.now() - t0;
     record(`provider.${id}`, ms);
     const prev = info.status;

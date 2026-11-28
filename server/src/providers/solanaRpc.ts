@@ -1,5 +1,5 @@
 import { fetchProvider, ProviderError, registerProvider, setRateLimit } from './http.js';
-import { isSolanaAddress } from './solanaAddress.js';
+import { isSolanaAddress, SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from './solanaAddress.js';
 
 const SOURCE = 'solana_rpc_mint';
 const ENDPOINT = 'https://api.mainnet-beta.solana.com/';
@@ -14,8 +14,6 @@ registerProvider({
 });
 setRateLimit(SOURCE, 12);
 
-const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 const RESTRICTIVE_EXTENSIONS = new Set(['transferFeeConfig', 'transferHook', 'permanentDelegate', 'nonTransferable',
   'defaultAccountState', 'confidentialTransferMint', 'pausableConfig', 'pausable', 'transferFeeAmount']);
 
@@ -36,7 +34,7 @@ const asObject = (value: unknown): Record<string, unknown> | null =>
 function assessMint(mintAddress: string, value: unknown, slot: number, checkedAt: number): MintObservation {
   const base = { mintAddress, commitment: 'finalized' as const, slot, checkedAt };
   const account = asObject(value);
-  const program = account?.owner === TOKEN_PROGRAM ? 'SPL_TOKEN' : account?.owner === TOKEN_2022_PROGRAM ? 'TOKEN_2022' : null;
+  const program = account?.owner === SPL_TOKEN_PROGRAM_ID ? 'SPL_TOKEN' : account?.owner === TOKEN_2022_PROGRAM_ID ? 'TOKEN_2022' : null;
   const result = (status: MintObservation['status'], reasons: string[]): MintObservation => ({ ...base, status, program, reasons });
   if (!account) return result('UNVERIFIED', ['MINT_ACCOUNT_MISSING_OR_INVALID']);
   if (!program || account.executable === true) return result('BLOCKED', ['MINT_ACCOUNT_OWNER_OR_TYPE_UNSAFE']);

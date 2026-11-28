@@ -92,6 +92,32 @@ test('FAST and DEEP inspect existing research without changing execution mode', 
   await expect(page.getByText('Market candles unavailable')).toBeVisible();
 });
 
+test('FAST labels finalized samples and indicative quotes without changing execution mode', async () => {
+  await page.route('**/api/choice/dual/status', async (route) => {
+    const now = Date.now();
+    await route.fulfill({ json: {
+      tradingAuthority: false,
+      fast: { stale: false, result: { sourceAsOf: now - 500, candidates: [{
+        symbol: 'FIXTURE', chainId: 'solana', pairAddress: 'fixture-pool', ageMs: 30_000,
+        liquidityUsd: 150_000, safetyStatus: 'HIGH_RISK', reasons: ['UNVERIFIED_SELL_EXECUTION'],
+        routeObservation: { status: 'OBSERVED', observedAt: now - 100, expiresAt: now + 30_000,
+          quote: { buy: { inputAmount: '1000000' }, sell: { minimumOutputAmount: '985000' } } },
+        swapObservation: { status: 'INCOMPLETE', sample: { sampledAt: now - 100, swaps: [{ side: 'buy' }] } },
+      }] } },
+      deep: { symbol: null, stale: true, error: null, result: null },
+    } });
+  });
+  try {
+    await page.goto('/autopilot');
+    await expect(page.getByText('Raydium mint route')).toBeVisible();
+    await expect(page.getByText('985000 lamports minimum quoted return on 1000000 in', { exact: false })).toBeVisible();
+    await expect(page.getByText('Quote only · sell simulation pending')).toBeVisible();
+    await expect(page.getByText('Finalized Pump.fun swaps')).toBeVisible();
+    await expect(page.getByText('1 verified · bounded sample', { exact: false })).toContainText('incomplete');
+    await expect(page.locator('.mode')).toHaveText('READ-ONLY');
+  } finally { await page.unroute('**/api/choice/dual/status'); }
+});
+
 test('DEEP switches between instrument evidence without granting execution authority', async () => {
   const statusPath = '**/api/choice/dual/status';
   const snapshot = (symbol: string, funding: number, openInterest: number, bullish: number, stale = false) => {

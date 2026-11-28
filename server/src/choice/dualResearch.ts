@@ -3,7 +3,8 @@ import { analyzeChart, type ChartReport } from '../chart/analysis.js';
 import { analyzeDeepScenarios, type DeepScenarioAnalysis } from '../chart/scenarios.js';
 import { buildDirectionForecast, type DirectionForecast } from '../ditas/directionForecast.js';
 import { FeatureEngine } from '../features/indicators.js';
-import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FlinPreparation } from '../market/flinQueue.js';
+import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FastRouteObservation, type FastSwapObservation,
+  type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
 import { INTERVAL_MS } from '../market/types.js';
 import type { DexPair } from '../providers/dexscreener.js';
 import { futuresResearchInstrumentId, type FuturesMarketContext, type FuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
@@ -27,23 +28,27 @@ export interface FastResearchResult {
     chainId: string; pairAddress: string; mintAddress: string; symbol: string;
     ageMs: number | null; liquidityUsd: number; safetyStatus: string;
     knownQuote: boolean; mintObservation: MintObservation | null;
+    routeObservation: FastRouteObservation | null;
+    swapObservation: FastSwapObservation | null;
     eligibleForAutomation: false; reasons: string[];
   }>;
 }
 
 /** Actual DEX discovery state + canonical safety function. Not a new scanner or signer. */
 export function assessFastMemecoinResearch(pairs: readonly DexPair[], sourceAsOf: number, nowTs = Date.now()): FastResearchResult {
-  return describeFastPreparation(prepareFlinDexSnapshot(pairs, sourceAsOf, nowTs), new Map(), 'NOT_CHECKED');
+  return describeFastPreparation(prepareFlinDexSnapshot(pairs, sourceAsOf, nowTs), { mints: new Map() }, 'NOT_CHECKED');
 }
 
-export function describeFastPreparation(prepared: FlinPreparation, mints: ReadonlyMap<string, MintObservation>,
+export function describeFastPreparation(prepared: FlinPreparation, evidence: FlinPreparationEvidence,
   mintSourceStatus: FastResearchResult['mintSourceStatus']): FastResearchResult {
-  const candidates = prepared.candidates.slice(0, 200).map(({ pair, knownQuote, safety }) => {
-    const mintObservation = mints.get(pair.baseAddress) ?? null;
+  const candidates = prepared.candidates.slice(0, 200).map(({ id, pair, knownQuote, safety }) => {
+    const mintObservation = evidence.mints.get(pair.baseAddress) ?? null;
     return {
       chainId: pair.chainId, pairAddress: pair.pairAddress, mintAddress: pair.baseAddress,
       symbol: pair.baseSymbol, ageMs: prepared.observedAt - pair.pairCreatedAt!, liquidityUsd: pair.liquidityUsd,
       knownQuote, mintObservation, safetyStatus: mintObservation?.status === 'BLOCKED' ? 'REJECTED' : safety.status,
+      routeObservation: evidence.route?.mintAddress === pair.baseAddress ? evidence.route.observation : null,
+      swapObservation: evidence.swaps?.candidateId === id ? evidence.swaps.observation : null,
       eligibleForAutomation: false as const,
       reasons: [...safety.reasons, ...(mintObservation?.reasons ?? []),
         ...(!knownQuote ? ['SOLANA_QUOTE_MINT_UNVERIFIED'] : []),

@@ -1,8 +1,12 @@
 import { market } from '../market/store.js';
 import { isDbOpen } from '../db/db.js';
-import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult } from '../market/flinQueue.js';
+import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
+  type FastRouteObservation, type FastSwapObservation, type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
 import { fetchFuturesResearchSnapshot, futuresResearchInstrumentId, FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
 import { fetchFinalizedMintObservations, MAX_FAST_MINTS_PER_PASS, type MintObservation } from '../providers/solanaRpc.js';
+import { FAST_ROUTE_QUOTE_MAX_AGE_MS, fetchFastRoundTripQuote } from '../providers/raydiumQuote.js';
+import { fetchFinalizedPumpSwapSample } from '../providers/solanaPumpSwaps.js';
+import { WRAPPED_SOL_MINT } from '../providers/solanaAddress.js';
 import {
   describeFastPreparation, FAST_RESEARCH_MAX_AGE_MS, reconstructDeepFuturesResearch,
   type FastResearchResult, type DeepFuturesResearchResult,
@@ -16,6 +20,10 @@ import {
 const DEEP_POLL_MS = 5 * 60_000;
 export const DEEP_RESEARCH_MAX_AGE_MS = 20 * 60_000;
 type FuturesReader = typeof fetchFuturesResearchSnapshot;
+interface FastReaders {
+  route?: typeof fetchFastRoundTripQuote;
+  swaps?: typeof fetchFinalizedPumpSwapSample;
+}
 
 let fast: FastResearchResult | null = null;
 let fastCheckedAt = 0;
@@ -72,12 +80,61 @@ export function dualResearchStatus(now = Date.now()): DualResearchRuntimeStatus 
     || now < fast.sourceAsOf || now - fast.sourceAsOf > FAST_RESEARCH_MAX_AGE_MS;
   return {
     version: 'dual-runtime-v1', tradingAuthority: false, backgroundRunning: running,
-    fast: { checkedAt: fastCheckedAt, stale: fastStale, result: fast, launchIntake: fastIntake },
+    fast: { checkedAt: fastCheckedAt, stale: fastStale, result: fast && {
+      ...fast, candidates: fast.candidates.map((candidate) => {
+        const route = candidate.routeObservation;
+        if (!route || (now >= route.observedAt && now < route.expiresAt)) return candidate;
+        return { ...candidate, routeObservation: { ...route, status: 'STALE', quote: null } };
+      }),
+    }, launchIntake: fastIntake },
     deep: deepStatus(latestDeepSymbol, now),
     deepInstruments: FUTURES_RESEARCH_SYMBOLS.map((symbol) => ({
       instrumentId: futuresResearchInstrumentId(symbol), ...deepStatus(symbol, now),
     })),
   };
+}
+
+async function observeQuote(mintAddress: string, sourceAsOf: number,
+  read: typeof fetchFastRoundTripQuote, now: () => number): Promise<FastRouteObservation> {
+  const attemptedAt = now();
+  const expiresAt = attemptedAt + FAST_ROUTE_QUOTE_MAX_AGE_MS;
+  try {
+    const quote = await read(mintAddress);
+    if (!quote) return { observedAt: attemptedAt, expiresAt, status: 'NO_ROUTE', quote: null };
+    if (quote.mintAddress === mintAddress && quote.checkedAt >= sourceAsOf && quote.completedAt >= quote.checkedAt &&
+        quote.completedAt <= Date.now() && Date.now() - quote.checkedAt <= FAST_ROUTE_QUOTE_MAX_AGE_MS) {
+      return { observedAt: quote.checkedAt, expiresAt: quote.checkedAt + FAST_ROUTE_QUOTE_MAX_AGE_MS, status: 'OBSERVED', quote };
+    }
+  } catch { /* Provider health records transport errors. The candidate retains its original restrictions. */ }
+  return { observedAt: attemptedAt, expiresAt, status: 'UNAVAILABLE', quote: null };
+}
+
+async function observeSwaps(query: Parameters<typeof fetchFinalizedPumpSwapSample>[0], sourceAsOf: number,
+  read: typeof fetchFinalizedPumpSwapSample): Promise<FastSwapObservation> {
+  try {
+    const sample = await read(query);
+    if (sample.mintAddress === query.mintAddress && sample.poolAddress === query.poolAddress &&
+        sample.quoteAddress === query.quoteAddress && sample.sampledAt >= sourceAsOf && sample.sampledAt <= Date.now()) {
+      return { status: sample.status, sample };
+    }
+  } catch { /* Keep an unavailable observation instead of marking the cohort as empty. */ }
+  return { status: 'UNAVAILABLE', sample: null };
+}
+
+function collectFastObservations(prepared: FlinPreparation, mints: ReadonlyMap<string, MintObservation>,
+  readers: FastReaders, now: () => number): Promise<FlinPreparationEvidence> | undefined {
+  const eligibleRoute = prepared.candidates.find(({ pair, safety, knownQuote }) =>
+    knownQuote && !safety.hardLaunchRisk && mints.get(pair.baseAddress)?.status === 'MINT_CHECKS_PASSED');
+  const pumpPool = prepared.candidates.find(({ pair }) => pair.dexId === 'pumpfun' && pair.quoteAddress === WRAPPED_SOL_MINT);
+  if (!eligibleRoute && !pumpPool) return;
+  return Promise.all([
+    eligibleRoute && observeQuote(eligibleRoute.pair.baseAddress, prepared.sourceAsOf, readers.route ?? fetchFastRoundTripQuote, now),
+    pumpPool && observeSwaps({ mintAddress: pumpPool.pair.baseAddress, poolAddress: pumpPool.pair.pairAddress, quoteAddress: WRAPPED_SOL_MINT },
+      prepared.sourceAsOf, readers.swaps ?? fetchFinalizedPumpSwapSample),
+  ]).then(([route, swaps]) => ({ mints,
+    ...(eligibleRoute && route ? { route: { mintAddress: eligibleRoute.pair.baseAddress, observation: route } } : {}),
+    ...(pumpPool && swaps ? { swaps: { candidateId: pumpPool.id, observation: swaps } } : {}),
+  }));
 }
 
 /**
@@ -90,6 +147,7 @@ export async function runDualResearchPass(
   now = Date.now(),
   stillCurrent: () => boolean = () => true,
   mintReader = fetchFinalizedMintObservations,
+  fastReaders: FastReaders = {},
 ): Promise<DualResearchRuntimeStatus> {
   if (!Number.isSafeInteger(now) || now <= 0) throw new Error('INVALID_DUAL_RESEARCH_TIME');
   if (running || process.env.MIA_DUAL_RESEARCH === '0' || !stillCurrent()) return dualResearchStatus(now);
@@ -118,18 +176,25 @@ export async function runDualResearchPass(
           } catch { mintSourceStatus = 'UNAVAILABLE'; }
         }
         if (stillCurrent() && market.dexFetchedAt === sourceAsOf) {
+          let evidence: FlinPreparationEvidence = { mints };
+          const observations = observedNow() <= prepared.expiresAt ? collectFastObservations(prepared, mints, fastReaders, observedNow) : undefined;
+          if (observations) evidence = await observations;
           const finishedAt = observedNow();
           if (prepared.status === 'OK' && finishedAt > prepared.expiresAt) {
             prepared = prepareFlinDexSnapshot([], sourceAsOf, finishedAt);
             mints.clear();
+            evidence = { mints };
             mintSourceStatus = 'NOT_CHECKED';
           }
           // The generation is checked again under the existing FLIN write lock.
-          const intake = isDbOpen() ? persistFlinPreparation(prepared, mints, stillCurrent) : null;
-          if (stillCurrent()) {
-            fastIntake = intake;
-            fast = describeFastPreparation(prepared, mints, mintSourceStatus);
-            fastCheckedAt = now;
+          if (stillCurrent() && market.dexFetchedAt === sourceAsOf) {
+            const isCurrent = () => stillCurrent() && market.dexFetchedAt === sourceAsOf;
+            const intake = isDbOpen() ? persistFlinPreparation(prepared, evidence, isCurrent) : null;
+            if (isCurrent()) {
+              fastIntake = intake;
+              fast = describeFastPreparation(prepared, evidence, mintSourceStatus);
+              fastCheckedAt = now;
+            }
           }
         }
       }

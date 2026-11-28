@@ -15,6 +15,14 @@ type Candidate = {
   safetyStatus: string;
   knownQuote?: boolean;
   mintObservation?: { status: string; slot: number; checkedAt: number } | null;
+  routeObservation?: {
+    observedAt: number; expiresAt: number; status: 'OBSERVED' | 'NO_ROUTE' | 'UNAVAILABLE' | 'STALE';
+    quote: { buy: { inputAmount: string }; sell: { minimumOutputAmount: string } } | null;
+  } | null;
+  swapObservation?: {
+    status: 'OBSERVED' | 'NO_VERIFIED_SWAPS' | 'INCOMPLETE' | 'UNAVAILABLE';
+    sample: { sampledAt: number; swaps: Array<{ side: 'buy' | 'sell' }> } | null;
+  } | null;
   reasons: string[];
 };
 type FastResult = { sourceAsOf: number; candidates: Candidate[]; mintSourceStatus?: 'NOT_CHECKED' | 'OBSERVED' | 'UNAVAILABLE' };
@@ -231,6 +239,9 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
   const candidates = (result?.candidates ?? []).filter((item) => item.chainId === 'solana');
   const candidate = follow ? candidates[0] : candidates.find((item) => pairKey(item) === selected);
   const pair = candidate ? snapshot?.pairs.find((item) => pairKey(item) === pairKey(candidate)) : undefined;
+  const route = candidate?.routeObservation;
+  const quote = route?.status === 'OBSERVED' && route.observedAt <= Date.now() && Date.now() < route.expiresAt ? route.quote : null;
+  const swaps = candidate?.swapObservation;
   return <>
     <Card title="FAST market view" className="mia-market-chart" right={<label className="mia-follow">
       <input type="checkbox" checked={follow} onChange={(event) => {
@@ -249,6 +260,15 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
         <dt>Safety evidence</dt><dd><Badge v={candidate.safetyStatus} /></dd>
         {candidate.mintObservation && <>
           <dt>Finalized mint check</dt><dd><Badge v={candidate.mintObservation.status} /> · Slot {fmt.num(candidate.mintObservation.slot, 0)}</dd>
+        </>}
+        {route && <>
+          <dt>Raydium mint route</dt><dd>{quote ? `${quote.sell.minimumOutputAmount} lamports minimum quoted return on ${quote.buy.inputAmount} in`
+            : route.status === 'NO_ROUTE' && Date.now() < route.expiresAt ? 'No route found for the probe'
+              : route.status === 'UNAVAILABLE' && Date.now() < route.expiresAt ? 'Quote unavailable' : 'Quote expired'}<br />Quote only · sell simulation pending</dd>
+        </>}
+        {swaps && <>
+          <dt>Finalized Pump.fun swaps</dt><dd>{swaps.sample ? <>{swaps.sample.swaps.length} verified · bounded sample {swaps.status === 'INCOMPLETE' && '· incomplete'} · <Freshness at={swaps.sample.sampledAt} /></>
+            : 'Sample unavailable'}</dd>
         </>}
       </dl>}
       <div className="mia-chart-empty">

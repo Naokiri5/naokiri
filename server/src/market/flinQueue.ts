@@ -2,6 +2,8 @@ import { all, get, J, run, tx } from '../db/db.js';
 import type { DexPair } from '../providers/dexscreener.js';
 import { isKnownSolanaQuote, isSolanaAddress } from '../providers/solanaAddress.js';
 import type { MintObservation } from '../providers/solanaRpc.js';
+import type { FastRoundTripQuote } from '../providers/raydiumQuote.js';
+import type { FinalizedPumpSwapSample } from '../providers/solanaPumpSwaps.js';
 import { assessDexPair } from '../safety/safety.js';
 
 /**
@@ -56,6 +58,24 @@ export interface FlinPreparation {
   truncated: boolean;
 }
 
+export interface FastRouteObservation {
+  observedAt: number;
+  expiresAt: number;
+  status: 'OBSERVED' | 'NO_ROUTE' | 'UNAVAILABLE' | 'STALE';
+  quote: FastRoundTripQuote | null;
+}
+
+export interface FastSwapObservation {
+  status: FinalizedPumpSwapSample['status'] | 'UNAVAILABLE';
+  sample: FinalizedPumpSwapSample | null;
+}
+
+export interface FlinPreparationEvidence {
+  mints: ReadonlyMap<string, MintObservation>;
+  route?: { mintAddress: string; observation: FastRouteObservation };
+  swaps?: { candidateId: string; observation: FastSwapObservation };
+}
+
 /** Prepare one bounded Solana cohort from the canonical discovery snapshot. */
 export function prepareFlinDexSnapshot(
   pairs: readonly DexPair[], sourceAsOf: number, now = Date.now(),
@@ -87,7 +107,7 @@ export function prepareFlinDexSnapshot(
   return { ...source, candidates, truncated: ordered.length > FLIN_MAX_BATCH, status: 'OK' };
 }
 
-export function persistFlinPreparation(prepared: FlinPreparation, mints: ReadonlyMap<string, MintObservation>,
+export function persistFlinPreparation(prepared: FlinPreparation, evidence: FlinPreparationEvidence,
   stillCurrent: () => boolean = () => true): FlinIntakeResult {
   const { sourceAsOf, observedAt, expiresAt, status, candidates, truncated } = prepared;
   const basic = { source: 'DEX_PROFILE_OBSERVATION' as const, tradingAuthority: false as const, sourceAsOf, status, truncated };
@@ -95,7 +115,9 @@ export function persistFlinPreparation(prepared: FlinPreparation, mints: Readonl
   if (candidates.length) tx(() => {
     if (!stillCurrent()) return;
     for (const { id, pair, safety, knownQuote } of candidates) {
-      const mint = mints.get(pair.baseAddress) ?? null;
+      const mint = evidence.mints.get(pair.baseAddress) ?? null;
+      const route = evidence.route?.mintAddress === pair.baseAddress ? evidence.route.observation : null;
+      const swaps = evidence.swaps?.candidateId === id ? evidence.swaps.observation : null;
       const state: FlinResearchState = safety.hardLaunchRisk || mint?.status === 'BLOCKED' ? 'REJECTED' : 'QUARANTINED';
       if (state === 'REJECTED') rejected++;
       const reason = mint?.status === 'BLOCKED' ? 'ONCHAIN_MINT_RESTRICTION'
@@ -113,7 +135,7 @@ export function persistFlinPreparation(prepared: FlinPreparation, mints: Readonl
         state=excluded.state,reason=excluded.reason,evidence_json=excluded.evidence_json`,
         id, pair.baseAddress, pair.pairAddress, pair.pairCreatedAt!, observedAt, sourceAsOf,
         state, reason, J({ source: 'DEX_PROFILE_OBSERVATION', safety, liquidityUsd: pair.liquidityUsd, volume1h: pair.volume1h,
-          quoteAddress: pair.quoteAddress ?? null, knownQuote, expiresAt, mint }),
+          quoteAddress: pair.quoteAddress ?? null, knownQuote, expiresAt, mint, route, swaps }),
       );
       if (existing) updated++; else newCandidates++;
     }
@@ -123,7 +145,7 @@ export function persistFlinPreparation(prepared: FlinPreparation, mints: Readonl
 
 /** Reobserving the same source cannot replace evidence or refresh the age of a candidate. */
 export function ingestFlinDexSnapshot(pairs: readonly DexPair[], sourceAsOf: number, now = Date.now()): FlinIntakeResult {
-  return persistFlinPreparation(prepareFlinDexSnapshot(pairs, sourceAsOf, now), new Map());
+  return persistFlinPreparation(prepareFlinDexSnapshot(pairs, sourceAsOf, now), { mints: new Map() });
 }
 
 export function flinQueueStatus(limit = 10) {
