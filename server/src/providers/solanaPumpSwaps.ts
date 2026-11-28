@@ -55,6 +55,7 @@ export interface FinalizedPumpSwapSample extends PumpSwapQuery {
 }
 
 type SignatureEntry = { signature: string; slot: number; blockTime: number | null; succeeded: boolean };
+type CheckedTransaction = { swaps: FinalizedPumpSwap[]; incomplete: boolean };
 const object = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const positiveInteger = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -160,7 +161,7 @@ function matchingTransfer(inner: unknown, index: number, accounts: readonly stri
   return matches.length === 1 ? matches[0] : null;
 }
 
-function decodeTransaction(value: unknown, entry: SignatureEntry, query: PumpSwapQuery): FinalizedPumpSwap[] {
+function decodeTransaction(value: unknown, entry: SignatureEntry, query: PumpSwapQuery): CheckedTransaction {
   const result = object(value);
   const tx = object(result?.transaction);
   const message = object(tx?.message);
@@ -176,30 +177,37 @@ function decodeTransaction(value: unknown, entry: SignatureEntry, query: PumpSwa
   const logs = directTradeLogs(meta.logMessages, instructions);
   if (!logs) throw new ProviderError(SOURCE, 'unverified finalized invocation trace');
   const swaps: FinalizedPumpSwap[] = [];
-  for (const [instructionIndex, events] of logs) {
-    const ix = object(instructions[instructionIndex]);
-    const data = decodeSolanaBase58(ix?.data, 40);
+  let incomplete = false;
+  for (const [instructionIndex, instruction] of instructions.entries()) {
+    const ix = object(instruction);
+    if (ix?.programId !== PUMP_PROGRAM) continue;
+    const data = decodeSolanaBase58(ix.data, 40);
     const discriminant = data?.subarray(0, 8);
-    const isBuy = data?.length === 25 && data[24] <= 1 && discriminant?.equals(BUY_V2);
-    const isSell = data?.length === 24 && discriminant?.equals(SELL_V2);
-    const side = isBuy ? 'buy' : isSell ? 'sell' : null;
-    const accounts = ix?.accounts;
-    if (!side || events.length !== 1 || !Array.isArray(accounts) || accounts.length < 15 || accounts.length > 64 ||
-        !accounts.every(isSolanaAddress) || accounts[1] !== query.mintAddress || accounts[2] !== query.quoteAddress ||
-        (accounts[3] !== SPL_TOKEN_PROGRAM_ID && accounts[3] !== TOKEN_2022_PROGRAM_ID) || accounts[10] !== query.poolAddress || accounts[11] === accounts[14]) continue;
+    const side = discriminant?.equals(BUY_V2) ? 'buy' : discriminant?.equals(SELL_V2) ? 'sell' : null;
+    const accounts = ix.accounts;
+    if (!side || !Array.isArray(accounts) || accounts[1] !== query.mintAddress || accounts[2] !== query.quoteAddress || accounts[10] !== query.poolAddress) continue;
+    const events = logs.get(instructionIndex);
+    const validData = side === 'buy' ? data?.length === 25 && data[24] <= 1 : data?.length === 24;
+    if (!validData || events?.length !== 1 || accounts.length < 15 || accounts.length > 64 || !accounts.every(isSolanaAddress) ||
+        (accounts[3] !== SPL_TOKEN_PROGRAM_ID && accounts[3] !== TOKEN_2022_PROGRAM_ID) || accounts[11] === accounts[14]) {
+      incomplete = true;
+      continue;
+    }
     const participant = accounts[13];
-    if (!accountKeys.some((key) => { const signer = object(key); return signer?.pubkey === participant && signer.signer === true; })) continue;
+    if (!accountKeys.some((key) => { const signer = object(key); return signer?.pubkey === participant && signer.signer === true; })) {
+      incomplete = true;
+      continue;
+    }
     const amounts = readTradeEvent(events[0], query.mintAddress, participant, side, entry.blockTime);
-    if (!amounts) continue;
-    const baseDecimals = matchingTransfer(meta.innerInstructions, instructionIndex, accounts, side, amounts.baseAmountAtomic);
-    if (baseDecimals === null) continue;
+    const baseDecimals = amounts ? matchingTransfer(meta.innerInstructions, instructionIndex, accounts, side, amounts.baseAmountAtomic) : null;
+    if (!amounts || baseDecimals === null) { incomplete = true; continue; }
     swaps.push({
       ...query, ...amounts, eventId: `${entry.signature}:${instructionIndex}`, signature: entry.signature,
       slot: entry.slot, instructionIndex, eventTimeMs: entry.blockTime * 1000, side, participant, baseDecimals,
       quoteDecimals: 9, commitment: 'finalized', tradingAuthority: false,
     });
   }
-  return swaps;
+  return { swaps, incomplete };
 }
 
 /** Sample only recent finalized signatures mentioning the exact requested Pump bonding curve. */
@@ -216,7 +224,7 @@ export async function fetchFinalizedPumpSwapSample(query: PumpSwapQuery): Promis
   } });
   const selected = page.filter((entry) => entry.succeeded && entry.blockTime !== null &&
     entry.blockTime * 1000 >= sampledAt - LOOKBACK_MS).slice(0, TRANSACTION_LIMIT);
-  const replies = await Promise.allSettled(selected.map(async (entry, index): Promise<FinalizedPumpSwap[]> => {
+  const replies = await Promise.allSettled(selected.map(async (entry, index): Promise<CheckedTransaction> => {
     const id = index + 2;
     return fetchProvider(SOURCE, ENDPOINT, { timeoutMs: 3_000, jsonRpc: {
       request: { jsonrpc: '2.0', id, method: 'getTransaction',
@@ -225,9 +233,10 @@ export async function fetchFinalizedPumpSwapSample(query: PumpSwapQuery): Promis
       decode: (reply) => decodeTransaction(resultOf(reply, id), entry, binding),
     } });
   }));
-  const swaps = replies.flatMap((reply) => reply.status === 'fulfilled' ? reply.value : []);
-  const transactionsChecked = replies.filter((reply) => reply.status === 'fulfilled').length;
-  const status = transactionsChecked !== selected.length || page.some((entry) => entry.succeeded && entry.blockTime === null)
+  const checked = replies.flatMap((reply) => reply.status === 'fulfilled' ? [reply.value] : []);
+  const swaps = checked.flatMap((reply) => reply.swaps);
+  const transactionsChecked = checked.length;
+  const status = transactionsChecked !== selected.length || checked.some((reply) => reply.incomplete) || page.some((entry) => entry.succeeded && entry.blockTime === null)
     ? 'INCOMPLETE' : swaps.length ? 'OBSERVED' : 'NO_VERIFIED_SWAPS';
   return { ...binding, sampledAt, lookbackMs: LOOKBACK_MS, signaturesSeen: page.length, transactionsChecked, status, swaps,
     completeness: 'BOUNDED_SAMPLE', tradingAuthority: false };

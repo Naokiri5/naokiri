@@ -104,7 +104,7 @@ describe('bounded finalized Pump.fun transaction evidence', () => {
     logs.splice(nested + 1, 0, event);
     respond([pageEntry], 1);
     respond(suspect, 2);
-    expect(await fetchFinalizedPumpSwapSample(query)).toMatchObject({ status: 'NO_VERIFIED_SWAPS', transactionsChecked: 1, swaps: [] });
+    expect(await fetchFinalizedPumpSwapSample(query)).toMatchObject({ status: 'INCOMPLETE', transactionsChecked: 1, swaps: [] });
   });
 
   it.each([['pool', 10, sender], ['mint', 1, sender], ['quote', 2, sender]])(
@@ -121,18 +121,22 @@ describe('bounded finalized Pump.fun transaction evidence', () => {
     suspect.meta.innerInstructions[0].instructions[0].parsed.info.tokenAmount.amount = '10493887485101';
     respond([pageEntry], 1);
     respond(suspect, 2);
-    expect(await fetchFinalizedPumpSwapSample(query)).toMatchObject({ status: 'NO_VERIFIED_SWAPS', swaps: [] });
+    expect(await fetchFinalizedPumpSwapSample(query)).toMatchObject({ status: 'INCOMPLETE', transactionsChecked: 1, swaps: [] });
   });
 
   it('bounds transaction reads and distinguishes missing responses from an empty verified sample', async () => {
     const six = Array.from({ length: 6 }, (_, index) => ({ ...pageEntry, slot: slot - index,
       signature: index === 0 ? signature : '1'.repeat(63) + String(index + 1) }));
+    const unverified = structuredClone(transaction);
+    unverified.slot = six[1].slot;
+    unverified.transaction.signatures[0] = six[1].signature;
+    unverified.meta.innerInstructions[0].instructions[0].parsed.info.tokenAmount.amount = '10493887485101';
     respond(six, 1);
     respond(transaction, 2);
-    respond(null, 3);
+    respond(unverified, 3);
     respond(null, 4);
     expect(await fetchFinalizedPumpSwapSample(query)).toMatchObject({ status: 'INCOMPLETE', signaturesSeen: 6,
-      transactionsChecked: 1, swaps: [{ signature }] });
+      transactionsChecked: 2, swaps: [{ signature }] });
     expect(rpc).toHaveBeenCalledTimes(4);
   });
 });
