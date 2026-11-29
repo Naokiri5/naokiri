@@ -196,6 +196,18 @@ const MIGRATIONS: string[] = [
     CASE WHEN json_valid(detail) THEN json_extract(detail,'$.payload.side')='SELL'
       AND json_type(detail,'$.payload.closed')='true' ELSE 0 END;
   `,
+  /* 16 — Bounded canonical lane checkpoints. No new execution or financial authority. */ `
+  CREATE TABLE brainos_lane_checkpoints (
+    lane TEXT PRIMARY KEY CHECK(lane IN ('protection','positionBooks','ticker','scan','background','research')),
+    attempt INTEGER NOT NULL CHECK(attempt > 0),
+    lease_holder TEXT NOT NULL, lease_acquired_at INTEGER NOT NULL, lease_epoch INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('RUNNING','COMPLETED','FAILED')),
+    started_at INTEGER NOT NULL, finished_at INTEGER,
+    interrupted_attempts INTEGER NOT NULL DEFAULT 0 CHECK(interrupted_attempts >= 0),
+    CHECK((state='RUNNING' AND finished_at IS NULL) OR (state!='RUNNING' AND finished_at IS NOT NULL))
+  );
+  `,
+
 ];
 
 /** `target` lets upgrade tests stop at an older schema version; production always migrates to the latest. */

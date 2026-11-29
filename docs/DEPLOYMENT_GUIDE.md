@@ -107,6 +107,46 @@ This is **source evidence only**: source marker provenance depends on the authen
 it does not compare a PostgreSQL destination, reverify the historical evidence key, certify a cloud runtime,
 or authorize trading. Keep the report private and use it when designing and verifying an approved destination mapping.
 
+### PostgreSQL import and lane checkpoints (implemented for rehearsal)
+
+Use a newly authorized, isolated PostgreSQL 16+ database and a dedicated migration role with
+schema creation permissions, not the production application role. Supply its
+`MIA_POSTGRES_MIGRATION_URL` through the private environment, using verified TLS and a direct,
+session-preserving connection. Never paste its value into a CLI argument or a report. Then run:
+
+```sh
+MIA_OFFLINE=1 npm run backup -- import-postgres /protected/rehearsal-new mia_rehearsal_trial
+```
+
+Only canonical schema versions 15 and 16 are accepted. The importer creates a **new** isolated
+schema; it never overwrites an existing schema, executes untrusted snapshot DDL, activates a
+runtime, or transfers wallet credentials. It restores authoritative tables, exact typed row
+counts and hashes, foreign keys, indexes, immutable evidence triggers and identity sequence
+high-water marks, then commits an internal reconciliation receipt only after all checks pass.
+Any failed check rolls back the transaction; if commit/rollback certainty is lost, inspect the
+isolated schema and receipt before retrying. FTS virtual/shadow indexes are derived and must
+be rebuilt against the future PostgreSQL search implementation. The command neither provisions
+a database nor grants application or tenant roles. The receipt deliberately reports
+`productionReady: false`, `evidenceKeyVerified: false` and `runtimeActivated: false`.
+A tested synthetic database is not evidence that the owner's actual backup was imported.
+
+Schema 16 adds bounded checkpoints for the existing six BrainOS lanes. The incumbent engine
+records fenced attempts and completion; an ambiguous attempt is not silently replayed. The
+PostgreSQL rehearsal adapter uses the same monotonic claim contract and locks the canonical
+engine lease row, requiring a stable attempt number supplied by a future durable dispatcher.
+Independent position protection remains in the incumbent engine, including when checkpoint
+bookkeeping fails. The adapter is not a second scheduler and has no order authority.
+The tests use a real embedded PostgreSQL engine and verify cross-adapter restart, replay,
+stale-fence rejection, exact reconciliation and failed-import rollback.
+
+**Remaining activation gate:** port the synchronous domain stores and transactions (including
+OMS, positions, audit and memory), shared lease lifecycle, durable event delivery, independently
+scheduled protection and the Vercel workflow transport to the same authoritative database.
+Reconcile the actual authenticated backup and historical evidence key, verify least-privilege
+permissions, RLS where appropriate, Privy owner binding, recovery and continuous PAPER execution.
+Until those checks pass, the serverless startup gate stays in force; no split writers, no
+production DNS cutover, no old data deletion, and no LIVE execution.
+
 Verify the staged data and its ownership in isolation, test any append-only schema migration, then
 compare exact financial totals, positions, session state, and audit/memory chains before considering
 a database cutover. Preserve the same Privy ownership identifiers and evidence signing key. Keep the

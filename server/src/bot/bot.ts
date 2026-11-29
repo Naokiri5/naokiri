@@ -27,6 +27,7 @@ import { bus } from '../core/bus.js';
 import { config } from '../config.js';
 import type { DecisionReport } from '../decision/engine.js';
 import { acquireOrRenewLease, ownsLease, releaseLease, LeaseLostError, type LeaseFence } from '../ops/lease.js';
+import { claimLaneCheckpoint, finishLaneCheckpoint, type LaneClaim } from '../ops/laneCheckpoint.js';
 import { checkScanStall, protectionIntervalMs, staleAfter } from '../ops/readiness.js';
 import { takeoverIntegrity } from '../ops/integrity.js';
 import { refreshRuntimeIntegrity, runtimeIntegrityDue, runtimeIntegrityStatus, storeIntegrityResult } from '../ops/runtimeIntegrity.js';
@@ -157,11 +158,31 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
   lane.inFlight = true;
   lane.startedAt = Date.now();
   const started = performance.now();
+  let claim: LaneClaim | null = null;
   try {
+    try {
+      claim = claimLaneCheckpoint(name, lease);
+      if (!claim && lane.priority !== 'protective') {
+        lane.failedAt = Date.now(); lane.error = 'durable lane attempt unresolved';
+        botStatus.lastError = `${name}: ${lane.error}`; return;
+      }
+    } catch (error) {
+      if (error instanceof LeaseLostError || lane.priority !== 'protective') throw error;
+      // The existing live leader must still attempt protective monitoring when only
+      // checkpoint bookkeeping fails. This does not certify remote workflow readiness.
+      lane.error = 'protective lane checkpoint unavailable'; botStatus.lastError = `${name}: ${lane.error}`;
+    }
+    if (!stillLeader(lease)) return;
     await pass(lease);
-    if (stillLeader(lease)) { lane.completedAt = Date.now(); lane.error = null; }
+    if (stillLeader(lease)) {
+      if (claim && !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('lane checkpoint completion conflict');
+      lane.completedAt = Date.now(); lane.error = null;
+    }
   } catch (error) {
     if (error instanceof LeaseLostError) { stillLeader(lease); return; }
+    if (claim && stillLeader(lease)) {
+      try { finishLaneCheckpoint(claim, 'FAILED'); } catch { /* unresolved checkpoint remains; do not replay */ }
+    }
     lane.failedAt = Date.now();
     lane.error = errorText(error);
     botStatus.lastError = `${name}: ${lane.error}`;

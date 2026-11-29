@@ -4,6 +4,7 @@
  *   verify <file>      restore check of one backup file (exit 1 if any check fails)
  *   stage <file> <new-directory>  isolated encrypted restore rehearsal (offline only)
  *   inventory <staged-directory>  write a private row/schema inventory without opening runtime storage
+ *   import-postgres <staged-directory> <mia_rehearsal_name>  isolated PostgreSQL import and reconciliation
  *   list               list complete backups, newest first
  * Online and production backups require MIA_BACKUP_KEY in the environment.
  */
@@ -22,6 +23,11 @@ try {
     const { writeMigrationInventory } = await import('./migrationInventory.js');
     const report = writeMigrationInventory(arg);
     console.log(`Migration inventory created: schema v${report.schema}, ${report.tables.length} catalogued tables. Destination and production readiness are NOT certified.`);
+  } else if (cmd === 'import-postgres') {
+    if (!arg || !destination || extra.length) throw new Error('usage: backup import-postgres <staged-directory> <mia_rehearsal_name>');
+    const { migrateToPostgres } = await import('./postgresMigrationCli.js');
+    const report = await migrateToPostgres(arg,destination);
+    console.log(`PostgreSQL import verified: ${report.verifiedTables.length} tables. Production runtime is NOT activated.`);
   } else {
     // Reject invalid staging calls before importing modules that initialize runtime storage.
     const evidence = process.env.MIA_EVIDENCE_KEY;
@@ -47,7 +53,7 @@ try {
       console.log(`Staged verified snapshot schema v${manifest.schema} in a new isolated directory. Production readiness is NOT certified.`);
     }
     else if (cmd === 'list') { for (const m of listBackups()) console.log(`${new Date(m.createdAt).toISOString()}  ${m.file}  ${m.bytes} bytes  schema v${m.schema}${m.encrypted ? '  encrypted' : ''}`); }
-    else { console.error('usage: backup create | verify <file> | stage <file> <new-directory> | inventory <staged-directory> | list'); process.exitCode = 2; }
+    else { console.error('usage: backup create | verify <file> | stage <file> <new-directory> | inventory <staged-directory> | import-postgres <staged-directory> <mia_rehearsal_name> | list'); process.exitCode = 2; }
   }
 } catch (e: any) { console.error(`✖ ${e?.message ?? e}`); process.exitCode = 1; }
 finally { closeDb?.(); }
