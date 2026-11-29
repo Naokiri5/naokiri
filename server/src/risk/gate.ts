@@ -19,7 +19,7 @@ import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
 
 /** Part 17.9 risk gate contract. Deterministic, fail-closed: any exception ⇒ DENY. */
 export type RiskDecisionKind = 'ALLOW' | 'DENY' | 'NEEDS_REVIEW';
-export interface RiskProposal { instrumentId: string; strategyId: string; strategyVersion?: string; side: 'buy'; entryPrice: number; stopPrice: number; idempotencyKey: string; traceId: string; account?: string }
+export interface RiskProposal { instrumentId: string; strategyId: string; strategyVersion?: string; side: 'buy'; entryPrice: number; stopPrice: number; idempotencyKey: string; traceId: string; account?: string; /** Internal bundle ceiling: may only reduce canonical allocations. */ reduction?: { maxCost: number; maxLoss: number } }
 /**
  * `notional` and `estFees` are top-of-book estimates (best ask, both legs). `limitPrice`, `maxEntryFee` and `maxCost`
  * are the conservative execution bounds: the worst entry the slippage policy permits and the most the entry may spend.
@@ -39,6 +39,10 @@ const currentPolicySafe = () => { try { return currentPolicy()?.version ?? null;
 
 function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   const deny: string[] = []; const review: string[] = []; const ev: RiskDecision['evaluated'] = {};
+  if (p.reduction !== undefined && (!p.reduction ||
+      ![p.reduction.maxCost, p.reduction.maxLoss].every(x => Number.isFinite(x) && x > 0))) {
+    return { decision: 'DENY', reasonCodes: ['INVALID_BUNDLE_REDUCTION'], evaluated: {}, sizing: null, policyVersion: null, ts: iso(nowTs), traceId: p.traceId };
+  }
   const pv = currentPolicy();
   if (!pv) return { decision: 'DENY', reasonCodes: ['POLICY_NOT_ACCEPTED: owner must review and accept a risk policy'], evaluated: {}, sizing: null, policyVersion: null, ts: iso(nowTs), traceId: p.traceId };
   // Stored policies are re-validated on every read: an out-of-bounds row must never size an order.
@@ -197,7 +201,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     ev.adaptiveAllocationMultiplier = allocationMultiplier;
     if (allocationMultiplier === 0) deny.push('ADAPTIVE_DRAWDOWN_HALT');
   }
-  const riskBudget = acct.equity * (pol.riskPerTradePct / 100) * allocationMultiplier;
+  const riskBudget = Math.min(acct.equity * (pol.riskPerTradePct / 100) * allocationMultiplier, p.reduction?.maxLoss ?? Infinity);
   let qty = perUnitLoss > 0 ? riskBudget / perUnitLoss : 0;
   // The only financial authority is the canonical gate, re-evaluated inside the OMS
   // transaction. Treat the two optional reserves as disjoint logical cash portions.
@@ -224,6 +228,13 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   }
   // Additional exposure limits cap total/correlated marked holdings plus the worst new entry.
   // No additional funding account exists; OMS repeats this gate under its existing write transaction.
+  if (p.reduction) {
+    const costLimit = p.reduction.maxCost / (1 + pol.feeRate);
+    maxNotional = Math.min(maxNotional, costLimit);
+    qty = Math.min(qty, costLimit / worstPermittedEntry);
+    ev.bundleCostCeiling = p.reduction.maxCost;
+    ev.bundleLossCeiling = p.reduction.maxLoss;
+  }
   const exposureLimits = [
     { pct: pol.maxAggregateNotionalPct, existing: totalNotional, code: 'AGGREGATE_NOTIONAL_CAPACITY', key: 'aggregate' },
     { pct: pol.maxCorrelatedNotionalPct, existing: correlatedNotional, code: 'CORRELATED_NOTIONAL_CAPACITY', key: 'correlated' },

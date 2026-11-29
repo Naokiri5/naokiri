@@ -121,7 +121,7 @@ MIA_OFFLINE=1 npm run backup -- import-postgres /protected/rehearsal-new mia_reh
 MIA_OFFLINE=1 npm run backup -- import-postgres /protected/rehearsal-new mia_rehearsal_trial
 ```
 
-Only canonical schema versions 15, 16 and 17 are accepted. The importer creates a **new** isolated
+Only canonical schema versions 15, 16, 17 and 18 are accepted. The importer creates a **new** isolated
 schema; it never overwrites an existing schema, executes untrusted snapshot DDL, activates a
 runtime, or transfers wallet credentials. It restores authoritative tables, exact typed row
 counts and hashes, foreign keys, indexes, immutable evidence triggers and identity sequence

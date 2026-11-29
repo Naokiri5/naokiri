@@ -1,4 +1,4 @@
-import { all, get, run, tx, J, P } from '../db/db.js';
+import { all, get, run, tx, J, P, inTransaction } from '../db/db.js';
 import { uid, iso } from '../core/util.js';
 import { market } from '../market/store.js';
 import { bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
@@ -22,6 +22,9 @@ import { classifyEntryScope } from '../ops/tradingMandate.js';
 import { unreconciledPaperOrders } from './recovery.js';
 import { isShuttingDown } from '../ops/shutdown.js';
 import { recordPaperFill } from './fillEvents.js';
+import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
+import { fromUnits, toUnits } from '../portfolio/money.js';
+import { config } from '../config.js';
 import { PAPER_STOP_TYPE, UNFILLED_APPROVAL, VENUE } from './paperOrders.js';
 export { VENUE };
 
@@ -138,7 +141,22 @@ function simulateExitFill(instrumentId: string, qty: number, bufferPct: number, 
 }
 
 /** Entry submission with Part 29 L5 last-moment validation. */
-export function submitEntry(report: DecisionReport, actor: 'bot' | 'owner', executionTs?: number, fence?: LeaseFence): { ok: boolean; orderId?: string; positionId?: string; reason?: string } {
+type EntryResult = { ok: boolean; orderId?: string; positionId?: string; reason?: string };
+interface BundleLegReceipt {
+  decisionId: string; orderId: string; positionId: string; costUnits: number; plannedLossUnits: number;
+}
+interface BundleExecutionScope {
+  costUnits: number; riskUnits: number; effects: Deferred; receipts: BundleLegReceipt[];
+}
+
+export function submitEntry(report: DecisionReport, actor: 'bot' | 'owner', executionTs?: number, fence?: LeaseFence): EntryResult {
+  // The one public single-entry path owns its transaction. Bundles use the private same-entry implementation.
+  if (inTransaction()) throw new Error('ENTRY_REQUIRES_OWN_TRANSACTION');
+  return submitEntryInternal(report, actor, executionTs, fence);
+}
+
+function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', executionTs?: number, fence?: LeaseFence,
+  bundle?: BundleExecutionScope): EntryResult {
   if (isShuttingDown()) return { ok: false, reason: 'PROCESS_SHUTTING_DOWN' };
   if (report.source === 'MANUAL') return { ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' };
   const t0 = performance.now();
@@ -171,7 +189,9 @@ export function submitEntry(report: DecisionReport, actor: 'bot' | 'owner', exec
       if (!Number.isFinite(expiresAt) || expiresAt <= nowTs) return { reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
       // Last-moment revalidation: fresh risk evaluation on current data
       const proposal = { instrumentId: s.instrumentId, strategyId: s.strategy.id, strategyVersion: s.strategy.version, side: 'buy' as const, entryPrice: s.entryRef, stopPrice: s.stopLoss, idempotencyKey: coid, traceId: s.traceId };
-      const fresh = evaluateRisk(proposal, nowTs);
+      const fresh = evaluateRisk({ ...proposal, ...(bundle ? { reduction: {
+        maxCost: fromUnits(bundle.costUnits), maxLoss: fromUnits(bundle.riskUnits),
+      } } : {}) }, nowTs);
       const approvedPolicy = s.risk?.policyVersion;
       if (actor === 'owner' && approvedPolicy != null && approvedPolicy !== fresh.policyVersion) {
         return { reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy' };
@@ -215,6 +235,15 @@ export function submitEntry(report: DecisionReport, actor: 'bot' | 'owner', exec
         return { reason: 'EXECUTED_AGGREGATE_RISK_LIMIT: depth-walk fill exceeds the account risk budget' };
       }
       const fee = notional * pol.feeRate;
+      if (bundle) {
+        // No bundle entry unless this entire quantity has fresh executable exit depth now.
+        const book = market.deep.get(s.instrumentId)?.book;
+        if (!bookFreshForExecution(book, nowTs) || !walkBook(book, 'sell', qty)?.filledFully)
+          return { reason: 'BUNDLE_EXIT_DEPTH_UNVERIFIED' };
+        // Sum the exact amounts that the canonical ledger will debit, not rounded UI sizing.
+        if (toUnits(notional) + toUnits(fee) > bundle.costUnits || lossUnits(actualPlannedMaxLoss) > bundle.riskUnits)
+          return { reason: 'BUNDLE_ALLOCATION_EXCEEDED' };
+      }
       const unauthorized = entryExecutionDenial(authorization, { account: PAPER_ACCOUNT, instrumentId: s.instrumentId, side: 'buy',
         mode: getControl().mode, qty, price: fill.price, fee, policyVersion: currentPolicy()?.version ?? null, nowTs });
       if (unauthorized) return { reason: unauthorized };
@@ -262,13 +291,20 @@ export function submitEntry(report: DecisionReport, actor: 'bot' | 'owner', exec
     }
   })();
   if ('conflict' in outcome) return { ok: false, reason: outcome.conflict };
-  if (outcome.reason !== undefined) return reject(outcome.reason);
+  if (outcome.reason !== undefined) return bundle ? { ok: false, reason: outcome.reason } : reject(outcome.reason);
   const { orderId, posId, qty, fill, fee, fresh, strat, plannedMaxLoss } = outcome;
-  crashpoint('entry.committed');
-  record('oms.submit', performance.now() - t0);
-  journal('FILL', `BUY ${qty} ${s.asset} @ ${fill.price.toPrecision(6)} (${strat}) — stop ${s.stopLoss.toPrecision(6)}, slippage ${fill.impactBps.toFixed(1)}bps`, posId, { decisionId: s.id, fill, fee, risk: fresh, actor });
-  notify('INFO', `Paper entry: ${s.asset}`, `${qty} @ ${fill.price.toPrecision(6)}, stop ${s.stopLoss.toPrecision(6)}, planned max loss $${plannedMaxLoss}`, 'oms');
-  bus.publish('order', { orderId, positionId: posId, status: 'FILLED' }); bus.publish('position', { positionId: posId });
+  const afterCommit = () => {
+    crashpoint('entry.committed');
+    record('oms.submit', performance.now() - t0);
+    journal('FILL', `BUY ${qty} ${s.asset} @ ${fill.price.toPrecision(6)} (${strat}) — stop ${s.stopLoss.toPrecision(6)}, slippage ${fill.impactBps.toFixed(1)}bps`, posId, { decisionId: s.id, fill, fee, risk: fresh, actor });
+    notify('INFO', `Paper entry: ${s.asset}`, `${qty} @ ${fill.price.toPrecision(6)}, stop ${s.stopLoss.toPrecision(6)}, planned max loss $${plannedMaxLoss}`, 'oms');
+    bus.publish('order', { orderId, positionId: posId, status: 'FILLED' }); bus.publish('position', { positionId: posId });
+  };
+  if (bundle) {
+    bundle.receipts.push({ decisionId: s.id, orderId, positionId: posId,
+      costUnits: toUnits(fill.price * qty) + toUnits(fee), plannedLossUnits: lossUnits(plannedMaxLoss) });
+    bundle.effects.push(afterCommit);
+  } else afterCommit();
   return { ok: true, orderId, positionId: posId };
 
   function sessionDenial(at: number, order?: ApprovalOrder) {
@@ -295,6 +331,156 @@ export function submitEntry(report: DecisionReport, actor: 'bot' | 'owner', exec
     bus.publish('order', { status: 'REJECTED', reason });
     return { ok: false, reason };
   }
+}
+
+export interface PaperBundleReceipt {
+  bundleId: string; thesisId: string; capitalUnits: number; riskUnits: number;
+  costUnits: number; plannedLossUnits: number; legs: BundleLegReceipt[];
+}
+type PaperBundleResult = { ok: true; replayed: boolean; receipt: PaperBundleReceipt } | { ok: false; reason: string };
+class BundleDenied extends Error {}
+
+/** Read exact, committed receipt links; the order/position/ledger tables remain the financial authorities. */
+function committedBundle(bundleId: string, intentHash: string, plan: PaperBundleIntent): PaperBundleReceipt | null {
+  const row = get<{ thesis_id: string; intent_hash: string; capital_units: number; risk_units: number;
+    cost_units: number; planned_loss_units: number }>('SELECT * FROM paper_bundle_receipts WHERE bundle_id=?', bundleId);
+  if (!row) return null;
+  if (row.intent_hash !== intentHash || row.thesis_id !== plan.thesisId) throw new BundleDenied('BUNDLE_INTENT_CONFLICT');
+  const legs = all<BundleLegReceipt>(`SELECT decision_id AS decisionId, order_id AS orderId, position_id AS positionId,
+    cost_units AS costUnits, planned_loss_units AS plannedLossUnits FROM paper_bundle_legs WHERE bundle_id=? ORDER BY ordinal`, bundleId);
+  const positiveUnits = (value: number) => Number.isSafeInteger(value) && value > 0;
+  if (legs.length !== plan.decisionIds.length || ![row.capital_units, row.risk_units, row.cost_units, row.planned_loss_units].every(positiveUnits) ||
+      row.capital_units > plan.capitalUnits || row.risk_units > plan.riskUnits ||
+      row.cost_units > row.capital_units || row.planned_loss_units > row.risk_units ||
+      legs.reduce((n, l) => n + l.costUnits, 0) !== row.cost_units ||
+      legs.reduce((n, l) => n + l.plannedLossUnits, 0) !== row.planned_loss_units ||
+      legs.some((l, i) => l.decisionId !== plan.decisionIds[i] || ![l.costUnits, l.plannedLossUnits].every(positiveUnits)))
+    throw new Error('BUNDLE_RECEIPT_INTEGRITY');
+  for (const leg of legs) {
+    const settled = get<{ filled_qty: number; avg_price: number; fees: number; planned_risk: number }>(
+      `SELECT o.filled_qty,o.avg_price,o.fees,p.planned_risk FROM orders o JOIN positions p ON p.id=o.position_id
+       WHERE o.id=? AND p.id=? AND o.decision_id=? AND p.decision_id=? AND o.account=? AND p.account=?
+       AND o.venue=? AND o.side='BUY' AND o.purpose='ENTRY' AND o.status='FILLED' AND o.instrument=p.instrument`,
+      leg.orderId, leg.positionId, leg.decisionId, leg.decisionId, PAPER_ACCOUNT, PAPER_ACCOUNT, VENUE);
+    if (!settled || toUnits(settled.filled_qty * settled.avg_price) + toUnits(settled.fees) !== leg.costUnits ||
+        lossUnits(settled.planned_risk) !== leg.plannedLossUnits) throw new Error('BUNDLE_RECEIPT_INTEGRITY');
+    // The PAPER adapter books one full entry fill and its two cash-debit rows atomically.
+    const fills = all<{ qty: number; price: number; fee: number }>('SELECT qty,price,fee FROM fills WHERE order_id=?', leg.orderId);
+    const debits = all<{ kind: string; amount_units: number }>('SELECT kind,amount_units FROM ledger_entries WHERE ref=? AND account=?',
+      leg.orderId, PAPER_ACCOUNT);
+    if (fills.length !== 1 || fills[0].qty !== settled.filled_qty || fills[0].price !== settled.avg_price ||
+        fills[0].fee !== settled.fees || debits.length !== 2 ||
+        debits.filter(d => d.kind === 'BUY' && d.amount_units === -toUnits(settled.filled_qty * settled.avg_price)).length !== 1 ||
+        debits.filter(d => d.kind === 'FEE' && d.amount_units === -toUnits(settled.fees)).length !== 1)
+      throw new Error('BUNDLE_RECEIPT_INTEGRITY');
+  }
+  return { bundleId, thesisId: row.thesis_id, capitalUnits: row.capital_units, riskUnits: row.risk_units,
+    costUnits: row.cost_units, plannedLossUnits: row.planned_loss_units, legs };
+}
+
+/**
+ * Atomic, same-snapshot PAPER spot bundle. Only explicit server-side thesis plans, never a route or LLM tool.
+ * The incumbent SQLite financial writer holds the reservation lock until every leg has either settled or rolled
+ * back. There is no asynchronous reservation or external venue claim in this build. Existing scanner singles
+ * retain their behavior until a qualified shared-thesis producer is available.
+ */
+export function submitPaperBundle(input: PaperBundleIntent, fence?: LeaseFence): PaperBundleResult {
+  if (inTransaction()) throw new Error('BUNDLE_REQUIRES_OWN_TRANSACTION');
+  const parsed = PaperBundleIntent.safeParse(input);
+  if (!parsed.success) return { ok: false, reason: 'INVALID_BUNDLE_INTENT' };
+  const plan = parsed.data, { bundleId, intentHash } = identifyPaperBundle(plan);
+  const effects: Deferred = [], receipts: BundleLegReceipt[] = [];
+  let result: PaperBundleResult;
+  try {
+    result = tx(() => {
+      assertWriteFence(fence);
+      const prior = committedBundle(bundleId, intentHash, plan);
+      if (prior) return { ok: true, replayed: true, receipt: prior };
+      const nowTs = Date.now();
+      if (isShuttingDown() || getControl().mode !== 'PAPER' || (!config.offline && !fence))
+        throw new BundleDenied('BUNDLE_PAPER_AUTHORITY_REQUIRED');
+      if (plan.expiresAt <= nowTs) throw new BundleDenied('BUNDLE_EXPIRED');
+      const reports = plan.decisionIds.map(id => {
+        const row = get<{ report: string; decision: string; candidate_id: string; instrument: string; created_at: number }>(
+          'SELECT report,decision,candidate_id,instrument,created_at FROM decisions WHERE id=?', id);
+        let report: DecisionReport | null = null;
+        try { if (row) report = P<DecisionReport>(row.report); } catch { /* Unusable evidence is denied. */ }
+        if (!row || !report || report.id !== id || report.candidateId !== row.candidate_id ||
+            report.instrumentId !== row.instrument || report.source !== undefined || row.decision !== 'PAPER_TRADE' ||
+            report.decision !== 'PAPER_TRADE' || report.direction !== 'LONG' || report.risk?.decision !== 'ALLOW' ||
+            !report.strategy?.id || !report.strategy.version || !Array.isArray(report.takeProfit) ||
+            classifyEntryScope(report) !== 'BINANCE_SPOT' ||
+            !Number.isSafeInteger(row.created_at) || row.created_at > nowTs ||
+            !Number.isFinite(Date.parse(report.createdAt)) || Date.parse(report.createdAt) > nowTs ||
+            report.scanCheckpoint?.version !== 1 ||
+            !Number.isSafeInteger(report.scanCheckpoint.expiresAt) || report.scanCheckpoint.expiresAt <= nowTs ||
+            !Number.isFinite(Date.parse(report.consensus?.expiresAt)) || Date.parse(report.consensus.expiresAt) <= nowTs)
+          throw new BundleDenied('BUNDLE_DECISION_INVALID_OR_EXPIRED');
+        // Reject source-candle supersession, even inside an otherwise unexpired consensus window.
+        const candle = market.deep.get(report.instrumentId)?.engines['1h'].last?.t;
+        if (candle === undefined || report.scanCheckpoint.key !== `${report.instrumentId}:${report.strategy.id}:${candle}`)
+          throw new BundleDenied('BUNDLE_DECISION_SUPERSEDED');
+        return report;
+      });
+      if (new Set(reports.map(r => r.instrumentId)).size !== reports.length ||
+          new Set(reports.map(r => r.candidateId)).size !== reports.length)
+        throw new BundleDenied('BUNDLE_DUPLICATE_INSTRUMENT_OR_CANDIDATE');
+      // One bundle cannot multiply the accepted per-trade risk budget by its number of legs. Derive the
+      // current (including adaptive) allowance from the canonical gate, not from caller estimates.
+      const first = reports[0];
+      const sizing = evaluateRisk({ instrumentId: first.instrumentId, strategyId: first.strategy.id,
+        strategyVersion: first.strategy.version, side: 'buy', entryPrice: first.entryRef, stopPrice: first.stopLoss,
+        idempotencyKey: `entry-${first.candidateId}`, traceId: first.traceId }, nowTs).sizing;
+      if (!sizing || ![sizing.riskBudget, sizing.remainingOpenRisk].every(x => Number.isFinite(x) && x > 0))
+        throw new BundleDenied('BUNDLE_RISK_BUDGET_UNAVAILABLE');
+      const riskUnits = Math.min(plan.riskUnits, budgetUnits(Math.min(sizing.riskBudget, sizing.remainingOpenRisk)));
+      const capitalUnits = Math.min(plan.capitalUnits, budgetUnits(cashBalance()));
+      const scope: BundleExecutionScope = {
+        riskUnits: Math.floor(riskUnits / reports.length), costUnits: Math.floor(capitalUnits / reports.length),
+        receipts, effects,
+      };
+      if (scope.riskUnits <= 0 || scope.costUnits <= 0) throw new BundleDenied('BUNDLE_BUDGET_EXHAUSTED');
+      for (const report of reports) {
+        // All legs re-enter the existing OMS under the same write lock. The previous legs' ledger,
+        // positions and risk exposure are already visible to the gate, but are not yet committed.
+        const leg = submitEntryInternal(report, 'bot', undefined, fence, scope);
+        if (!leg.ok) throw new BundleDenied(leg.reason ?? 'BUNDLE_LEG_DENIED');
+      }
+      const costUnits = receipts.reduce((sum, r) => sum + r.costUnits, 0);
+      const plannedLossUnits = receipts.reduce((sum, r) => sum + r.plannedLossUnits, 0);
+      if (receipts.length !== reports.length || costUnits > capitalUnits || plannedLossUnits > riskUnits ||
+          !Number.isSafeInteger(costUnits) || !Number.isSafeInteger(plannedLossUnits))
+        throw new BundleDenied('BUNDLE_AGGREGATE_LIMIT');
+      const commitAt = Date.now();
+      if (commitAt < nowTs || commitAt >= plan.expiresAt || reports.some(r =>
+          Date.parse(r.consensus.expiresAt) <= commitAt || r.scanCheckpoint!.expiresAt <= commitAt))
+        throw new BundleDenied('BUNDLE_EXPIRED_BEFORE_COMMIT');
+      if (isShuttingDown() || getControl().mode !== 'PAPER') throw new BundleDenied('BUNDLE_PAPER_AUTHORITY_CHANGED');
+      for (const report of reports) {
+        const denial = paperSpotEntryDenial(fence ?? null, commitAt, entryEvidenceAt(report, commitAt), sessionEntry(report));
+        if (denial) throw new BundleDenied(denial);
+        if (!quoteAgeOk(market.price(report.instrumentId)?.ts, commitAt) ||
+            !bookFreshForExecution(market.deep.get(report.instrumentId)?.book, commitAt))
+          throw new BundleDenied('BUNDLE_MARKET_EXPIRED_BEFORE_COMMIT');
+      }
+      const receipt = { bundleId, thesisId: plan.thesisId, capitalUnits, riskUnits, costUnits, plannedLossUnits, legs: receipts };
+      run(`INSERT INTO paper_bundle_receipts(bundle_id,thesis_id,intent_hash,created_at,intent_json,
+        capital_units,risk_units,cost_units,planned_loss_units) VALUES (?,?,?,?,?,?,?,?,?)`,
+        bundleId, plan.thesisId, intentHash, nowTs, J(plan), capitalUnits, riskUnits, costUnits, plannedLossUnits);
+      receipts.forEach((leg, i) => run(`INSERT INTO paper_bundle_legs(bundle_id,ordinal,decision_id,order_id,position_id,
+        cost_units,planned_loss_units) VALUES (?,?,?,?,?,?,?)`,
+        bundleId, i, leg.decisionId, leg.orderId, leg.positionId, leg.costUnits, leg.plannedLossUnits));
+      audit('oms', 'paper.bundle.committed.v1', receipt);
+      assertWriteFence(fence);
+      return { ok: true, replayed: false, receipt };
+    });
+  } catch (error) {
+    if (error instanceof BundleDenied) return { ok: false, reason: error.message };
+    throw error;
+  }
+  // Only the actual outer commit can release notifications and the original postcommit crashpoint.
+  if (result.ok && !result.replayed) for (const effect of effects) effect();
+  return result;
 }
 
 function entryEvidenceAt(report: DecisionReport, at: number, approvalAt = at) {

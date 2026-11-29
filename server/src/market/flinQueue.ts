@@ -3,6 +3,7 @@ import type { DexPair } from '../providers/dexscreener.js';
 import { isKnownSolanaQuote, isSolanaAddress } from '../providers/solanaAddress.js';
 import type { MintObservation } from '../providers/solanaRpc.js';
 import type { FastRoundTripQuote } from '../providers/raydiumQuote.js';
+import { assessIndicativeRoundTrip } from '../providers/solanaQuoteEvidence.js';
 import type { FinalizedPumpSwapSample } from '../providers/solanaPumpSwaps.js';
 import { assessDexPair } from '../safety/safety.js';
 
@@ -14,7 +15,6 @@ import { assessDexPair } from '../safety/safety.js';
 export const FLIN_MAX_BATCH = 250;
 export const FLIN_SOURCE_MAX_AGE_MS = 4 * 60_000;
 export const FLIN_LAUNCH_WINDOW_MS = 24 * 60 * 60_000;
-export const FLIN_PROOF_MAX_AGE_MS = 30_000;
 export type FlinResearchState = 'QUARANTINED' | 'REJECTED';
 
 export interface FlinIntakeResult {
@@ -40,7 +40,6 @@ export interface FlinPersistedCandidate {
   evidence_json: string;
 }
 
-const validText = (s: string) => typeof s === 'string' && s.length >= 4 && s.length <= 200 && !/[\x00-\x1f]/.test(s);
 const validTs = (n: number) => Number.isSafeInteger(n) && n > 0;
 
 interface PreparedFlinCandidate {
@@ -107,7 +106,7 @@ export function prepareFlinDexSnapshot(
 }
 
 export function persistFlinPreparation(prepared: FlinPreparation, evidence: FlinPreparationEvidence,
-  stillCurrent: () => boolean = () => true): FlinIntakeResult {
+  stillCurrent: () => boolean = () => true, persistedAt = Date.now()): FlinIntakeResult {
   const { sourceAsOf, observedAt, expiresAt, status, candidates, truncated } = prepared;
   const basic = { source: 'DEX_PROFILE_OBSERVATION' as const, tradingAuthority: false as const, sourceAsOf, status, truncated };
   let newCandidates = 0, updated = 0, rejected = 0;
@@ -135,7 +134,9 @@ export function persistFlinPreparation(prepared: FlinPreparation, evidence: Flin
         state=excluded.state,reason=excluded.reason,evidence_json=excluded.evidence_json`,
         id, pair.baseAddress, pair.pairAddress, pair.pairCreatedAt!, observedAt, sourceAsOf,
         state, reason, J({ source: 'DEX_PROFILE_OBSERVATION', safety, liquidityUsd: pair.liquidityUsd, volume1h: pair.volume1h,
-          quoteAddress: pair.quoteAddress ?? null, knownQuote, expiresAt, mint, route, swaps }),
+          quoteAddress: pair.quoteAddress ?? null, knownQuote, expiresAt, mint, route, swaps,
+          routeCost: route?.status === 'OBSERVED' && route.observedAt === route.quote?.checkedAt && persistedAt < route.expiresAt
+            ? assessIndicativeRoundTrip(route.quote, pair.baseAddress, persistedAt) : null }),
       );
       if (existing) updated++; else newCandidates++;
     }
@@ -165,59 +166,6 @@ export function flinQueueStatus(limit = 10) {
     })) };
 }
 
-export interface FlinSafetyProof {
-  mintAddress: string;
-  verifiedAt: number;
-  verificationComplete: boolean;
-  mintAuthorityRevokedOrSafe: boolean;
-  freezeAuthorityRevokedOrSafe: boolean;
-  topHolderConcentrationPct?: number;
-  extensions: { hasPermanentDelegate: boolean; hasTransferHook: boolean;
-    hasNonTransferable: boolean; hasUnknownExtension: boolean };
-  sellSimulationSucceeded: boolean;
-}
-export interface FlinRoundTripProof {
-  mintAddress: string; verifiedAt: number; plannedSizeSol: number;
-  buySimulationSucceeded: boolean; sellableAtPlannedSize: boolean;
-  expectedGrossPnlSol: number; allInRoundTripCostSol: number;
-}
-export type FlinExecutionEvidenceDecision = {
-  tradingAuthority: false;
-  disposition: 'NO_TRADE' | 'RESEARCH_QUALIFIED';
-  reason: string; expectedNetEdgeSol: number | null;
-};
-
-/**
- * Only a verified token-proof AND same-size round-trip quote may pass RESEARCH_QUALIFIED.
- * This is still advisory; existing Choice/Risk/OMS and a certified signer must independently approve.
- */
-export function evaluateFlinEvidence(
-  mint: string, safety: FlinSafetyProof | null, route: FlinRoundTripProof | null, now = Date.now(),
-): FlinExecutionEvidenceDecision {
-  const no = (reason: string): FlinExecutionEvidenceDecision =>
-    ({ tradingAuthority: false, disposition: 'NO_TRADE', reason, expectedNetEdgeSol: null });
-  if (!validTs(now) || !validText(mint)) return no('INVALID_MINT_OR_CLOCK');
-  if (!safety || safety.mintAddress !== mint || safety.verificationComplete !== true
-    || !validTs(safety.verifiedAt) || safety.verifiedAt > now || now - safety.verifiedAt > FLIN_PROOF_MAX_AGE_MS)
-    return no('TOKEN_SAFETY_UNVERIFIED_OR_STALE');
-  if (safety.mintAuthorityRevokedOrSafe !== true || safety.freezeAuthorityRevokedOrSafe !== true ||
-      safety.extensions?.hasPermanentDelegate !== false || safety.extensions?.hasTransferHook !== false ||
-      safety.extensions?.hasNonTransferable !== false || safety.extensions?.hasUnknownExtension !== false)
-    return no('TOKEN_AUTHORITY_OR_EXTENSION_RISK');
-  if (safety.topHolderConcentrationPct == null || !Number.isFinite(safety.topHolderConcentrationPct)
-    || safety.topHolderConcentrationPct < 0 || safety.topHolderConcentrationPct > 100
-    || safety.topHolderConcentrationPct > 25)
-    return no('CONCENTRATED_OR_UNVERIFIED_HOLDERS');
-  if (safety.sellSimulationSucceeded !== true) return no('SELL_SIMULATION_FAILED');
-  if (!route || route.mintAddress !== mint || !validTs(route.verifiedAt)
-    || route.verifiedAt > now || now - route.verifiedAt > FLIN_PROOF_MAX_AGE_MS
-    || route.buySimulationSucceeded !== true || route.sellableAtPlannedSize !== true
-    || !Number.isFinite(route.plannedSizeSol) || route.plannedSizeSol <= 0)
-    return no('ROUND_TRIP_ROUTE_UNVERIFIED_OR_STALE');
-  if (![route.expectedGrossPnlSol, route.allInRoundTripCostSol].every(Number.isFinite)
-    || route.allInRoundTripCostSol < 0) return no('INVALID_COST_EVIDENCE');
-  const edge = route.expectedGrossPnlSol - route.allInRoundTripCostSol;
-  if (!Number.isFinite(edge) || !(edge > 0)) return no('NONPOSITIVE_ROUND_TRIP_NET_EDGE');
-  return { tradingAuthority: false, disposition: 'RESEARCH_QUALIFIED',
-    reason: 'ADVISORY_ONLY_OMS_AND_RELEASE_GATES_REQUIRED', expectedNetEdgeSol: edge };
-}
+// Preserve the existing FLIN public contract while sharing safety rules with offline rehearsals.
+export { evaluateFlinEvidence, FLIN_PROOF_MAX_AGE_MS, type FlinSafetyProof,
+  type FlinRoundTripProof, type FlinExecutionEvidenceDecision } from '../safety/flinProof.js';

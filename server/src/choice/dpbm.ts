@@ -55,19 +55,25 @@ export interface DeepPostCloseDecision {
 /** Every planned leg has a finite capped allocation; an allocation never implies order authority. */
 export function validateDeepBundle(bundle: DeepPositionBundle): string[] {
   const problems: string[] = [];
-  if (!bundle.bundleId || !bundle.thesisLineageId || !bundle.strategyId || !bundle.symbol)
-    problems.push('MISSING_BUNDLE_IDENTITY');
+  if (!bundle || typeof bundle !== 'object') return ['MISSING_BUNDLE_IDENTITY'];
+  if (![bundle.bundleId, bundle.thesisLineageId, bundle.strategyId, bundle.symbol].every(
+    id => typeof id === 'string' && id.trim().length > 0)) problems.push('MISSING_BUNDLE_IDENTITY');
+  if (!['LONG', 'SHORT'].includes(bundle.side)) problems.push('INVALID_BUNDLE_SIDE');
   if (!(Number.isFinite(bundle.plannedNotionalUsd) && bundle.plannedNotionalUsd > 0)
     || !(Number.isFinite(bundle.aggregateRiskCapUsd) && bundle.aggregateRiskCapUsd > 0)
     || !Number.isFinite(bundle.currentOpenRiskUsd) || bundle.currentOpenRiskUsd < 0
     || bundle.currentOpenRiskUsd > bundle.aggregateRiskCapUsd)
     problems.push('INVALID_AGGREGATE_RISK');
-  if (!bundle.legs.length || bundle.legs.length > 5)
-    problems.push('INVALID_LEG_COUNT');
+  if (!Array.isArray(bundle.legs) || !bundle.legs.length || bundle.legs.length > 5)
+    return [...problems, 'INVALID_LEG_COUNT'];
   const ids = new Set<string>();
   let weights = 0, riskSum = 0, notionalSum = 0;
   for (const leg of bundle.legs) {
-    if (!leg.legId || ids.has(leg.legId)) problems.push('DUPLICATE_OR_EMPTY_LEG_ID');
+    if (!leg || typeof leg !== 'object') { problems.push('INVALID_LEG_CAP'); continue; }
+    if (typeof leg.legId !== 'string' || !leg.legId.trim() || ids.has(leg.legId))
+      problems.push('DUPLICATE_OR_EMPTY_LEG_ID');
+    if (!['PLANNED','ELIGIBLE_FOR_EVAL','RISK_APPROVED','SUBMITTED','PARTIALLY_FILLED','FILLED',
+      'EXITED','CANCELLED','REJECTED'].includes(leg.state)) problems.push('INVALID_LEG_STATE');
     ids.add(leg.legId);
     if (!(Number.isFinite(leg.weight) && leg.weight > 0 && leg.weight <= 1)
       || !(Number.isFinite(leg.maxRiskUsd) && leg.maxRiskUsd > 0)
@@ -76,8 +82,8 @@ export function validateDeepBundle(bundle: DeepPositionBundle): string[] {
     weights += leg.weight; riskSum += leg.maxRiskUsd; notionalSum += leg.maxNotionalUsd;
   }
   if (Math.abs(weights - 1) > 1e-8) problems.push('LEG_WEIGHTS_NOT_ONE');
-  if (riskSum > bundle.aggregateRiskCapUsd + 1e-8) problems.push('SUM_LEG_RISK_EXCEEDS_CAP');
-  if (notionalSum > bundle.plannedNotionalUsd + 1e-8) problems.push('SUM_LEG_NOTIONAL_EXCEEDS_CAP');
+  if (riskSum > bundle.aggregateRiskCapUsd) problems.push('SUM_LEG_RISK_EXCEEDS_CAP');
+  if (notionalSum > bundle.plannedNotionalUsd) problems.push('SUM_LEG_NOTIONAL_EXCEEDS_CAP');
   return [...new Set(problems)];
 }
 const adverse = new Set<DeepCloseReason>([
@@ -94,6 +100,11 @@ export function evaluateDeepPostClose(
   const issues = validateDeepBundle(bundle);
   if (issues.length) throw new Error('INVALID_DEEP_BUNDLE:' + issues.join(','));
   if (!Number.isSafeInteger(input.now) || input.now <= 0) throw new Error('INVALID_POSTCLOSE_TIME');
+  if (!['TAKE_PROFIT','TRAILING_STOP','STOP_LOSS','THESIS_INVALIDATED','RISK_REDUCTION',
+    'ABNORMAL_COST_OR_SLIPPAGE','RECONCILIATION_MISMATCH','MANUAL_CLOSE'].includes(input.closeReason) ||
+    [input.ledgerReconciled,input.hasUnsettledOrders,input.freshContinuationTrigger,input.freshReversalTrigger,
+      input.strategyStillEligible,input.forecastStillValid].some(v => typeof v !== 'boolean'))
+    throw new Error('INVALID_POSTCLOSE_EVIDENCE');
   const decisionId = createHash('sha256').update(JSON.stringify([
     'dpbm-v1', bundle.bundleId, bundle.thesisLineageId,
     input.closeReason, input.ledgerReconciled, input.hasUnsettledOrders,

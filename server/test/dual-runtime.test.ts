@@ -129,7 +129,9 @@ describe('running dual-intelligence background research', () => {
       ]);
       const rows = all<{ state: string; evidence_json: string }>('SELECT state,evidence_json FROM flin_launch_candidates ORDER BY mint_address');
       expect(rows.map((row) => ({ state: row.state, ...JSON.parse(row.evidence_json) }))).toEqual(expect.arrayContaining([
-        expect.objectContaining({ state: 'QUARANTINED', route: expect.objectContaining({ status: 'OBSERVED' }), swaps: null }),
+        expect.objectContaining({ state: 'QUARANTINED', route: expect.objectContaining({ status: 'OBSERVED' }), swaps: null,
+          routeCost: { inputLamports: '1000000', minimumQuotedReturnLamports: '994005', routeCostLamports: '5995',
+            evidence: 'INDICATIVE_ONLY', allInCostKnown: false, tradingAuthority: false } }),
         expect.objectContaining({ state: 'QUARANTINED', route: null, swaps: expect.objectContaining({ status: 'INCOMPLETE' }) }),
       ]));
       const expired = await runDualResearchPass(reader, NOW + 30_000, () => true, mintReader, { route, swaps });

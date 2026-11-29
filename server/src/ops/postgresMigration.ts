@@ -8,7 +8,7 @@ import { createTableDigest, openVerifiedStagedSnapshot, quoteIdentifier as q,
 export type PgQuery = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 export interface PostgresMigrationOptions { dryRun?: boolean }
 const schemaPattern = /^mia_rehearsal_[a-z][a-z0-9_]{0,35}$/;
-const supported = new Set([15, 16, 17]);
+const supported = new Set([15, 16, 17, 18]);
 const autoIdentity = /\bINTEGER\s+PRIMARY KEY\s+AUTOINCREMENT\b/i;
 const sqlHash = (rows: unknown) => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 const safeName = (name: string) => {

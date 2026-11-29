@@ -62,6 +62,22 @@ describe('DEEP advisory position-bundle risk invariants', () => {
     expect(evaluateDeepPostClose(liveRisk, input()).reason).toBe('OPEN_BUNDLE_RISK_REMAINS');
   });
 
+  it('does not permit absolute rounding tolerance to exceed a tiny bundle budget', () => {
+    const tiny = bundle();
+    tiny.aggregateRiskCapUsd = 1e-10;
+    tiny.legs.forEach(l => { l.maxRiskUsd = 5e-10; });
+    expect(validateDeepBundle(tiny)).toContain('SUM_LEG_RISK_EXCEEDS_CAP');
+  });
+
+  it('rejects invalid bundle states, direction and unknown post-close evidence', () => {
+    const invalid = bundle();
+    invalid.side = 'INVALID' as DeepPositionBundle['side'];
+    invalid.legs[0].state = 'UNKNOWN' as DeepPositionBundle['legs'][number]['state'];
+    expect(validateDeepBundle(invalid)).toEqual(expect.arrayContaining(['INVALID_BUNDLE_SIDE','INVALID_LEG_STATE']));
+    expect(() => evaluateDeepPostClose(bundle(), { ...input(), closeReason: 'UNKNOWN' as DeepCloseReason })).toThrow('INVALID_POSTCLOSE_EVIDENCE');
+    expect(() => evaluateDeepPostClose(bundle(), { ...input(), ledgerReconciled: 'true' as unknown as boolean })).toThrow('INVALID_POSTCLOSE_EVIDENCE');
+  });
+
   it('a fresh signal generates only a new research candidate, never an execution order', () => {
     const continuation = evaluateDeepPostClose(bundle(), input());
     expect(continuation).toMatchObject({
