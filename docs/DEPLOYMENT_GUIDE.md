@@ -9,34 +9,77 @@
 - Set `MIA_PUBLIC_ORIGIN` to the canonical HTTPS origin when a proxy rewrites the request's Host. Serve the UI and API on that origin and redirect alternate hostnames at the edge. Browser API requests with a foreign origin are refused. The app derives browser authority from this configuration or the request's Host and TLS settings. Origin-absent health and command-line requests still use the existing route access rules.
 - Secrets only via environment variables (`.env.example`). They never reach the browser, logs (redacted), or LLM prompts.
 
-## Hosting: Railway only (Vercel retired 2026-11-26)
+## Operation One: Vercel target, cutover blocked
 
-MIA is one long-running Node process with a SQLite database on a persistent volume, so it runs on Railway, not on
-serverless hosting. Owner decision 2026-11-26: do not deploy on Vercel.
+Owner directive (2026-11-29): consolidate toward one Vercel production project and one public origin,
+`https://www.miaai.trade`, with Cloudflare DNS and Privy authentication. This supersedes the previous
+Railway-only *target*. It does not certify Vercel as an operational trading runtime.
 
-State on 2026-11-26:
-- Vercel: builds disabled on all three projects (`naokiri`, `miaai`, `naokiri-server`) with the ignored build step
-  `exit 0`. Nothing was deleted; they stay as a rollback until Railway has run cleanly. Vercel held no environment
-  variables, Edge Config or data to migrate. `miaai.trade` and `www.miaai.trade` are still attached to the Vercel
-  `miaai` project; DNS is managed in Cloudflare.
-- Railway: project `mia-privy-preview`, service `mia-web-api`, volume `mia-persistent-data` mounted at `/data`
-  (database `mia.db` about 362 MB, plus an unidentified 77 MB file in `/data/backups`). `www.miaai.trade` is attached
-  as a custom domain on port 8787. The service currently runs a maintenance stub, not MIA, and has no GitHub source.
+### Discovered infrastructure state (2026-11-29)
 
-Release verification requires a Railway staging deployment and restore test on isolated storage. GitHub reports application tests and deployment integrations as independent checks.
+- Vercel MIA Hobby team has three existing Git-linked projects: `miaai` (canonical candidate, owns the
+  domain), `naokiri` (duplicate frontend), and `naokiri-server` (separate backend). Recent deployments
+  were blocked by ignored-build settings. Historical backend builds also failed with TS2688; the
+  monorepo root must supply workspace dependencies. Reuse the existing canonical project, not a fourth.
+- Cloudflare currently points `www.miaai.trade` at Railway; Vercel flags DNS as misconfigured. Do not
+  change DNS or attach another public hostname until the candidate is qualified.
+- Railway project `mia-privy-preview`, service `mia-web-api` retains its 500 MB `/data` volume.
+  Its deployed process serves maintenance health only; BrainOS is not demonstrated running there.
+  The source backup inventory could not be verified. A separate Guardian staging service has no
+  production deployment. Preserve both volumes and existing data.
+- PR #140 is the consolidated integration foundation. Several preceding PRs are already incorporated;
+  do not merge them again. PR #142 is stacked UI work; #138 and #141 contain older hosting decisions.
+  Review remaining diffs rather than treating open PR count as a merge checklist.
 
-Cutover steps (in order):
-1. Grant the Railway GitHub app access to `Naokiri5/naokiri` (GitHub settings, Applications, Railway, repository
-   access), then connect the service to the branch to deploy (owner chose the PR #140 branch,
-   `naokiri/jolly-wozniak-8q7ial`, until it merges).
-2. Resize the volume in the Railway dashboard (5 GB suggested) so the database, its WAL, the migrations' new indexes
-   and at least one backup fit. Take an off-volume copy first (SQLite backup API, or stop the service and copy
-   `mia.db`, `mia.db-wal` and `mia.db-shm` together). Identify the 77 MB file before deleting anything.
-3. Set `MIA_BACKUP_KEY` as a sealed variable and keep a protected copy elsewhere.
-4. Replace the maintenance start command with `npm start` and the health check with `/api/health`; deploy and
-   confirm `/api/ready` reports storage `pass`.
-5. In Cloudflare, point `miaai.trade` and `www.miaai.trade` at Railway (add the apex as a Railway custom domain too),
-   then remove both domains from the Vercel project.
+### Hard runtime gate
+
+The existing Fastify process starts continuous BrainOS lanes, uses transactional local SQLite WAL,
+shares a durable evidence key, fences writes using a single-host lease and streams events from
+process memory. A bounded, independently scaled Vercel invocation cannot provide those guarantees.
+Server configuration now refuses recognized Vercel/Lambda runtimes **before initializing storage**;
+this is a defense against accidental unsafe starts, not a Vercel port. A static build is not proof
+that the backend works.
+
+Before enabling the canonical project for production, replace these runtime assumptions in the
+existing owning modules (not a second engine): durable shared transactional storage, persistent
+event queues and checkpointed scheduling, distributed write fencing, independent position protection,
+and resumable stream delivery. Demonstrate crash/retry/replay and ledger reconciliation; demonstrate
+7–14 days unattended PAPER operation. LIVE remains locked.
+
+Do not enable ignored production builds, move DNS, promote a deployment, remove old projects or
+retire Railway before the gates and a separate owner-approved cutover. Cloudflare DNS-only should
+be the initial target; use Vercel-assigned records and configure Privy with the exact HTTPS origin.
+Existing owner-bound Privy identity and MFA must survive intact. No wallet keys are exported through
+this migration tool.
+
+### Executable migration rehearsal (implemented)
+
+On a protected, isolated machine/volume with sufficient free space, obtain an existing encrypted
+MIA snapshot and its matching JSON manifest. The source must be quiesced or captured consistently
+by the existing backup tool; do not copy a live WAL database as an ordinary file. Keep the original
+backup encryption and evidence signing keys separately in a secure secret store.
+
+Set `MIA_OFFLINE=1`, the original `MIA_BACKUP_KEY`, and original `MIA_EVIDENCE_KEY` through the
+private process environment. Unset `MIA_DATA_DIR` for isolated staging (or point it at an existing
+source directory). Never paste actual credentials into command history or GitHub.
+
+```sh
+npm run backup -- verify /protected/source/mia-YYYYMMDDTHHMMSSZ.db.enc
+npm run backup -- stage /protected/source/mia-YYYYMMDDTHHMMSSZ.db.enc /protected/rehearsal-new
+```
+
+The staging command refuses plaintext, wrong keys, tampered snapshots, existing destinations and
+destinations inside the active data directory. It uses private files, validates the existing backup
+integrity/audit/memory checks, restores exact database bytes, preserves the operator-supplied evidence
+key, and writes `restore.json` last with matching plaintext SHA-256 digests. The marker is **not**
+a production readiness certificate. The evidence key's historical identity and ledger/position
+reconciliation require separate verification. This command does not start a trading session, open
+the authoritative database, migrate to PostgreSQL, transfer wallet private keys or change hosting.
+
+Verify the staged data and its ownership in isolation, test any append-only schema migration, then
+compare exact financial totals, positions, session state, and audit/memory chains before considering
+a database cutover. Preserve the same Privy ownership identifiers and evidence signing key. Keep the
+source backup and rollback deployment until the new runtime has passed the operational gates.
 
 ## Backup & restore
 - Data lives in `$MIA_DATA_DIR/mia.db` (SQLite WAL). Set `MIA_BACKUP_KEY` in the server environment before the first Privy owner binding and before creating online or production backups. Set a 32-byte key as hex or base64 and retain a protected copy separate from backup files.
