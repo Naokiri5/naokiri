@@ -475,3 +475,55 @@
 .mia-joe-fallback .hint { color: #c9ccd2; }
 .mia-joe-studio-status { display: grid; gap: 4px; }
 .mia-joe-studio-status p { margin: 0; font-size: 12.5px; color: var(--muted); }
+
+/* Atelier V22 — contextual navigation and local display controls. No execution state. */
+.mia-section-index {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap;
+  gap: 6px 12px; margin: 0 0 12px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+}
+.mia-section-index-label { color: var(--muted); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.mia-section-index-links { display: flex; flex: 1; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.mia-section-index-links button {
+  min-height: 44px; border-color: transparent; background: transparent; color: var(--muted);
+  padding: 6px 12px; border-radius: 8px; font-size: 12px;
+}
+.mia-section-index-links button[aria-current="location"] { background: var(--panel2); color: var(--text); border-color: var(--line2); }
+.mia-section-index-select { display: none; min-height: 44px; min-width: 0; flex: 1; }
+.mia-operator-shell [id][tabindex="-1"]:focus-visible { outline: 2px solid var(--mia-lavender); outline-offset: 2px; }
+.mia-operator-shell :is(.stat .v, .mono, .num) { font-variant-numeric: tabular-nums lining-nums; }
+.mia-equity-ranges { width: fit-content; max-width: 100%; margin-bottom: 12px; flex-wrap: wrap; }
+.mia-equity-ranges > button { min-height: 44px; }
+.mia-preference-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 16px 0 8px; }
+.mia-preference-row p { margin: 4px 0 0; }
+.mia-display-switch {
+  min-width: 56px; min-height: 44px; flex-shrink: 0; padding: 8px 4px;
+  background: transparent; border: 0; position: relative; display: grid; place-items: center;
+}
+.mia-display-switch::before { content: ''; position: absolute; width: 48px; height: 28px; border-radius: 999px; background: var(--line2); border: 1px solid var(--muted); transition: background .18s; }
+.mia-display-switch > span { position: relative; display: block; width: 22px; height: 22px; border-radius: 50%; background: var(--text); transform: translateX(-10px); transition: transform .18s; }
+.mia-display-switch[aria-checked="true"]::before { background: var(--mia-lavender); border-color: var(--mia-lavender); }
+.mia-display-switch[aria-checked="true"] > span { transform: translateX(10px); background: #fff; }
+.mia-guardian-progress progress { display: block; width: 100%; height: 12px; margin: 10px 0; accent-color: var(--mia-lavender); }
+@media (hover:hover) and (prefers-reduced-motion: no-preference) {
+  .mia-section-index-links button, .mia-equity-ranges button { transition: border-color .15s, background .15s, transform .15s; }
+  .mia-section-index-links button:hover, .mia-equity-ranges button:hover { border-color: var(--line2); color: var(--text); }
+  .mia-section-index-links button:active, .mia-equity-ranges button:active { transform: scale(.97); }
+}
+@media (max-width: 1100px) {
+  .mia-section-index-links { display: none; }
+  .mia-section-index-select { display: block; }
+}
+[data-mia-reduced-motion="true"] .mia-operator-shell *,
+[data-mia-reduced-motion="true"] .mia-operator-shell *::before,
+[data-mia-reduced-motion="true"] .mia-operator-shell *::after {
+  animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important; scroll-behavior: auto !important;
+}
+.mia-operator-shell :is([id^="autopilot-"], [id^="portfolio-"], [id^="joe-"], [id^="settings-"], #appearance, #assistant-settings)[tabindex="-1"] {
+  scroll-margin-block-start: 85px;
+}
+@media (max-width: 720px) {
+  .mia-section-index { position: static; }
+  .mia-operator-shell :is([id^="autopilot-"], [id^="portfolio-"], [id^="joe-"], [id^="settings-"], #appearance, #assistant-settings)[tabindex="-1"] { scroll-margin-block-start: 18px; }
+}

@@ -92,6 +92,102 @@ test('FAST and DEEP inspect existing research without changing execution mode', 
   await expect(page.getByText('Market candles unavailable')).toBeVisible();
 });
 
+test('FAST labels finalized samples and indicative quotes without changing execution mode', async () => {
+  await page.route('**/api/choice/dual/status', async (route) => {
+    const now = Date.now();
+    await route.fulfill({ json: {
+      tradingAuthority: false,
+      fast: { stale: false, result: { sourceAsOf: now - 500, candidates: [{
+        symbol: 'FIXTURE', chainId: 'solana', pairAddress: 'fixture-pool', ageMs: 30_000,
+        liquidityUsd: 150_000, safetyStatus: 'HIGH_RISK', reasons: ['UNVERIFIED_SELL_EXECUTION'],
+        routeObservation: { status: 'OBSERVED', observedAt: now - 100, expiresAt: now + 30_000,
+          quote: { buy: { inputAmount: '1000000' }, sell: { minimumOutputAmount: '985000' } } },
+        swapObservation: { status: 'INCOMPLETE', sample: { sampledAt: now - 100, swaps: [{ side: 'buy' }] } },
+      }] } },
+      deep: { symbol: null, stale: true, error: null, result: null },
+    } });
+  });
+  try {
+    await page.goto('/autopilot');
+    await expect(page.getByText('Raydium mint route')).toBeVisible();
+    await expect(page.getByText('985000 lamports minimum quoted return on 1000000 in', { exact: false })).toBeVisible();
+    await expect(page.getByText('Quote only · sell simulation pending')).toBeVisible();
+    await expect(page.getByText('Finalized Pump.fun swaps')).toBeVisible();
+    await expect(page.getByText('1 verified · bounded sample', { exact: false })).toContainText('incomplete');
+    await expect(page.locator('.mode')).toHaveText('READ-ONLY');
+  } finally { await page.unroute('**/api/choice/dual/status'); }
+});
+
+test('DEEP switches between instrument evidence without granting execution authority', async () => {
+  const statusPath = '**/api/choice/dual/status';
+  const snapshot = (symbol: string, funding: number, openInterest: number, bullish: number, stale = false) => {
+    const asOf = Date.now() - (stale ? 25 * 60_000 : 10_000);
+    return {
+      instrumentId: 'futures:binance-usdm:' + symbol, symbol, stale, error: null,
+      attemptAt: asOf, successAt: asOf, consecutiveFailures: 0,
+      result: {
+        symbol, asOf, market: 'CRYPTO_PERPETUAL_FUTURES', tradingAuthority: false,
+        source: 'binance-usdm-public-klines', state: 'NO_TRADE', reason: 'MULTI_TIMEFRAME_TREND_CONFLICT', plan: null,
+        chartEvidence: { '15m': { trend: 'BULLISH' }, '1h': { trend: 'RANGING' }, '4h': { trend: 'BEARISH' } },
+        marketContext: { funding: { rate: funding, localAt: asOf }, openInterest: { quantity: openInterest, localAt: asOf } },
+        scenarioAnalysis: { calibration: 'UNCALIBRATED', tradingAuthority: false,
+          relativeWeights: { bullish, sideways: 0.2, bearish: 0.8 - bullish } },
+        directionForecasts: { '15m': {
+          targetAt: asOf + 15 * 60_000, deadbandBps: 10, probabilities: { BULLISH: bullish - 0.1, SIDEWAYS: 0.2, BEARISH: 0.9 - bullish },
+          empiricalPriceRange: { lower: 100, upper: 120 }, calibrationStatus: 'MEASURED_NOT_CERTIFIED', tradingAuthority: false,
+          historicalEvaluation: { sampleCount: 31, model: { brierScore: 0.5, logLoss: 0.9 }, uniform: { brierScore: 0.667, logLoss: 1.099 } },
+        } },
+      },
+    };
+  };
+  const mutations: string[] = [];
+  const trackRequest = (request: { method(): string; url(): string }) => {
+    if (request.url().includes('/api/') && request.method() !== 'GET') mutations.push(request.url());
+  };
+  await page.route(statusPath, (route) => {
+    const btc = snapshot('BTCUSDT', 0, 100, 0.7);
+    const eth = snapshot('ETHUSDT', -0.0002, 40, 0.3);
+    return route.fulfill({ json: {
+      tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
+      deepInstruments: [btc, eth, snapshot('SOLUSDT', 0.001, 999, 0.2, true)],
+    } });
+  });
+  page.on('request', trackRequest);
+  try {
+    await page.goto('/autopilot');
+    await page.getByRole('button', { name: 'DEEP' }).click();
+    const strategy = page.getByRole('region', { name: 'Strategy architect' });
+    await strategy.getByText('Perpetual futures research').click();
+    const futures = strategy.getByRole('combobox', { name: 'Futures instrument' });
+    await expect(futures.getByRole('option')).toHaveCount(3);
+    await expect(strategy).toContainText('BTCUSDT perpetual');
+    await expect(strategy).toContainText('0.0000%');
+    await expect(strategy).toContainText('15m direction forecast · Measured, uncertified');
+    await expect(strategy).toContainText('Bullish 60.0%');
+    await expect(strategy).toContainText('0.500 model / 0.667 uniform · 31 observations');
+    await expect(strategy).toContainText('Bullish 70%');
+    await expect(strategy).toContainText('Uncalibrated');
+
+    await futures.selectOption({ label: 'ETHUSDT' });
+    await expect(strategy).toContainText('ETHUSDT perpetual');
+    await expect(strategy).toContainText('-0.0200%');
+    await expect(strategy).toContainText('Bullish 20.0%');
+    await expect(strategy).toContainText('Bullish 30%');
+    await expect(strategy).not.toContainText('BTCUSDT perpetual');
+    await expect(page.getByRole('combobox', { name: 'Spot market' })).toHaveValue('BTCUSDT');
+
+    await futures.selectOption({ label: 'SOLUSDT' });
+    await expect(strategy).toContainText('Futures evidence is stale or expired.');
+    await expect(strategy).not.toContainText('SOLUSDT perpetual');
+    await expect(strategy).not.toContainText('ETHUSDT perpetual');
+    await expect(page.locator('.mode')).toHaveText('READ-ONLY');
+    expect(mutations).toEqual([]);
+  } finally {
+    page.off('request', trackRequest);
+    await page.unroute(statusPath);
+  }
+});
+
 test('server readiness explains the disabled session controls and the Live lock', async () => {
   await page.goto('/app');
   const session = page.getByRole('region', { name: 'Trading session' });
@@ -147,6 +243,40 @@ test('Trader Joe and the portfolio use the recorded paper balance', async () => 
   await page.goto('/smart-portfolio');
   await expect(page.getByText('$10,000.00', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('PASS', { exact: true })).toBeVisible();
+});
+
+test('V22 view preferences persist, section jumps focus the real targets, and Guardian uses release evidence', async () => {
+  await page.goto('/settings');
+  const nav = page.getByRole('navigation', { name: 'Settings sections' });
+  await nav.getByRole('button', { name: 'Appearance' }).click();
+  await expect(page.locator('#appearance')).toBeFocused();
+  const motion = page.getByRole('switch', { name: 'Reduce dashboard motion' });
+  await expect(motion).toHaveAttribute('aria-checked', 'false');
+  await motion.focus();
+  await motion.press('Space');
+  await expect(motion).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('html')).toHaveAttribute('data-mia-reduced-motion', 'true');
+  await page.reload();
+  await expect(motion).toHaveAttribute('aria-checked', 'true');
+  const evidence = await page.request.get('/api/qa');
+  expect(evidence.ok()).toBe(true);
+  const { gates } = await evidence.json();
+  const bar = page.getByLabel('Release gates passed');
+  await expect(bar).toHaveAttribute('max', String(gates.length));
+  await expect(bar).toHaveAttribute('value', String(gates.filter((g: { status: string }) => g.status === 'PASS').length));
+  await expect(page.getByText(/This progress does not authorize live execution/)).toBeVisible();
+
+  await page.goto('/smart-portfolio');
+  const ranges = page.getByRole('group', { name: 'Equity history range' });
+  await ranges.getByRole('button', { name: '7D' }).click();
+  await expect(ranges.getByRole('button', { name: '7D' })).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(ranges.getByRole('button', { name: '7D' })).toHaveAttribute('aria-pressed', 'true');
+  await ranges.getByRole('button', { name: 'ALL' }).click();
+  // Reset the presentation setting for subsequent browser scenarios.
+  await page.goto('/settings');
+  await motion.click();
+  await expect(motion).toHaveAttribute('aria-checked', 'false');
 });
 
 test('swipe authorization: Enter in a field, a repeated key or a plain click never authorizes; one explicit press sends one request', async () => {
@@ -415,6 +545,11 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   const m = await ctx.newPage();
   for (const r of ['/', '/app', '/scanner', '/bot', '/risk', '/lab', '/intelligence', '/qhef', '/history', '/academy']) { await m.goto(r); await expect(m.locator('h1')).toBeVisible(); expect(await m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), r).toBe(true); }
   await expect(m.getByRole('group', { name: 'Autopilot status' }).locator('[data-seg=live]')).toBeInViewport();
+  for (const r of ['/smart-portfolio', '/trader-joe', '/settings']) {
+    await m.goto(r);
+    await expect(m.locator('.mia-section-index-select')).toBeVisible();
+    expect(await m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), r).toBe(true);
+  }
   await m.goto('/autopilot');
   const environment = m.getByRole('group', { name: 'Execution environment' });
   const paper = environment.getByRole('button', { name: 'Paper', exact: true });

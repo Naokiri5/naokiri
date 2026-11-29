@@ -1,15 +1,15 @@
 import { backupSpaceDenial, storageStatus } from './storage.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/db.js';
 import { SCHEMA_VERSION } from '../db/migrations.js';
 import { verifyAuditChain } from '../core/audit.js';
 import { verifyMemory } from '../ditas/memory.js';
 import { config } from '../config.js';
-import { ensureStorageDirectory, privateStorageFileExists, readPrivateStorageFile } from './storagePaths.js';
+import { ensureStorageDirectory, privateStorageFileExists, readPrivateStorageBytes, readPrivateStorageFile } from './storagePaths.js';
 
 /**
  * Database backups for the always-on paper server.
@@ -165,6 +165,68 @@ export function verifyBackup(file: string, key: Buffer | null = backupKey()): Ve
     finally { snap?.close(); }
   } finally { if (workspace) rmSync(workspace, { recursive: true, force: true }); }
   return done();
+}
+
+/**
+ * Restore an authenticated snapshot to a NEW, isolated directory for migration rehearsal.
+ * No live database is opened, no existing path is replaced, and no engine is started.
+ * The original evidence key is supplied separately by the operator; this is not a
+ * production cutover certificate or proof that the target runtime is durable.
+ */
+export function stageBackupRestore(file: string, destination: string, key: Buffer, evidenceKey: Buffer): BackupManifest {
+  if (!config.offline) throw new Error('Staged restore requires MIA_OFFLINE=1');
+  if (key.length !== 32 || evidenceKey.length < 32) throw new Error('Original backup and evidence keys are required');
+  const requested = resolve(destination);
+  const withinData = (path: string) => {
+    const rel = relative(config.dataDir, path);
+    return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
+  };
+  if (withinData(requested)) throw new Error('Restore destination must be outside the active data directory');
+
+  // Read each input via a verified private-file descriptor. The isolated copies
+  // prevent a source replacement between successful verification and decryption.
+  const name = basename(file);
+  const manifestData = readPrivateStorageBytes(file + '.json');
+  const manifest = JSON.parse(manifestData.toString('utf8')) as BackupManifest;
+  if (manifest.file !== name || !manifest.encrypted || manifest.format !== 'MIAB1-aes-256-gcm')
+    throw new Error('Staged restore requires an encrypted MIA snapshot and matching manifest');
+  const workspace = mkdtempSync(join(tmpdir(), 'mia-stage-restore-'));
+  let created: string | undefined;
+  try {
+    const candidate = join(workspace, name);
+    writeFileSync(candidate, readPrivateStorageBytes(file), { mode: 0o600, flag: 'wx' });
+    writeFileSync(candidate + '.json', manifestData, { mode: 0o600, flag: 'wx' });
+    if (statSync(candidate).size !== manifest.bytes) throw new Error('Snapshot size does not match manifest');
+    const verification = verifyBackup(candidate, key);
+    if (!verification.ok) throw new Error('Snapshot restore check failed: ' + verification.checks.filter(c => !c.ok).map(c => c.name).join(', '));
+
+    const parent = ensureStorageDirectory(dirname(requested));
+    const target = join(parent, basename(requested));
+    if (withinData(target)) throw new Error('Restore destination must be outside the active data directory');
+    mkdirSync(target, { mode: 0o700 }); // exclusive; EEXIST never mutates the destination
+    created = target;
+    const plain = decrypt(readPrivateStorageBytes(candidate), key);
+    const sourceDatabaseSha256 = createHash('sha256').update(plain).digest('hex');
+    writeFileSync(join(target, 'mia.db'), plain, { mode: 0o600, flag: 'wx', flush: true });
+    const stagedDatabaseSha256 = sha256File(join(target, 'mia.db'));
+    if (sourceDatabaseSha256 !== stagedDatabaseSha256) throw new Error('Staged database did not match the original snapshot');
+    writeFileSync(join(target, 'evidence.key'), evidenceKey.toString('hex') + '\n', { mode: 0o600, flag: 'wx', flush: true });
+    // A marker written last distinguishes a complete rehearsal from a failed or interrupted copy.
+    writeFileSync(join(target, 'restore.json'), JSON.stringify({
+      source: manifest.file, sourceSha256: manifest.sha256, schema: manifest.schema,
+      sourceDatabaseSha256, stagedDatabaseSha256,
+      verification: verification.checks.map(({ name, ok }) => ({ name, ok })),
+      evidenceKeySource: 'operator-supplied',
+      evidenceKeyVerified: false, // independent evidence-signature verification is a separate migration gate
+      productionReady: false,
+    }, null, 2) + '\n', { mode: 0o600, flag: 'wx', flush: true });
+    return manifest;
+  } catch (error) {
+    if (created) rmSync(created, { recursive: true, force: true });
+    throw error;
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
 }
 
 /** Scheduled run (engine leader only). Only a verified new backup can trigger retention. */

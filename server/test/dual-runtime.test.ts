@@ -11,23 +11,28 @@ import {
 } from '../src/choice/dualRuntime.js';
 import { buildApp } from '../src/index.js';
 import { all, closeDb } from '../src/db/db.js';
+import { sessionPreflight } from '../src/ops/sessionPreflight.js';
 import { freshDb } from './helpers.js';
+import type { MintObservation } from '../src/providers/solanaRpc.js';
+import type { FastRoundTripQuote } from '../src/providers/raydiumQuote.js';
+import type { FinalizedPumpSwapSample } from '../src/providers/solanaPumpSwaps.js';
+import { WRAPPED_SOL_MINT } from '../src/providers/solanaAddress.js';
 
 const NOW = Date.UTC(2026, 10, 23, 12, 0, 5);
 const pair: DexPair = {
-  chainId: 'solana', dexId: 'fixture', pairAddress: 'test-pair',
+  chainId: 'solana', dexId: 'fixture', pairAddress: '11111111111111111111111111111111',
   url: 'https://example.invalid/pair', baseSymbol: 'NEW', baseName: 'New Token',
-  baseAddress: 'test-mint', quoteSymbol: 'SOL', priceUsd: 0.01,
+  baseAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', quoteSymbol: 'SOL', priceUsd: 0.01,
   liquidityUsd: 100000, fdv: 1000000, marketCap: 800000,
   volume24h: 100000, volume1h: 9000, buys24h: 50, sells24h: 25,
   buys1h: 8, sells1h: 4, change1h: 1, change24h: 5,
   pairCreatedAt: NOW - 60_000, hasSocials: true, hasWebsite: true,
 };
 
-function bars(interval: Interval): Candle[] {
+function bars(interval: Interval, asOf = NOW): Candle[] {
   const period = INTERVAL_MS[interval];
   // Every interval ends strictly before the shared snapshot cutoff.
-  const lastOpen = Math.floor((NOW - period) / period) * period;
+  const lastOpen = Math.floor((asOf - period) / period) * period;
   return Array.from({ length: 45 }, (_, i) => {
     const t = lastOpen - (44 - i) * period;
     const price = 100 + i * 0.5;
@@ -37,9 +42,9 @@ function bars(interval: Interval): Candle[] {
 }
 
 type Snapshot = Awaited<ReturnType<typeof fetchFuturesResearchSnapshot>>;
-const snapshot = (symbol: FuturesResearchSymbol): Snapshot => ({
+const snapshot = (symbol: FuturesResearchSymbol, asOf = NOW): Snapshot => ({
   symbol, market: 'CRYPTO_PERPETUAL_FUTURES', source: 'binance-usdm-public-klines',
-  asOf: NOW, candles: { '15m': bars('15m'), '1h': bars('1h'), '4h': bars('4h') },
+  asOf, candles: { '15m': bars('15m', asOf), '1h': bars('1h', asOf), '4h': bars('4h', asOf) },
 });
 
 beforeEach(() => {
@@ -67,6 +72,110 @@ describe('running dual-intelligence background research', () => {
     expect(reader).toHaveBeenCalledTimes(1);
   });
 
+  it('prepares a Solana snapshot once and persists finalized mint restrictions in its existing candidate', async () => {
+    freshDb(false);
+    try {
+      const listed = { ...pair, quoteAddress: 'So11111111111111111111111111111111111111112' };
+      market.dex = [listed, { ...listed, chainId: 'ethereum' }];
+      const observation: MintObservation = { mintAddress: pair.baseAddress, commitment: 'finalized',
+        slot: 1234, checkedAt: NOW, program: 'SPL_TOKEN', status: 'BLOCKED', reasons: ['ACTIVE_FREEZE_AUTHORITY'] };
+      const mintReader = vi.fn(async () => [observation]);
+      const reader = async (symbol: FuturesResearchSymbol) => snapshot(symbol);
+      const route = vi.fn(async () => null);
+      const state = await runDualResearchPass(reader, NOW, () => true, mintReader, { route });
+      expect(mintReader).toHaveBeenCalledExactlyOnceWith([pair.baseAddress]);
+      expect(route).not.toHaveBeenCalled();
+      expect(state.fast.result).toMatchObject({ mintSourceStatus: 'OBSERVED', tradingAuthority: false, candidates: [
+        { mintObservation: observation, knownQuote: true, safetyStatus: 'REJECTED', eligibleForAutomation: false },
+      ] });
+      expect(all<{ state: string; evidence_json: string }>('SELECT state,evidence_json FROM flin_launch_candidates')).toEqual([
+        { state: 'REJECTED', evidence_json: expect.stringContaining('ACTIVE_FREEZE_AUTHORITY') },
+      ]);
+      await runDualResearchPass(reader, NOW + 30_000, () => true, mintReader);
+      expect(mintReader).toHaveBeenCalledTimes(1);
+      expect(dualResearchStatus(NOW + 240_001).fast.stale).toBe(true);
+      expect(all('SELECT id FROM orders')).toHaveLength(0);
+    } finally { closeDb(); }
+  });
+
+  it('attaches one quote and one finalized sample by their respective mint and pool identities', async () => {
+    freshDb(false);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    try {
+      const pump = { ...pair, dexId: 'pumpfun', quoteAddress: WRAPPED_SOL_MINT };
+      const other = { ...pump, dexId: 'not-pumpfun', liquidityUsd: 250_000,
+        pairAddress: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', baseAddress: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' };
+      market.dex = [pump, other];
+      const mintReader = vi.fn(async (mints: readonly string[]): Promise<MintObservation[]> => mints.map((mintAddress) => ({
+        mintAddress, commitment: 'finalized', slot: 100, checkedAt: NOW, program: 'SPL_TOKEN', status: 'MINT_CHECKS_PASSED', reasons: [],
+      })));
+      const route = vi.fn(async (mintAddress: string): Promise<FastRoundTripQuote> => ({
+        source: 'RAYDIUM_COMPUTE', mintAddress, checkedAt: NOW, completedAt: NOW,
+        buy: { inputMint: WRAPPED_SOL_MINT, outputMint: mintAddress, inputAmount: '1000000', outputAmount: '2000', minimumOutputAmount: '1990', poolIds: [other.pairAddress] },
+        sell: { inputMint: mintAddress, outputMint: WRAPPED_SOL_MINT, inputAmount: '1990', outputAmount: '999000', minimumOutputAmount: '994005', poolIds: [other.pairAddress] },
+      }));
+      const swaps = vi.fn(async (query: { mintAddress: string; poolAddress: string; quoteAddress: string }): Promise<FinalizedPumpSwapSample> => ({
+        ...query, sampledAt: NOW, lookbackMs: 300_000, swaps: [], signaturesSeen: 3, transactionsChecked: 2,
+        status: 'INCOMPLETE', completeness: 'BOUNDED_SAMPLE', tradingAuthority: false,
+      }));
+      const reader = async (symbol: FuturesResearchSymbol) => snapshot(symbol);
+      const view = await runDualResearchPass(reader, NOW, () => true, mintReader, { route, swaps });
+      expect(route).toHaveBeenCalledExactlyOnceWith(other.baseAddress);
+      expect(swaps).toHaveBeenCalledExactlyOnceWith({ mintAddress: pump.baseAddress, poolAddress: pump.pairAddress, quoteAddress: WRAPPED_SOL_MINT });
+      expect(view.fast.result?.candidates).toMatchObject([
+        { mintAddress: other.baseAddress, routeObservation: { status: 'OBSERVED', quote: { mintAddress: other.baseAddress } }, swapObservation: null, eligibleForAutomation: false },
+        { mintAddress: pump.baseAddress, routeObservation: null, swapObservation: { status: 'INCOMPLETE' }, eligibleForAutomation: false },
+      ]);
+      const rows = all<{ state: string; evidence_json: string }>('SELECT state,evidence_json FROM flin_launch_candidates ORDER BY mint_address');
+      expect(rows.map((row) => ({ state: row.state, ...JSON.parse(row.evidence_json) }))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ state: 'QUARANTINED', route: expect.objectContaining({ status: 'OBSERVED' }), swaps: null }),
+        expect.objectContaining({ state: 'QUARANTINED', route: null, swaps: expect.objectContaining({ status: 'INCOMPLETE' }) }),
+      ]));
+      const expired = await runDualResearchPass(reader, NOW + 30_000, () => true, mintReader, { route, swaps });
+      expect(expired.fast.result?.candidates[0]).toMatchObject({ routeObservation: { status: 'STALE', quote: null } });
+      expect(route).toHaveBeenCalledTimes(1);
+      expect(swaps).toHaveBeenCalledTimes(1);
+      expect(all('SELECT id FROM orders')).toHaveLength(0);
+    } finally { vi.useRealTimers(); closeDb(); }
+  });
+
+  it('drops completed FAST observations after its leader loses authority', async () => {
+    freshDb(false);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    try {
+      market.dex = [{ ...pair, quoteAddress: WRAPPED_SOL_MINT }];
+      let current = true;
+      const reader = vi.fn(async (symbol: FuturesResearchSymbol) => snapshot(symbol));
+      const mintReader = async (): Promise<MintObservation[]> => [{ mintAddress: pair.baseAddress, commitment: 'finalized',
+        slot: 100, checkedAt: NOW, program: 'SPL_TOKEN', status: 'MINT_CHECKS_PASSED', reasons: [] }];
+      const route = async () => { current = false; return null; };
+      const view = await runDualResearchPass(reader, NOW, () => current, mintReader, { route });
+      expect(view.fast.result).toBeNull();
+      expect(view.backgroundRunning).toBe(false);
+      expect(reader).not.toHaveBeenCalled();
+      expect(all('SELECT candidate_id FROM flin_launch_candidates')).toHaveLength(0);
+    } finally { vi.useRealTimers(); closeDb(); }
+  });
+
+  it('does not persist a FAST cohort that expires during the mint read', async () => {
+    freshDb(false);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = NOW + 240_000 - 1;
+    vi.setSystemTime(start);
+    try {
+      market.dex = [{ ...pair, quoteAddress: 'So11111111111111111111111111111111111111112' }];
+      const state = await runDualResearchPass(async (symbol) => snapshot(symbol), start, () => true, async () => {
+        vi.setSystemTime(start + 2);
+        return [];
+      });
+      expect(state.fast).toMatchObject({ stale: true, launchIntake: { status: 'STALE_SOURCE' },
+        result: { candidates: [], mintSourceStatus: 'NOT_CHECKED' } });
+      expect(all('SELECT candidate_id FROM flin_launch_candidates')).toHaveLength(0);
+    } finally { vi.useRealTimers(); closeDb(); }
+  });
+
   it('bounds futures requests and rotates known supported symbols only', async () => {
     const reader = vi.fn(async (symbol: FuturesResearchSymbol) => snapshot(symbol));
     await runDualResearchPass(reader, NOW);
@@ -76,6 +185,53 @@ describe('running dual-intelligence background research', () => {
     expect(next.deep.symbol).toBe('ETHUSDT');
     expect(reader).toHaveBeenCalledTimes(2);
     expect(FUTURES_RESEARCH_SYMBOLS).toContain(next.deep.symbol);
+  });
+
+  it('retains one result per contract and isolates a failed refresh from the other instruments', async () => {
+    const poll = 5 * 60_000;
+    const reader = vi.fn(async (symbol: FuturesResearchSymbol, cutoff = NOW) => snapshot(symbol, cutoff));
+    expect(dualResearchStatus(NOW).deepInstruments).toMatchObject(FUTURES_RESEARCH_SYMBOLS.map((symbol) => ({
+      instrumentId: `futures:binance-usdm:${symbol}`, symbol, result: null, stale: true,
+    })));
+    await runDualResearchPass(reader, NOW);
+    await runDualResearchPass(reader, NOW + poll);
+    const ready = await runDualResearchPass(reader, NOW + 2 * poll);
+    expect(reader.mock.calls.map(([symbol]) => symbol)).toEqual(FUTURES_RESEARCH_SYMBOLS);
+    expect(ready.deepInstruments).toMatchObject(FUTURES_RESEARCH_SYMBOLS.map((symbol) => ({
+      symbol, result: { symbol, tradingAuthority: false }, stale: false, error: null,
+    })));
+
+    reader.mockRejectedValueOnce(new Error('BTC unavailable'));
+    const partial = await runDualResearchPass(reader, NOW + 3 * poll);
+    expect(partial.deep).toMatchObject({ symbol: 'BTCUSDT', result: null, stale: true, error: 'BTC unavailable' });
+    expect(partial.deepInstruments).toMatchObject([
+      { symbol: 'BTCUSDT', attemptAt: NOW + 3 * poll, successAt: NOW, result: null, stale: true, consecutiveFailures: 1 },
+      { symbol: 'ETHUSDT', attemptAt: NOW + poll, successAt: NOW + poll, result: { symbol: 'ETHUSDT' }, stale: false },
+      { symbol: 'SOLUSDT', attemptAt: NOW + 2 * poll, successAt: NOW + 2 * poll, result: { symbol: 'SOLUSDT' }, stale: false },
+    ]);
+    expect(dualResearchStatus(NOW + 7 * poll).deepInstruments.every((instrument) => instrument.stale)).toBe(true);
+
+    freshDb(false);
+    try {
+      const at = NOW + 3 * poll;
+      const preflight = sessionPreflight({ running: false, role: 'STOPPED', startedAt: 0, lastTickerAt: 0,
+        lastScanAt: 0, lastMonitorAt: 0, monitorFailing: false }, 'DEEP', 'PAPER', at);
+      expect(preflight.checks).toContainEqual(expect.objectContaining({ id: 'market-data', status: 'PASS' }));
+      expect(preflight.canRun).toBe(false);
+    } finally { closeDb(); }
+  });
+
+  it('rejects wrong-symbol and future snapshots without poisoning another instrument', async () => {
+    const poll = 5 * 60_000;
+    await runDualResearchPass(async (symbol) => snapshot(symbol), NOW);
+    await runDualResearchPass(async () => snapshot('BTCUSDT'), NOW + poll);
+    const status = await runDualResearchPass(async (symbol) => snapshot(symbol, NOW + 2 * poll + 1), NOW + 2 * poll);
+    expect(status.deepInstruments).toMatchObject([
+      { symbol: 'BTCUSDT', stale: false, result: { symbol: 'BTCUSDT' } },
+      { symbol: 'ETHUSDT', stale: true, error: 'FUTURES_SNAPSHOT_IDENTITY_MISMATCH', result: null },
+      { symbol: 'SOLUSDT', stale: true, error: 'FUTURES_SNAPSHOT_IDENTITY_MISMATCH', result: null },
+    ]);
+    expect(dualResearchStatus(NOW - 1).deepInstruments.every((instrument) => instrument.stale)).toBe(true);
   });
 
   it('fails closed on provider outage, rather than reusing old DEEP plans', async () => {
@@ -99,6 +255,25 @@ describe('running dual-intelligence background research', () => {
     release(snapshot('BTCUSDT'));
     expect((await first).backgroundRunning).toBe(false);
   });
+
+  it('discards a completed provider request after its lease check fails', async () => {
+    const at = NOW + 5 * 60_000;
+    await runDualResearchPass(async (symbol) => snapshot(symbol), NOW);
+    let release!: (value: Snapshot) => void;
+    let stillLeader = true;
+    const reader = vi.fn((_symbol: FuturesResearchSymbol) => new Promise<Snapshot>((resolve) => { release = resolve; }));
+    const pending = runDualResearchPass(reader, at, () => stillLeader);
+    expect(reader).toHaveBeenCalledWith('ETHUSDT', at - 2000);
+    stillLeader = false;
+    release(snapshot('ETHUSDT', at - 2000));
+
+    const status = await pending;
+    expect(status.backgroundRunning).toBe(false);
+    expect(status.deep).toMatchObject({ symbol: 'BTCUSDT', successAt: NOW, stale: false });
+    expect(status.deepInstruments.find(({ symbol }) => symbol === 'ETHUSDT')).toMatchObject({
+      attemptAt: 0, successAt: 0, stale: true, result: null,
+    });
+  });
 });
 
 describe('authenticated background research status', () => {
@@ -121,6 +296,11 @@ describe('authenticated background research status', () => {
         version: 'dual-runtime-v1', tradingAuthority: false,
         fast: { result: { lane: 'FAST_MEMECOIN', tradingAuthority: false } },
         deep: { result: { lane: 'DEEP_FUTURES', tradingAuthority: false } },
+        deepInstruments: [
+          { symbol: 'BTCUSDT', instrumentId: 'futures:binance-usdm:BTCUSDT', result: { tradingAuthority: false } },
+          { symbol: 'ETHUSDT', instrumentId: 'futures:binance-usdm:ETHUSDT', result: null },
+          { symbol: 'SOLUSDT', instrumentId: 'futures:binance-usdm:SOLUSDT', result: null },
+        ],
       });
       for (const table of ['orders', 'fills', 'positions', 'ledger_entries'])
         expect(all('SELECT * FROM ' + table)).toHaveLength(0);

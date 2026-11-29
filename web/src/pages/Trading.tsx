@@ -1,3 +1,5 @@
+import { SectionIndex } from '../components/SectionIndex';
+import { EQUITY_RANGES, filterEquityCurve, useWorkspacePreferences } from '../workspacePreferences';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, authInfo, fmt, useApi } from '../api';
@@ -40,7 +42,8 @@ type CommandStatus = {
   providers: { live: number; total: number };
   research: {
     fast: { checkedAt: number; stale: boolean; count: number | null };
-    deep: { checkedAt: number; stale: boolean; symbol: string | null; error: boolean; state: string | null; fundingRate: number | null; openInterest: number | null };
+    deep: { checkedAt: number; stale: boolean; symbol: string | null; error: boolean; state: string | null; fundingRate: number | null; openInterest: number | null;
+      freshInstruments?: number; trackedInstruments?: number };
   };
   choice: null | {
     at: number; observed: number; reason: string | null; selected: string | null;
@@ -98,6 +101,7 @@ function CentralCommand({ command, lanes, mode }: { command?: CommandStatus; lan
             <span>DEEP futures</span><span>{command.research.deep.error ? 'Source unavailable' :
               command.research.deep.checkedAt ? `${command.research.deep.symbol ?? 'Futures'} · ${command.research.deep.stale ? 'Stale evidence' : command.research.deep.state ?? 'Awaiting data'}` :
               'Awaiting data'}</span>
+            {command.research.deep.trackedInstruments != null && <><span>Current futures observations</span><span>{command.research.deep.freshInstruments} / {command.research.deep.trackedInstruments}</span></>}
             <span>Funding / open interest</span><span>{fmt.pct(command.research.deep.fundingRate === null ? null : command.research.deep.fundingRate * 100, 4)} / {fmt.num(command.research.deep.openInterest, 1)}</span>
             <span>Shadow choice</span><span>{command.choice?.selected?.split(':').at(-1) ?? command.choice?.reason?.replaceAll('_', ' ') ?? 'Awaiting first comparison'}</span>
             <span>Recent risk denials</span><span>{command.activity.denials} / {command.activity.count} decisions</span>
@@ -183,6 +187,16 @@ function RiskSummary({ shell, command }: { shell: ShellState; command?: CommandS
     s={<Link to="/risk">Review risk and protection</Link>} />;
 }
 
+const autopilotSections = [
+  { id: 'autopilot-session', label: 'Session' }, { id: 'autopilot-overview', label: 'Account' },
+  { id: 'autopilot-research', label: 'Research & positions' }, { id: 'autopilot-advanced', label: 'Advanced' },
+] as const;
+const portfolioSections = [
+  { id: 'portfolio-overview', label: 'Overview' }, { id: 'portfolio-performance', label: 'Performance' },
+  { id: 'portfolio-positions', label: 'Open positions' }, { id: 'portfolio-history', label: 'Closed positions' },
+  { id: 'portfolio-wallets', label: 'External accounts' },
+] as const;
+
 export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellState }) {
   const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health'], every: 20_000 });
   const [pw, setPw] = useState(''); const [amt, setAmt] = useState('10000');
@@ -198,7 +212,8 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
   }>
     <ErrorLine e={error} />
     <AutopilotSession mind={mind} onMindChange={setMind} />
-    <section className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">
+    <SectionIndex sections={autopilotSections} label="Autopilot sections" />
+    <section id="autopilot-overview" tabIndex={-1} className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">
       <Stat k="Account Equity" v={fmt.usd(marksMissing ? null : a?.equity)}
         s={marksMissing ? 'Waiting for position prices' : a ? 'Available paper cash ' + fmt.usd(a.cash) : 'Paper account value'} />
       <Stat k="Active Positions" v={a?.openCount ?? '—'} s="Open paper holdings" />
@@ -208,7 +223,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
     </section>
     <ResearchWorkspace mind={mind} source={!data || error ? undefined : command ? 'command' : 'market'} paperPositions={rows}
       positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} activity={<AutopilotActivity />} />
-    <details className="mia-advanced" open={legacy ? true : undefined}>
+    <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>
       <summary>Advanced Details</summary>
       {!legacy && <GroupTabs />}
     {command && <div className="mia-dashboard-section"><CentralCommand command={command} lanes={s?.lanes} mode={s?.display} /></div>}
@@ -254,8 +269,8 @@ function StrategyToggle({ id, pw, clearPassphrase, onChange }: { id: string; pw:
   const shell = useApi('/api/shell'); const dis: string[] = shell.data?.control.disabledStrategies ?? []; const off = dis.includes(id);
   return <Action className="sm" label={off ? 'Re-enable' : 'Revoke'} run={async () => { try { await api('/api/control', { body: off ? { disabledStrategies: dis.filter((x) => x !== id), password: pw || undefined } : { disabledStrategies: [...dis, id] } }); shell.reload(); onChange(); } finally { if (off) clearPassphrase(); } }} />;
 }
-export function PositionsTable({ rows, onChange }: { rows: any[]; onChange: () => void }) {
-  return <Card title={`Open positions (${rows.length})`} flush>{rows.length ? <div className="tablewrap"><table><thead><tr><th>Instrument</th><th>Strategy</th><th className="num">Qty</th><th className="num">Entry</th><th className="num">Mark</th><th className="num">Stop</th><th>Targets</th><th className="num">Unrealized</th><th>Opened</th><th /></tr></thead>
+export function PositionsTable({ rows, onChange, id }: { id?: string; rows: any[]; onChange: () => void }) {
+  return <Card id={id} title={`Open positions (${rows.length})`} flush>{rows.length ? <div className="tablewrap"><table><thead><tr><th>Instrument</th><th>Strategy</th><th className="num">Qty</th><th className="num">Entry</th><th className="num">Mark</th><th className="num">Stop</th><th>Targets</th><th className="num">Unrealized</th><th>Opened</th><th /></tr></thead>
     <tbody>{rows.map((p: any) => { const u = p.mark != null ? (p.mark - p.entry_price) * p.qty : null; return <tr key={p.id}><td><Link to={`/terminal/${p.instrument.split(':')[2]}`}><b>{p.instrument.split(':')[2]}</b></Link></td><td>{p.strategy}</td><td className="num">{p.qty}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.mark)}</td><td className="num">{fmt.px(p.stop_price)}{p.stop_price > p.initial_stop && <span className="up"> ↑</span>}</td><td className="mono" style={{ fontSize: 12 }}>{p.targets.targets.map((t: any) => `${fmt.px(t.price)}${t.done ? '✓' : ''}`).join(' · ')}</td><td className={`num ${u != null && u < 0 ? 'down' : 'up'}`}>{fmt.usd(u)}</td><td className="faint">{fmt.ago(p.opened_at)}</td>
       <td><Action className="sm danger" label="Close" confirm="Close this paper position at market (live bid, with fees)?" run={async () => { await api(`/api/positions/${p.id}/close`, { body: {} }); onChange(); }} /></td></tr>; })}</tbody></table>
     <div className="hint" style={{ padding: '8px 12px' }}>Paper stops are OMS-monitored against live bids (no exchange-native stop exists in paper). A stop trigger is not a guaranteed fill price.</div></div> : <Empty>No open positions.</Empty>}</Card>;
@@ -330,21 +345,28 @@ export function Risk() {
 export function Portfolio() {
   const { data, error, reload } = useApi('/api/portfolio', { topics: ['position'], every: 20_000 });
   const a = data?.account;
+  const { preferences, update } = useWorkspacePreferences();
+  const range = preferences.equityRange;
+  const curve = filterEquityCurve<{ t: number; equity: number }>(error ? [] : data?.equityCurve ?? [], range, Date.now());
   return <Page title="Smart Portfolio" sub="Track paper equity, exposure, and reconciled positions." right={<span className="mia-context-badge"><Icon name="flask" size={15} /> Paper account</span>}>
     <ErrorLine e={error} />
+    <SectionIndex sections={portfolioSections} label="Portfolio sections" />
     {!!a?.marksMissing?.length && <div className="banner info" role="status">Missing market marks for {a.marksMissing.length} position(s). Equity includes estimated position values.</div>}
-    <div className="grid g4 mia-dashboard-section">
+    <div id="portfolio-overview" tabIndex={-1} className="grid g4 mia-dashboard-section">
       <Stat k="Total equity" v={fmt.usd(a?.equity)} s={a ? 'Net allocation ' + fmt.usd(a.deposits) : undefined} />
       <Stat k="Available cash" v={fmt.usd(a?.cash)} s={a ? 'Positions ' + fmt.usd(a.positionsValue) : undefined} />
       <Stat k="Realized P&L" v={fmt.usd(data?.reconciliation.positionsRealized)} tone={pnlColor(data?.reconciliation.positionsRealized)}
         s={data ? data.reconciliation.closedPositions + ' positions closed' : undefined} />
       <Stat k="Unrealized P&L" v={fmt.usd(a?.unrealizedPnl)} tone={pnlColor(a?.unrealizedPnl)} s={a ? 'Today ' + fmt.pct(a.dailyPnlPct) : undefined} />
     </div>
-    <div className="grid mia-portfolio-grid mia-dashboard-section">
+    <div id="portfolio-performance" tabIndex={-1} className="grid mia-portfolio-grid mia-dashboard-section">
       <Card title="Realized equity curve" right={<Link to="/history">Trading history</Link>}>
-        {data?.equityCurve.length > 1
-          ? <Sparkline values={data.equityCurve.map((point: { equity: number }) => point.equity)} height={152} color="var(--mia-lavender)" />
-          : <div className="mia-chart-empty mia-portfolio-empty"><Icon name="chart" size={24} /><strong>No equity series yet</strong><span>The curve appears after two or more closed positions.</span></div>}
+        <div className="mia-segment mia-equity-ranges" role="group" aria-label="Equity history range">
+          {EQUITY_RANGES.map(value => <button key={value} type="button" aria-pressed={range === value} onClick={() => update('equityRange', value)}>{value}</button>)}
+        </div>
+        {curve.length > 1
+          ? <Sparkline values={curve.map(point => point.equity)} height={152} color="var(--mia-lavender)" />
+          : <div className="mia-chart-empty mia-portfolio-empty"><Icon name="chart" size={24} /><strong>{error ? 'Equity data unavailable' : 'Not enough equity history'}</strong><span>Two or more recorded position closes are needed in this range.</span>{range !== 'ALL' && <button type="button" onClick={() => update('equityRange', 'ALL')}>Show all history</button>}</div>}
       </Card>
       <Card title="Asset exposure">
         <AssetExposure positions={data?.open} equity={a?.equity} marksMissing={!!a?.marksMissing?.length} />
@@ -356,11 +378,11 @@ export function Portfolio() {
       <Stat k="Open risk" v={a ? fmt.num(a.openRiskPct) + '%' : '—'} s={a ? fmt.usd(a.openRiskUsd) + ' at risk' : undefined} />
       <Stat k="Reconciliation" v={<Badge v={data ? data.reconciliation.ok ? 'PASS' : 'FAIL' : 'Awaiting ledger'} />} s={data?.reconciliation.detail} />
     </div>
-    <PositionsTable rows={data?.open ?? []} onChange={reload} />
+    <PositionsTable id="portfolio-positions" rows={data?.open ?? []} onChange={reload} />
     <div style={{ height: 14 }} />
-    <Card title="Closed positions" flush><div className="tablewrap"><table><thead><tr><th>Closed</th><th>Instrument</th><th>Strategy</th><th className="num">Entry</th><th className="num">Exit</th><th>Exit reason</th><th className="num">Fees</th><th className="num">Net PnL</th><th className="num">R</th></tr></thead>
+    <Card id="portfolio-history" title="Closed positions" flush><div className="tablewrap"><table><thead><tr><th>Closed</th><th>Instrument</th><th>Strategy</th><th className="num">Entry</th><th className="num">Exit</th><th>Exit reason</th><th className="num">Fees</th><th className="num">Net PnL</th><th className="num">R</th></tr></thead>
       <tbody>{(data?.closed ?? []).map((p: any) => <tr key={p.id}><td className="faint">{fmt.time(p.closed_at)}</td><td>{p.instrument.split(':')[2]}</td><td>{p.strategy}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.exit_price)}</td><td><Badge v={p.exit_reason} /></td><td className="num">{fmt.usd(p.fees)}</td><td className={`num ${p.realized_pnl < 0 ? 'down' : 'up'}`}>{fmt.usd(p.realized_pnl)}</td><td className="num">{(p.realized_pnl / p.planned_risk).toFixed(2)}</td></tr>)}</tbody></table>{!data?.closed.length && <Empty>No closed positions.</Empty>}</div></Card>
-    <div className="grid g2" style={{ marginTop: 14 }}><Card title="External wallets"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.wallets}</span></Card><Card title="Exchange accounts"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.exchanges}</span></Card></div>
+    <div id="portfolio-wallets" tabIndex={-1} className="grid g2" style={{ marginTop: 14 }}><Card title="External wallets"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.wallets}</span></Card><Card title="Exchange accounts"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.exchanges}</span></Card></div>
   </Page>;
 }
 

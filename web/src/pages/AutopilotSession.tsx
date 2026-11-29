@@ -219,7 +219,7 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
     setCredential('');
   }
 
-  return <section className="mia-session-hero" aria-labelledby={headingId}>
+  return <section id="autopilot-session" tabIndex={-1} className="mia-session-hero" aria-labelledby={headingId}>
     <div className="mia-session-main">
       <div className="mia-session-copy">
         <h2 id={headingId}>Trading session</h2>

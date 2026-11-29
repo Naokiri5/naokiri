@@ -99,10 +99,14 @@ export function createPrivateSqliteFile(file: string): void {
 }
 
 /** Evidence keys are validated through the same descriptor used to read the bytes. */
-export function readPrivateStorageFile(file: string): string {
+export function readPrivateStorageBytes(file: string): Buffer {
   const before = lstatSync(file);
   validateFile(file, before);
   const handle = openVerifiedRead(file, before);
-  try { return readFileSync(handle, 'utf8'); }
+  try { return readFileSync(handle); }
   finally { closeSync(handle); }
+}
+
+export function readPrivateStorageFile(file: string): string {
+  return readPrivateStorageBytes(file).toString('utf8');
 }

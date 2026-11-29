@@ -1,3 +1,4 @@
+import { SectionIndex } from '../components/SectionIndex';
 import { useEffect, useRef, useState } from 'react';
 import { api, fmt, useApi } from '../api';
 import { Icon } from '../brand';
@@ -97,12 +98,15 @@ function Chat({ context, compact = false, onActivity }: { context?: string; comp
   </div>;
 }
 
+const joeSections = [{ id: 'joe-conversation', label: 'Conversation' }, { id: 'joe-studio', label: 'Studio' }] as const;
+
 export function JoePage({ shell }: { shell: ShellState }) {
   const [activity, setActivity] = useState<ChatActivity>('idle');
   return <Page title="Trader Joe">
+    <SectionIndex sections={joeSections} label="Trader Joe sections" />
     <div className="mia-joe-layout mia-joe-workspace">
-      <Card className="mia-joe-conversation"><Chat onActivity={setActivity} /></Card>
-      <aside aria-label="Trader Joe workspace context">
+      <Card id="joe-conversation" className="mia-joe-conversation"><Chat onActivity={setActivity} /></Card>
+      <aside id="joe-studio" tabIndex={-1} aria-label="Trader Joe workspace context">
         <TraderJoeStudio shell={shell} chat={activity} />
       </aside>
     </div>

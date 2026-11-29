@@ -1,3 +1,4 @@
+import { useWorkspacePreferences } from '../../workspacePreferences';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { streamState, useApi, useStream } from '../../api';
@@ -31,17 +32,6 @@ const STATE_LABELS: Record<JoeState, { label: string; tone: string }> = {
   SYSTEM_ERROR: { label: 'Status unavailable', tone: 'b-warn' },
 };
 const PREF_KEY = 'mia-joe-3d';
-
-function useReducedMotion() {
-  const query = '(prefers-reduced-motion: reduce)';
-  const [reduced, setReduced] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
-    const m = matchMedia(query); const on = () => setReduced(m.matches);
-    m.addEventListener('change', on); return () => m.removeEventListener('change', on);
-  }, []);
-  return reduced;
-}
 
 /** 3D is on by default only where it is likely to run smoothly; the owner's explicit choice always wins. */
 function default3d(): boolean {
@@ -78,7 +68,7 @@ export function TraderJoeStudio({ shell, chat }: { shell: ShellState; chat: 'idl
   const incidents = useApi<{ status?: unknown }[]>('/api/risk/incidents', { topics: ['risk', 'position'], every: 60_000 });
   const [lastEvent, setLastEvent] = useState<JoeEvent | null>(null);
   const [show3d, setShow3d] = useState(default3d);
-  const reducedMotion = useReducedMotion();
+  const { reducedMotion } = useWorkspacePreferences();
   const nav = useNavigate();
   useStream((topic, payload) => { const e = joeEventFrom(topic, payload, Date.now()); if (e) setLastEvent(e); });
 

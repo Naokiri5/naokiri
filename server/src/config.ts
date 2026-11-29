@@ -74,6 +74,12 @@ export function loadEvidenceKey(dataDir: string, envValue = env.MIA_EVIDENCE_KEY
     throw new Error('A persistent evidence signing key is required. Verify MIA_DATA_DIR ownership and that the original evidence.key is a private regular file, or configure MIA_EVIDENCE_KEY.', { cause: error });
   }
 }
+// The current engine requires one persistent process and a shared, durable SQLite WAL.
+// Refuse bounded serverless invocations before creating a database directory or signing key.
+// Offline mode is not an escape hatch: even an offline instance can write financial state.
+if (env.VERCEL === '1' || env.VERCEL_REGION || env.AWS_LAMBDA_FUNCTION_NAME) {
+  throw new Error('MIA requires a persistent BrainOS runtime. Serverless execution is not qualified: migrate transactional storage, scheduling and position protection before deployment.');
+}
 const requestedDataDir = env.MIA_DATA_DIR ? resolve(env.MIA_DATA_DIR) : resolve(REPO_ROOT, 'data');
 const persistEvidence = env.MIA_OFFLINE !== '1' || !!env.MIA_DATA_DIR;
 const DATA_DIR = persistEvidence ? ensureStorageDirectory(requestedDataDir) : requestedDataDir;
