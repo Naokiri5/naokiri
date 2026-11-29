@@ -112,6 +112,26 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(accountState().cash).toBe(10_000);
     expect(paperFillEvents(0, 5).events).toHaveLength(0);
   });
+  it('re-evaluates aggregate and correlated notional headroom at the OMS write boundary', () => {
+    acceptPolicy('owner', { ...DEFAULT_POLICY, maxAggregateNotionalPct: 10, maxCorrelatedNotionalPct: 10 });
+    const second = seedInstrument('SOLUSDT', { seed: 2 });
+    const first = submitEntry(report(id,last), 'bot');
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const before = accountState();
+    expect(before.positionsValue / before.equity).toBeLessThanOrEqual(0.1);
+    const cash = before.cash;
+    const denied = submitEntry(report(second.inst.id,second.last), 'bot');
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain('AGGREGATE_NOTIONAL_CAPACITY');
+    expect(openPositions()).toHaveLength(1);
+    expect(accountState().cash).toBe(cash);
+    expect(reconcile().ok).toBe(true);
+    // Protective exits still proceed independently of the new entry-only exposure cap.
+    setBook(id,last*0.96); monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    expect(reconcile().ok).toBe(true);
+  });
+
   it('keeps the post-stop cooldown and filled-entry frequency cap across a WAL reopen', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mia-antichurn-'));
     const file = join(dir, 'paper.sqlite');

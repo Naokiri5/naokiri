@@ -107,7 +107,7 @@ This is **source evidence only**: source marker provenance depends on the authen
 it does not compare a PostgreSQL destination, reverify the historical evidence key, certify a cloud runtime,
 or authorize trading. Keep the report private and use it when designing and verifying an approved destination mapping.
 
-### PostgreSQL import and lane checkpoints (implemented for rehearsal)
+### PostgreSQL import, fenced leases and durable dispatch (implemented for rehearsal)
 
 Use a newly authorized, isolated PostgreSQL 16+ database and a dedicated migration role with
 schema creation permissions, not the production application role. Supply its
@@ -115,14 +115,19 @@ schema creation permissions, not the production application role. Supply its
 session-preserving connection. Never paste its value into a CLI argument or a report. Then run:
 
 ```sh
+# Rehearse a complete load and reconciliation without persisting the schema.
+MIA_OFFLINE=1 npm run backup -- import-postgres /protected/rehearsal-new mia_rehearsal_trial --dry-run
+# Explicitly persist a NEW isolated schema only after a successful rehearsal.
 MIA_OFFLINE=1 npm run backup -- import-postgres /protected/rehearsal-new mia_rehearsal_trial
 ```
 
-Only canonical schema versions 15 and 16 are accepted. The importer creates a **new** isolated
+Only canonical schema versions 15, 16 and 17 are accepted. The importer creates a **new** isolated
 schema; it never overwrites an existing schema, executes untrusted snapshot DDL, activates a
 runtime, or transfers wallet credentials. It restores authoritative tables, exact typed row
 counts and hashes, foreign keys, indexes, immutable evidence triggers and identity sequence
-high-water marks, then commits an internal reconciliation receipt only after all checks pass.
+high-water marks, then commits an internal reconciliation receipt only after all checks pass. The optional dry run
+performs the same writes and checks in a transaction but rolls the new schema back, returning
+`dryRun: true, persisted: false`. It is safe to repeat, but never overwrites a committed schema.
 Any failed check rolls back the transaction; if commit/rollback certainty is lost, inspect the
 isolated schema and receipt before retrying. FTS virtual/shadow indexes are derived and must
 be rebuilt against the future PostgreSQL search implementation. The command neither provisions
@@ -130,18 +135,31 @@ a database nor grants application or tenant roles. The receipt deliberately repo
 `productionReady: false`, `evidenceKeyVerified: false` and `runtimeActivated: false`.
 A tested synthetic database is not evidence that the owner's actual backup was imported.
 
-Schema 16 adds bounded checkpoints for the existing six BrainOS lanes. The incumbent engine
-records fenced attempts and completion; an ambiguous attempt is not silently replayed. The
-PostgreSQL rehearsal adapter uses the same monotonic claim contract and locks the canonical
-engine lease row, requiring a stable attempt number supplied by a future durable dispatcher.
-Independent position protection remains in the incumbent engine, including when checkpoint
-bookkeeping fails. The adapter is not a second scheduler and has no order authority.
-The tests use a real embedded PostgreSQL engine and verify cross-adapter restart, replay,
-stale-fence rejection, exact reconciliation and failed-import rollback.
+Schema 16 adds bounded checkpoints for the existing six BrainOS lanes. Schema 17 adds at
+most one pending dispatch intent per lane (transport state, not a new scheduler). The incumbent
+engine still records fenced attempts and completion. The isolated PostgreSQL lease and dispatch
+adapters share the lease contract from `ops/leaseContract.ts` and use database clock time,
+a permanent epoch row and current lease row locked in the same transaction. A holder must have
+a unique invocation identity and renew/release with its exact fence. A pending dispatch survives
+an invocation restart; scheduling twice returns the same token, and claiming the exact token
+atomically consumes its intent and writes the existing RUNNING checkpoint. An old or duplicated
+message cannot claim or finish successor work. A new generation records an interrupted attempt
+without reusing its attempt ID. Ambiguous transaction acknowledgements poison the connection;
+discard it and reconcile rather than replaying blindly. No runtime or order adapter is enabled.
+
+The integration suite tests exact NUMERIC(38,18) decimal strings, 64-bit INTEGER values,
+binary content, repeatable dry-run rollback, immutable constraints, lease contention, duplicate
+dispatch and stale-fence rejection. Embedded PostgreSQL tests run offline; the separate
+`postgres-rehearsal` CI job also uses two independent sessions of a disposable PostgreSQL 16
+service, capped to a synthetic loopback database. This is not a hosted production readiness test.
+Legacy eight-decimal cash ledger values and historical REAL columns are preserved exactly;
+the new decimal helpers are a future shared-storage boundary, not a claim that current
+order sizing and financial stores have been ported.
 
 **Remaining activation gate:** port the synchronous domain stores and transactions (including
-OMS, positions, audit and memory), shared lease lifecycle, durable event delivery, independently
-scheduled protection and the Vercel workflow transport to the same authoritative database.
+OMS, positions, audit and memory), bind the shared lease lifecycle and durable dispatch to the
+actual runtime, persist event delivery, independently schedule position protection and implement
+Vercel workflow transport. No simulated or second OMS may become authoritative.
 Reconcile the actual authenticated backup and historical evidence key, verify least-privilege
 permissions, RLS where appropriate, Privy owner binding, recovery and continuous PAPER execution.
 Until those checks pass, the serverless startup gate stays in force; no split writers, no

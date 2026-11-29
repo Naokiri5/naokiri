@@ -1,7 +1,7 @@
 import pg from 'pg';
-import { importPostgresSnapshot } from './postgresMigration.js';
+import { importPostgresSnapshot, type PostgresMigrationOptions } from './postgresMigration.js';
 
-export async function migrateToPostgres(directory: string, schema: string) {
+export async function migrateToPostgres(directory: string, schema: string, options: PostgresMigrationOptions = {}) {
   const raw = process.env.MIA_POSTGRES_MIGRATION_URL;
   if (!raw || process.env.MIA_OFFLINE !== '1') throw new Error('Offline import requires a dedicated MIA_POSTGRES_MIGRATION_URL');
   let url: URL;
@@ -21,6 +21,6 @@ export async function migrateToPostgres(directory: string, schema: string) {
     await client.connect();
   } catch { throw new Error('Cannot connect to the dedicated migration database with verified TLS'); }
   try {
-    return await importPostgresSnapshot(directory,schema,async(sql,params=[]) => (await client.query(sql,params)).rows);
+    return await importPostgresSnapshot(directory,schema,async(sql,params=[]) => (await client.query(sql,params)).rows, options);
   } finally { await client.end(); }
 }

@@ -2,6 +2,7 @@ import { validateCandles } from '../chart/analysis.js';
 import { market } from './store.js';
 import { INTERVAL_MS, type Interval } from './types.js';
 import type { Book } from '../providers/binance.js';
+import { providerCircuitState } from '../providers/http.js';
 
 /** Part 32.2 data-quality gate. Fail-closed: missing data ⇒ FAIL. */
 export interface DataQuality {
@@ -64,6 +65,12 @@ export function assessQuality(instrumentId: string, interval: Interval = '1h', n
   else {
     if (t.instrumentId !== instrumentId || (inst && (t.symbol !== inst.symbol || t.base !== inst.base || t.quote !== inst.quote))) badQuote('quote instrument mismatch');
     if (!t.source?.trim() || (inst && t.source !== inst.venue)) badQuote('quote source mismatch');
+    // Instrument venue and ticker source use the same canonical provider ID (market/fabric.ts).
+    // This is an entry/analysis gate only; existing protective depth checks remain independent.
+    if (inst) {
+      const circuit = providerCircuitState(inst.venue);
+      if (circuit !== 'CLOSED') badQuote(`primary provider ${inst.venue} circuit is ${circuit}`);
+    }
     if (![t.last, t.bid, t.ask, t.high, t.low, t.open].every(positive) || t.bid > t.ask || t.low > t.high || !Number.isFinite(t.changePct) || !Number.isFinite(t.quoteVolume) || t.quoteVolume < 0 || !Number.isFinite(t.trades) || t.trades < 0) badQuote('invalid quote prices or volume');
     if (!timestamp(t.receivedAt) || !timestamp(t.providerTs)) badQuote('invalid quote timestamps');
     else {
@@ -96,7 +103,11 @@ export function assessQuality(instrumentId: string, interval: Interval = '1h', n
     if (!quote.venue || quote.venue !== venue || ![quote.price, quote.bid, quote.ask].every(positive) || quote.bid > quote.ask || !timestamp(quote.ts)) { bad(`${venue} quote invalid`); continue; }
     if (quote.ts > nowTs + QUALITY_LIMITS.clockSkewMs) { bad(`${venue} quote timestamp in future`); continue; }
     if (nowTs - quote.ts > QUALITY_LIMITS.maxCrossAgeMs) { warn(`${venue} quote stale`); continue; }
-    if (validNow) activeSources.add(quote.venue);
+    const circuit = providerCircuitState(venue);
+    if (circuit !== 'CLOSED') warn(`${venue} provider circuit is ${circuit}`);
+    else if (validNow) activeSources.add(quote.venue);
+    // A fresh but unavailable corroborator cannot increase confidence; retain adverse
+    // price-deviation evidence rather than masking a known disagreement during an outage.
     if (primaryValid && t && positive(t.last)) {
       const dev = Math.abs(quote.price / t.last - 1) * 100;
       maxDev = Math.max(maxDev ?? 0, dev);

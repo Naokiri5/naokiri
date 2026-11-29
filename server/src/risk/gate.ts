@@ -1,6 +1,7 @@
 import { storageBlocksEntries, storageStatus } from '../ops/storage.js';
 import { currentPolicy, RiskPolicy } from './policy.js';
 import { normalizeEntryQty } from './quantity.js';
+import { exposureNotionalLimit, markedExposure } from './exposure.js';
 import { strategyQualification } from '../lab/evidence.js';
 import { evaluateEvidenceIntegrity } from '../ditas/evidenceIntegrity.js';
 import { accountState, openPositions, PAPER_ACCOUNT, type AccountState } from '../portfolio/ledger.js';
@@ -95,6 +96,24 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   else if (dev > pol.maxPriceDeviationPct) deny.push(`PRICE_DEVIATION ${dev.toFixed(3)}% > ${pol.maxPriceDeviationPct}%`);
   if (!(p.stopPrice > 0 && p.stopPrice < px.price)) deny.push('STOP_DIRECTION_INVALID (long stop must be below price)');
 
+  const open = openPositions(account);
+  const exposureEnabled = pol.maxAggregateNotionalPct !== undefined || pol.maxCorrelatedNotionalPct !== undefined;
+  const openExposure = new Map<string, number>();
+  if (exposureEnabled) {
+    const invalid: string[] = [];
+    for (const position of open) {
+      const value = markedExposure(position, nowTs);
+      if (value === null) invalid.push(position.instrument);
+      else openExposure.set(position.id, value);
+    }
+    if (invalid.length) {
+      const instruments = [...new Set(invalid)].join(',');
+      // Check before accountState can persist a high-water mark based on invalid data.
+      deny.push(`EXPOSURE_MARKS_INVALID:${instruments}`);
+      if (pol.adaptiveDrawdownSizing) deny.push(`ADAPTIVE_SIZING_MARKS_STALE:${instruments}`);
+      return out();
+    }
+  }
   const acct: AccountState = accountState(account, nowTs);
   Object.assign(ev, { equity: round(acct.equity, 2), dailyPnlPct: round(acct.dailyPnlPct, 3), weeklyPnlPct: round(acct.weeklyPnlPct, 3), drawdownPct: round(acct.drawdownPct, 3), openRiskPct: round(acct.openRiskPct, 3), openCount: acct.openCount, consecutiveLosses: acct.consecutiveLosses });
   if (acct.marksMissing.length) deny.push(`POSITION_MARKS_MISSING:${acct.marksMissing.join(',')}`);
@@ -108,7 +127,6 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     const until = (last?.closed_at ?? 0) + pol.cooldownMinutesAfterLossStreak * 60_000;
     if (nowTs < until) deny.push(`LOSS_STREAK_COOLDOWN until ${iso(until)}`); else review.push(`LOSS_STREAK_REVIEW (${acct.consecutiveLosses} consecutive losses)`);
   }
-  const open = openPositions(account);
   if (open.length >= pol.maxConcurrentPositions) deny.push(`MAX_CONCURRENT_POSITIONS ${open.length}`);
   if (open.some((o) => o.instrument === p.instrumentId)) deny.push('DUPLICATE_INSTRUMENT_POSITION');
   const pending = all("SELECT id FROM orders WHERE account=? AND instrument=? AND status='PENDING_APPROVAL' AND purpose='ENTRY' AND client_order_id<>?", account, p.instrumentId, p.idempotencyKey);
@@ -145,8 +163,16 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     if (count >= cap) deny.push('ENTRY_FREQUENCY_CAP');
   }
   // correlation / concentration (conservative when unknown)
-  let correlated = 0;
-  for (const o of open) { const c = correlation(o.instrument, p.instrumentId); if (c == null || c >= pol.correlationThreshold) correlated++; }
+  let correlated = 0, correlatedNotional = 0, totalNotional = 0;
+  for (const o of open) {
+    const c = correlation(o.instrument, p.instrumentId, 100, pol.maxCorrelatedNotionalPct !== undefined ? nowTs : undefined);
+    const value = openExposure.get(o.id) ?? 0;
+    totalNotional += value;
+    if (c == null || (exposureEnabled && (!Number.isFinite(c) || Math.abs(c) > 1)) || c >= pol.correlationThreshold) {
+      correlated++;
+      correlatedNotional += value;
+    }
+  }
   ev.correlatedOpenPositions = correlated;
   if (correlated >= pol.maxCorrelatedPositions) deny.push(`CORRELATION_LIMIT ${correlated} correlated open positions`);
 
@@ -209,11 +235,48 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     // Use the worst allowed entry to avoid allocating beyond the reserve on a depth walk.
     qty = Math.min(qty, reserveNotional / worstPermittedEntry);
   }
+  // Additional exposure limits cap total/correlated marked holdings plus the worst new entry.
+  // No additional funding account exists; OMS repeats this gate under its existing write transaction.
+  const exposureLimits = [
+    { pct: pol.maxAggregateNotionalPct, existing: totalNotional, code: 'AGGREGATE_NOTIONAL_CAPACITY', key: 'aggregate' },
+    { pct: pol.maxCorrelatedNotionalPct, existing: correlatedNotional, code: 'CORRELATED_NOTIONAL_CAPACITY', key: 'correlated' },
+  ].filter((x): x is typeof x & { pct: number } => x.pct !== undefined);
+  let potentialFlatNotional = maxNotional;
+  const beforeExposureQty = qty;
+  const bindingLimits: { code: string; existing: number; maxNotional: number }[] = [];
+  if (exposureLimits.length) {
+    if (![acct.equity,px.price,worstPermittedEntry,totalNotional,correlatedNotional].every(Number.isFinite) ||
+        px.price <= 0 || worstPermittedEntry <= 0) {
+      deny.push('INVALID_EXPOSURE_EVIDENCE'); return out();
+    }
+    ev.openNotionalUsd = totalNotional;
+    ev.correlatedNotionalUsd = correlatedNotional;
+    for (const limit of exposureLimits) {
+      const budget = exposureNotionalLimit(limit.pct, acct.equity, limit.existing, worstPermittedEntry, px.price, pol.feeRate);
+      const flat = exposureNotionalLimit(limit.pct, acct.equity, 0, worstPermittedEntry, px.price, pol.feeRate);
+      ev[`${limit.key}NotionalLimitUsd`] = budget.limit;
+      ev[`${limit.key}NotionalHeadroomUsd`] = budget.headroom;
+      potentialFlatNotional = Math.min(potentialFlatNotional, flat.maxNotional);
+      maxNotional = Math.min(maxNotional, budget.maxNotional);
+      bindingLimits.push({ code: limit.code, existing: limit.existing, maxNotional: budget.maxNotional });
+    }
+  }
   // Cap at the worst permitted entry so any fill within the slippage policy also fits the cap the OMS enforces.
   if (qty * worstPermittedEntry > maxNotional) qty = maxNotional / worstPermittedEntry;
   // Exact lot-step floor plus venue limits after rounding; never rounded up to meet a minimum.
   const normalized = normalizeEntryQty(qty, inst, estEntry);
-  if (!normalized.ok) deny.push(normalized.reason);
+  if (!normalized.ok) {
+    deny.push(normalized.reason);
+    // Only a genuinely capacity-squeezed quantity can be retried on settlement. An intrinsically
+    // too-small allocation (even while flat), invalid instrument rules or stale data is terminal.
+    if (bindingLimits.length && normalized.reason.startsWith('SIZE_BELOW_VENUE_MINIMUM') &&
+        normalizeEntryQty(Math.min(beforeExposureQty, potentialFlatNotional / worstPermittedEntry), inst, estEntry).ok) {
+      for (const limit of bindingLimits) {
+        if (limit.existing > 0 && !normalizeEntryQty(Math.min(beforeExposureQty, limit.maxNotional / worstPermittedEntry), inst, estEntry).ok)
+          deny.push(limit.code);
+      }
+    }
+  }
   qty = normalized.qty;
   const notional = qty * estEntry;
   const plannedMaxLoss = qty * perUnitLoss;

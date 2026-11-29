@@ -310,6 +310,29 @@ describe('G10 prospective paper evaluation', () => {
     expect(gate?.evidence).toContain('Prospective supervision');
   });
 
+  it('measures retrospective holding durations and distinct UTC closing days without certifying LIVE', () => {
+    const dayBoundary = Math.floor(Date.now() / day) * day - 2 * day;
+    recordPosition('held-before-midnight', PAPER_ACCOUNT, dayBoundary - 10_000, dayBoundary - 1);
+    recordPosition('held-after-midnight', PAPER_ACCOUNT, dayBoundary - 1, dayBoundary + 5_000);
+    recordPosition('short-churn', PAPER_ACCOUNT, dayBoundary + 10_000, dayBoundary + 14_999);
+    recordPosition('foreign', 'foreign-fixture', dayBoundary + day - 5_000, dayBoundary + day);
+    const gate = gates.releaseGates(null).gates.find(g => g.id === 'G10');
+    expect(gate).toMatchObject({ status: 'PENDING', evidence: expect.stringContaining('3 recorded closed paper trades') });
+    expect(gate?.evidence).toContain('2 recorded closures held at least 5 seconds across 2 distinct UTC closing days');
+    expect(gates.releaseGates(null).liveAllowed).toBe(false);
+  });
+
+  it('never substitutes a well-spread historical sample for supervised prospective evidence', () => {
+    const start = Math.floor(Date.now() / day) * day - 35 * day;
+    for (let i = 0; i < 50; i++) {
+      const opened = start + Math.floor(i / 2) * day + (i % 2) * 60_000;
+      recordPosition(`held-${i}`, PAPER_ACCOUNT, opened, opened + 5_000);
+    }
+    const result = gates.releaseGates(null);
+    expect(result.gates.find(g => g.id === 'G10')).toMatchObject({ status: 'PENDING', evidence: expect.stringContaining('50 recorded closures held at least 5 seconds across 25 distinct UTC closing days') });
+    expect(result.liveAllowed).toBe(false);
+  });
+
   it('reports only historical paper positions with admissible timestamps', () => {
     const now = Date.now();
     recordPosition('paper-valid', PAPER_ACCOUNT, now - 2 * day, now - day);

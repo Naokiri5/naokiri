@@ -51,11 +51,18 @@ describe('QCI support discount', () => {
     setSetting(SUPPORT_DISCOUNT_KEY, discountAll());
     const rec = await runConsensus(buildContext(candidate(inst.id, last)));
     expect(rec.method.id).toBe('domain-capped-weighted-v2');
-    expect(rec.weighted_support).toBe(0);
+    expect(rec.weighted_support).toBeLessThanOrEqual(baseline.weighted_support);
+    const mandatory = new Set(WORKERS.filter(w => w.mandatory).map(w => w.id));
+    expect(rec.support_discounts!.every(d => !mandatory.has(d.worker_id))).toBe(true);
     expect(rec.state).not.toBe('STRONG_CONSENSUS');
     expect(rec.support_discounts!.length).toBeGreaterThan(0);
     const stored = P<{ packets: EvidencePacket[] }>(get<{ record: string }>('SELECT record FROM consensus_records WHERE id=?', rec.consensus_id)!.record);
-    expect(stored.packets.filter((p) => p.stance === 'SUPPORT').length).toBe(rec.support_discounts!.length);
+    expect(stored.packets.filter((p) => p.stance === 'SUPPORT' && !mandatory.has(p.worker_id)).length).toBe(rec.support_discounts!.length);
+    const mandatorySupports = stored.packets.filter(p => p.stance === 'SUPPORT' && mandatory.has(p.worker_id));
+    expect(mandatorySupports.length).toBeGreaterThan(0);
+    const { scored, discounted } = discountSupport(mandatorySupports, discountAll());
+    expect(scored).toEqual(mandatorySupports);
+    expect(discounted).toEqual([]);
   });
 
   it('keeps a veto when every worker is discounted', async () => {

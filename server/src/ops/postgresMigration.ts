@@ -6,8 +6,9 @@ import { createTableDigest, openVerifiedStagedSnapshot, quoteIdentifier as q,
 
 /** One dedicated PostgreSQL connection. Never use a pool query that changes sessions mid-transaction. */
 export type PgQuery = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
+export interface PostgresMigrationOptions { dryRun?: boolean }
 const schemaPattern = /^mia_rehearsal_[a-z][a-z0-9_]{0,35}$/;
-const supported = new Set([15, 16]);
+const supported = new Set([15, 16, 17]);
 const autoIdentity = /\bINTEGER\s+PRIMARY KEY\s+AUTOINCREMENT\b/i;
 const sqlHash = (rows: unknown) => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 const safeName = (name: string) => {
@@ -150,9 +151,11 @@ async function mapSequences(source: DatabaseSync, query: PgQuery, schema: string
   return result;
 }
 
-/** Real migration into a NEW, isolated schema. No runtime activation or live account access. */
-export async function importPostgresSnapshot(directory: string, schema: string, query: PgQuery) {
+/** Real migration into a NEW, isolated schema. A dry run executes the same load and checks but rolls back. */
+export async function importPostgresSnapshot(directory: string, schema: string, query: PgQuery, options: PostgresMigrationOptions = {}) {
   if (!schemaPattern.test(schema)) throw new Error('Choose a new mia_rehearsal_<name> schema');
+  if (options.dryRun !== undefined && typeof options.dryRun !== 'boolean') throw new Error('Invalid migration dry-run option');
+  const dryRun = options.dryRun === true;
   const {db, marker, checkSnapshot} = openVerifiedStagedSnapshot(directory);
   let transaction = false;
   let phase = 'source schema verification';
@@ -212,17 +215,18 @@ export async function importPostgresSnapshot(directory: string, schema: string, 
     checkSnapshot();
     const report = { format:'mia-postgres-rehearsal-v1', sourceSchema:marker.schema, sourceDatabaseSha256:marker.stagedDatabaseSha256,
       schemaSha256:catalog.trustedHash, schema, verifiedTables, sequences, derivedIndexesToRebuild:catalog.derived,
-      destinationVerified:true, productionReady:false, evidenceKeyVerified:false, runtimeActivated:false };
+      destinationVerified:true, dryRun, persisted:!dryRun, productionReady:false, evidenceKeyVerified:false, runtimeActivated:false };
     phase = 'receipt';
     await query('CREATE TABLE mia_migration_receipt (source_database_sha256 TEXT PRIMARY KEY, receipt JSONB NOT NULL)');
     await query('INSERT INTO mia_migration_receipt VALUES ($1,$2::jsonb)',[marker.stagedDatabaseSha256,JSON.stringify(report)]);
     await query(`REVOKE ALL ON ALL TABLES IN SCHEMA ${safeName(schema)} FROM PUBLIC`);
     await query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${safeName(schema)} FROM PUBLIC`);
-    phase = 'commit';
-    await query('COMMIT'); transaction=false;
+    phase = dryRun ? 'dry-run rollback' : 'commit';
+    await query(dryRun ? 'ROLLBACK' : 'COMMIT'); transaction=false;
     return report;
   } catch (error) {
     if (phase === 'commit') throw new Error('Postgres commit outcome unconfirmed — inspect the isolated schema and its receipt before retrying');
+    if (phase === 'dry-run rollback') throw new Error('Postgres dry-run rollback outcome unconfirmed — inspect the isolated schema before retrying');
     if (transaction) {
       try { await query('ROLLBACK'); } catch { throw new Error('Postgres migration failed; rollback outcome unconfirmed — inspect the isolated schema'); }
     }

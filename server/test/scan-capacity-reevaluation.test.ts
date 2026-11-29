@@ -13,6 +13,7 @@ import { market } from '../src/market/store.js';
 import { config } from '../src/config.js';
 import { BRAINOS_SESSION_ID } from '../src/ops/paperSpotEntry.js';
 import { STRATEGIES } from '../src/lab/strategies.js';
+import { runConsensus } from '../src/qci/coordinator.js';
 import { scanOnce, waitingCandidates, _scanTest } from '../src/market/scanner.js';
 import { ScanLedger, isCapacityOnlyDenial, storedDecisionsEndKey, MAX_WAITING, MAX_REEVALUATIONS_PER_SCAN } from '../src/market/scanLedger.js';
 import { paperSettlementCursor, recordPaperFill } from '../src/exec/fillEvents.js';
@@ -35,6 +36,9 @@ const settle = (id: string) => tx(() => recordFill(id, 'SELL', true));
 describe('capacity-only denial classification', () => {
   it('accepts only denials made entirely of capacity codes', () => {
     expect(isCapacityOnlyDenial(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4']))).toBe(true);
+    expect(isCapacityOnlyDenial(risk('DENY', ['AGGREGATE_NOTIONAL_CAPACITY']))).toBe(true);
+    expect(isCapacityOnlyDenial(risk('DENY', ['CORRELATED_NOTIONAL_CAPACITY: over cap']))).toBe(true);
+    expect(isCapacityOnlyDenial(risk('DENY', ['AGGREGATE_NOTIONAL_CAPACITY', 'EXPOSURE_MARKS_INVALID']))).toBe(false);
     expect(isCapacityOnlyDenial(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4', 'CORRELATION_LIMIT 2 correlated open positions', 'INSUFFICIENT_BUYING_POWER: worst-case cost 10 > cash 1', 'CASH_RESERVE_FLOOR_REACHED', 'AGGREGATE_OPEN_RISK 3.00% > 2%']))).toBe(true);
     expect(isCapacityOnlyDenial(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4', 'DAILY_LOSS_BREAKER 3.00%']))).toBe(false);
     expect(isCapacityOnlyDenial(risk('DENY', ['ASSET_POST_EXIT_COOLDOWN']))).toBe(false);
@@ -215,6 +219,106 @@ describe('scanOnce re-evaluates a capacity-blocked signal after a settlement (CT
     decideMock.mockReturnValueOnce(report(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4', 'ASSET_POST_EXIT_COOLDOWN'])));
     await scanOnce();
     settle('p-c');
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    expect(waitingCandidates()).toEqual([]);
+  });
+
+  it('restores a persisted capacity wait and re-evaluates only after a strictly newer committed settlement', async () => {
+    decideMock.mockImplementation((cand, _ctx, _qci, _stats, _correlated, _source, checkpoint) => {
+      const rep = { ...report(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4'])), scanCheckpoint: checkpoint };
+      run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        rep.id, cand.id, cand.instrumentId, 'crypto', 'long', cand.strategyId, 'REJECTED', 1, 'DENY', 'q', Date.now(), J(rep));
+      return rep;
+    });
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    const first = decideMock.mock.calls[0][6];
+    expect(first).toMatchObject({ version: 1, settlementCursor: paperSettlementCursor(), waitEligible: true });
+    expect(waitingCandidates()).toMatchObject([{ key: first.key, epoch: first.settlementCursor, expiresAt: first.expiresAt, evaluations: 1 }]);
+
+    _scanTest.reset();
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    expect(waitingCandidates()).toMatchObject([{ key: first.key, epoch: first.settlementCursor, evaluations: 1 }]);
+    settle('restart-capacity');
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(2);
+    expect(decideMock.mock.calls[1][0].id).not.toBe(decideMock.mock.calls[0][0].id);
+    const second = decideMock.mock.calls[1][6];
+    expect(second.settlementCursor).toBeGreaterThan(first.settlementCursor);
+    _scanTest.reset();
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(2);
+    expect(waitingCandidates()).toMatchObject([{ epoch: second.settlementCursor, evaluations: 2 }]);
+  });
+
+  it('captures the post-QCI settlement cursor instead of an outdated scan-start cursor', async () => {
+    const start = paperSettlementCursor();
+    vi.mocked(runConsensus).mockImplementationOnce(async () => {
+      settle('settled-during-consensus');
+      return { consensus_id: 'c', state: 'SUPPORTED', reason_codes: [] } as unknown as Awaited<ReturnType<typeof runConsensus>>;
+    });
+    decideMock.mockReturnValueOnce(report(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4'])));
+    const scan = await scanOnce();
+    expect(scan.settlementCursor).toBe(start);
+    expect(paperSettlementCursor()).toBeGreaterThan(start);
+    expect(waitingCandidates()).toMatchObject([{ epoch: paperSettlementCursor() }]);
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never dispatches a decision for a candle that expires while consensus is running', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const expiresAt = market.deep.get(id)!.engines['1h'].last!.t + 7_200_000;
+      vi.mocked(runConsensus).mockImplementationOnce(async () => {
+        vi.setSystemTime(expiresAt);
+        return { consensus_id: 'c', state: 'SUPPORTED', reason_codes: [] } as unknown as Awaited<ReturnType<typeof runConsensus>>;
+      });
+      const onDecision = vi.fn();
+      await scanOnce(onDecision);
+      expect(decideMock).not.toHaveBeenCalled();
+      expect(onDecision).not.toHaveBeenCalled();
+      expect(waitingCandidates()).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reconciles a committed capacity report if publication failed before in-memory bookkeeping', async () => {
+    let interrupted = false;
+    decideMock.mockImplementation((cand, _ctx, _qci, _stats, _correlated, _source, checkpoint) => {
+      const rep = { ...report(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4'])), scanCheckpoint: checkpoint };
+      run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        rep.id, cand.id, cand.instrumentId, 'crypto', 'long', cand.strategyId, 'REJECTED', 1, 'DENY', 'q', Date.now(), J(rep));
+      if (interrupted) throw new Error('publication interrupted after commit');
+      return rep;
+    });
+    await scanOnce();
+    settle('settlement-before-interrupt');
+    interrupted = true;
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(2);
+    interrupted = false;
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(2);
+    expect(waitingCandidates()).toMatchObject([{ epoch: paperSettlementCursor(), evaluations: 2 }]);
+  });
+
+  it.each(['future-cursor', 'mismatched-key', 'mismatched-expiry', 'ineligible-wait'] as const)('fails closed on %s persisted capacity context', async fault => {
+    decideMock.mockImplementation((cand, _ctx, _qci, _stats, _correlated, _source, checkpoint) => {
+      const invalid = { ...checkpoint };
+      if (fault === 'future-cursor') invalid.settlementCursor++;
+      if (fault === 'mismatched-key') invalid.key += ':different';
+      if (fault === 'mismatched-expiry') invalid.expiresAt += 1000;
+      if (fault === 'ineligible-wait') invalid.waitEligible = false;
+      const rep = { ...report(risk('DENY', ['MAX_CONCURRENT_POSITIONS 4'])), scanCheckpoint: invalid };
+      run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        rep.id, cand.id, cand.instrumentId, 'crypto', 'long', cand.strategyId, 'REJECTED', 1, 'DENY', 'q', Date.now(), J(rep));
+      return rep;
+    });
+    await scanOnce();
+    expect(decideMock).toHaveBeenCalledTimes(1);
+    _scanTest.reset();
     await scanOnce();
     expect(decideMock).toHaveBeenCalledTimes(1);
     expect(waitingCandidates()).toEqual([]);

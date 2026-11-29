@@ -190,12 +190,22 @@ export function releaseGates(report?: unknown) {
   g.push({ id: 'G08', name: 'No unresolved critical/high security findings', status: 'NOT_CERTIFIED', evidence: 'Requires independent security review.' });
   g.push({ id: 'G09', name: 'Emergency shutdown & recovery procedures pass', ...testGate('G09') });
   const now = Date.now();
-  const paper = get<{ first: number | null; closed: number }>(`SELECT MIN(opened_at) AS first,
-    COUNT(CASE WHEN status='CLOSED' AND closed_at>=opened_at AND closed_at<=? THEN 1 END) AS closed
-    FROM positions WHERE account=? AND opened_at>0 AND opened_at<=?`, now, PAPER_ACCOUNT, now)!;
+  const paper = get<{ first: number | null; closed: number; held: number; active_days: number }>(`
+    WITH paper_positions AS (
+      SELECT opened_at, closed_at, status='CLOSED' AND closed_at>=opened_at AND closed_at<=? AS valid_close
+      FROM positions WHERE account=? AND opened_at>0 AND opened_at<=?
+    )
+    SELECT MIN(opened_at) AS first,
+      COUNT(CASE WHEN valid_close THEN 1 END) AS closed,
+      COUNT(CASE WHEN valid_close AND closed_at-opened_at>=5000 THEN 1 END) AS held,
+      COUNT(DISTINCT CASE WHEN valid_close AND closed_at-opened_at>=5000 THEN CAST(closed_at/86400000 AS INTEGER) END) AS active_days
+    FROM paper_positions`, now, PAPER_ACCOUNT, now)!;
   const paperHistory = paper.first === null ? 'No recorded paper entries.' :
     `${((now - paper.first) / 86_400_000).toFixed(1)} elapsed days since first recorded paper entry, ${paper.closed} recorded closed paper ${paper.closed === 1 ? 'trade' : 'trades'}.`;
-  g.push({ id: 'G10', name: '30-day paper-trading evaluation', status: 'PENDING', evidence: `${paperHistory} Prospective supervision has not been verified (requires ≥30 days and ≥50 closed paper trades).` });
+  // Holding duration and spread across UTC days are anti-clustering indicators, not proof that trades are organic.
+  // Neither retrospective rows nor test fixtures may certify a prospective, independently supervised soak.
+  const paperSpread = `${paper.held} recorded closures held at least 5 seconds across ${paper.active_days} distinct UTC closing ${paper.active_days === 1 ? 'day' : 'days'} (historical only; proposed thresholds ≥50 and ≥15 days).`;
+  g.push({ id: 'G10', name: '30-day paper-trading evaluation', status: 'PENDING', evidence: `${paperHistory} ${paperSpread} Prospective supervision has not been verified (requires ≥30 days and ≥50 closed paper trades).` });
   g.push({ id: 'G11', name: 'Risk policy reviewed and accepted by owner', status: currentPolicy() ? 'PASS' : 'PENDING', evidence: currentPolicy() ? `policy v${currentPolicy()!.version}` : 'not accepted' });
   g.push({ id: 'G12', name: 'Live venue adapter + transaction firewall implemented', status: 'NOT_IMPLEMENTED', evidence: 'Deliberately absent until gates G07–G10 pass.' });
   g.push({ id: 'G13', name: 'Independent Release Auditor go/no-go', status: 'NOT_CERTIFIED', evidence: 'Human sign-off required.' });

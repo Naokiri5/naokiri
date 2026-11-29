@@ -208,6 +208,16 @@ const MIGRATIONS: string[] = [
   );
   `,
 
+  /* 17 — Durable bounded dispatch transport for the canonical lane checkpoints. */
+  `
+  CREATE TABLE brainos_lane_dispatches (
+    lane TEXT PRIMARY KEY CHECK(lane IN ('protection','positionBooks','ticker','scan','background','research')),
+    attempt INTEGER NOT NULL CHECK(attempt > 0),
+    lease_holder TEXT NOT NULL, lease_acquired_at INTEGER NOT NULL, lease_epoch INTEGER NOT NULL,
+    queued_at INTEGER NOT NULL
+  );
+  `,
+
 ];
 
 /** `target` lets upgrade tests stop at an older schema version; production always migrates to the latest. */

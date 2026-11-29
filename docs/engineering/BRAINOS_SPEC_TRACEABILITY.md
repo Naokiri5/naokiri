@@ -157,3 +157,23 @@ no blockers; its test-coverage findings were addressed in the follow-up commit.
 5. **Session capital-aware sizing**: today the capital limit denies an entry that does not fit; sizing it down to the
    remaining headroom would belong in `risk/gate.ts` and needs its own risk review.
 6. **LIVE**: remains locked behind G01–G14, a certified venue adapter and signer, and explicit owner authorization.
+
+
+## 7. Release 1–6 attachment reconciliation (2026-11-29, PR #140)
+
+These drafts supplement the canonical stack; they are not directly executable replacements for its schema.
+Eleven substantive PDFs describe Releases 1–6; one attached PDF is blank. The proposed UUID re-key, second
+capital account, alternate OMS, duplicate worker registry, and independent execution authority are explicitly
+not imported. Preserve source identity, canonical PAPER_ACCOUNT, the owner-bound session and risk policy,
+and a hard-locked LIVE path. See [deployment guide](../DEPLOYMENT_GUIDE.md) for the shared-storage rehearsal.
+
+| Release | Existing authority / implemented increment | Remaining or blocked |
+|---|---|---|
+| R1 foundation, migration and recovery | Existing encrypted restore/inventory; exact verified PostgreSQL import and rollback-only dry run; append-only migration 17; same lease epoch, database-clock acquire/renew/release, durable bounded pending dispatch, duplicate rejection and uncertain-outcome latch; NUMERIC(38,18) string/BigInt helpers (current 8-place ledger remains authoritative). | Actual authenticated source backup + approved hosted destination; asynchronous domain repositories/financial transactions, database roles, independent position protection on shared storage, Vercel scheduler transport. |
+| R2 Foundation of Truth | Canonical fabric, freshness and provenance validation, deterministic fixed-point trade bars; new consecutive-failure circuit breaker and single half-open probe, automatic denial of new entries on primary provider outage even with a fresh cache; fresh-book protection still independent. | Durable provider state, sequence-validated streaming, gap recovery and finalized Solana backfill on real feeds; end-to-end latency certification. |
+| R3 certified PAPER loop | Existing SENSE–THINK–DEFEND–EXECUTE–MONITOR–REFLECT flow and canonical OMS transaction; additional owner-configurable account-wide/correlated notional headroom against conservative execution bounds and fresh position marks. | Full shared PostgreSQL financial authority, cross-market exposure/replay actual multi-venue execution, and real strategy qualification. |
+| R4 FAST and DEEP | Existing Solana research and futures research adapters; canonical PAPER spot scanner persists the exact settlement cursor and candle expiry in automated decision evidence; restart resumes capacity waiting without replaying a decision absent new settled capacity. | No executable FAST/Solana or leveraged DEEP adapter until independently verified sellability, streams, contract/margin/funding/liquidation and same canonical settlement/ledger integration; no new venue authority. |
+| R5 intelligence | Existing 100-worker registry, deterministic budget pool, signed evidence and calibration; mandatory workers cannot be quarantined/discounted, and missing/invalid/abstaining required evidence blocks actionable consensus; nullable Brier skill versus the observed-cohort reference is descriptive evidence only. | Shared DB evidence/certificate permission boundary, verified real-data cohorts, model improvement evidence and performance/strategy qualification. |
+| R6 security and release gates | Trader Joe LLM tools read only inside query-only SQLite snapshots; advisory account marks no longer write; stored evidence explicitly historical; owner manual analysis and standalone pause separate. G10 shows historical duration/day evidence without declaring LIVE ready. | Approved independent security review, least-privilege PostgreSQL roles, trusted isolated signer, venue certification, prospective PAPER soak, owner-approved bounded LIVE; present build remains PAPER-only. |
+
+No cutover, real funds authorization or infrastructure retirement is established by local or CI fixture tests.

@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { freshDb, seedInstrument } from './helpers.js';
 import { buildContext } from '../src/market/scanner.js';
 import { runConsensus, validatePacket, aggregate } from '../src/qci/coordinator.js';
-import { dispatch } from '../src/workers/runtime.js';
+import { dispatch, POOL, quarantined, releaseQuarantine } from '../src/workers/runtime.js';
 import { WORKERS } from '../src/workers/registry.js';
 import { EvidencePacket } from '../src/qci/schemas.js';
 import { sign } from '../src/core/signing.js';
@@ -24,6 +24,60 @@ describe('QCI (Part 29)', () => {
     expect(eligible).toBe(94); // 6 on-chain workers not applicable to CEX spot
     for (const r of results) { expect('failed' in r).toBe(false); expect(EvidencePacket.safeParse((r as any).packet).success).toBe(true); }
   });
+  it('runs mandatory workers even if a stale quarantine entry exists, but not quarantined optional workers', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory)!;
+    const optional = WORKERS.find(w => !w.mandatory && w.domain !== 'onchain')!;
+    quarantined.add(mandatory.id); quarantined.add(optional.id);
+    try {
+      const result = await dispatch(buildContext(candidate(inst.id, last)));
+      const evaluated = result.results.map(r => 'failed' in r ? r.worker_id : r.packet.worker_id);
+      expect(evaluated).toContain(mandatory.id);
+      expect(evaluated).not.toContain(optional.id);
+      expect(result.quarantined).toBe(1);
+      expect(quarantined.has(mandatory.id)).toBe(false);
+    } finally {
+      releaseQuarantine('owner', mandatory.id); releaseQuarantine('owner', optional.id);
+    }
+  });
+
+  it('blocks every cycle if an applicable mandatory evaluator fails, and never quarantines it', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory && w.canVeto)!;
+    const spy = vi.spyOn(mandatory, 'evaluate').mockImplementation(() => { throw new Error('synthetic failure'); });
+    try {
+      for (let i = 0; i <= POOL.quarantineAfterFailures; i++) {
+        const c = candidate(inst.id, last), ctx = buildContext(c);
+        const rec = await runConsensus(ctx);
+        expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+        expect(rec.missing_inputs).toContain(`mandatory worker without decisive evidence: ${mandatory.id}`);
+        expect(decide(c, ctx, rec, null, 0).finalDecision).not.toBe('ENTER');
+        expect(quarantined.has(mandatory.id)).toBe(false);
+      }
+      expect(spy).toHaveBeenCalledTimes(POOL.quarantineAfterFailures + 1);
+    } finally { spy.mockRestore(); releaseQuarantine('owner', mandatory.id); }
+  });
+
+  it('denies actionable consensus on an abstaining or schema-invalid mandatory worker', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory && w.canVeto)!;
+    const spy = vi.spyOn(mandatory, 'evaluate');
+    try {
+      for (const result of [
+        { stance: 'ABSTAIN', features: {}, reasons: ['required feed missing'] },
+        { stance: 'INVALID', features: {}, reasons: ['invalid result'] },
+        { stance: 'SUPPORT', reasons: ['malformed result without features'] },
+      ]) {
+        spy.mockReturnValue(result as ReturnType<typeof mandatory.evaluate>);
+        const c = candidate(inst.id, last), ctx = buildContext(c);
+        const rec = await runConsensus(ctx);
+        expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+        expect(rec.missing_inputs).toContain(`mandatory worker without decisive evidence: ${mandatory.id}`);
+        expect(decide(c, ctx, rec, null, 0).finalDecision).not.toBe('ENTER');
+      }
+    } finally { spy.mockRestore(); }
+  });
+
   it('rejects forged, replayed, and out-of-scope packets', async () => {
     const { inst, last } = seedInstrument('SOLUSDT', { seed: 5 });
     const c = candidate(inst.id, last); const { results } = await dispatch(buildContext(c));

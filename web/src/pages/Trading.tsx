@@ -318,6 +318,13 @@ export function Risk() {
         <Card title={`Risk policy ${data?.policy ? `v${data.policy.version} (accepted ${fmt.ago(data.policy.created_at)})` : '— not accepted'}`}>
           {draft && <div className="col">
             <div className="grid g3" style={{ gap: 10 }}>{POLICY_FIELDS.map(([k, l, r]) => <label key={k} className="col" style={{ gap: 3 }}><span className="hint">{l} <span className="faint">[{r}]</span></span><input type="number" step="any" value={draft[k]} onChange={(e) => setDraft({ ...draft, [k]: e.target.value === '' ? '' : Number(e.target.value) })} /></label>)}</div>
+            <div className="grid g3" style={{ gap: 10 }}>{([
+              ['maxAggregateNotionalPct', 'Aggregate notional (% equity)'],
+              ['maxCorrelatedNotionalPct', 'Correlated notional (% equity)'],
+            ] as const).map(([k, label]) => <label key={k} className="col" style={{ gap: 3 }}><span className="hint">{label} <span className="faint">[1–100, optional]</span></span>
+              <input type="number" min={1} max={100} step="any" value={draft[k] ?? ''} placeholder="Legacy: unset" onChange={(e) => setDraft({ ...draft, [k]: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            </label>)}</div>
+            <div className="hint">These entry-only exposure caps use fresh marked positions, conservatively count unknown correlations and include entry fees. Unset fields retain the legacy policy; reset to defaults to review the proposed limits.</div>
             <div className="hint">Illustrative paper defaults from the spec — not financial advice. Hard bounds are enforced server-side; leverage is fixed at 1×. Limits are never raised automatically after profits.</div>
             <div className="row"><StepUp value={pw} onChange={setPw} /><Action className="primary" label={data?.policy ? 'Save new version' : 'Accept policy'} run={async () => { try { await api('/api/risk/policy', { body: { policy: draft, password: pw || undefined } }); reload(); } finally { setPw(''); } }} /><button onClick={() => setDraft({ ...data.defaults })}>Reset to defaults</button></div>
           </div>}

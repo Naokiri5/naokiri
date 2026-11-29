@@ -7,11 +7,12 @@ import { config } from '../src/config.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { updateControl } from '../src/core/mode.js';
 import { all, closeDb, get, openDb } from '../src/db/db.js';
-import { decide } from '../src/decision/engine.js';
+import { decide, type DecisionReport } from '../src/decision/engine.js';
 import { paperChoiceOutcomes } from '../src/ditas/execution.js';
 import { memoryEvents } from '../src/ditas/memory.js';
-import { paperFillEvents } from '../src/exec/fillEvents.js';
+import { paperFillEvents, paperSettlementCursor } from '../src/exec/fillEvents.js';
 import { monitorPositions, submitEntry } from '../src/exec/oms.js';
+import { ScanLedger, type ScanDecisionCheckpoint } from '../src/market/scanLedger.js';
 import { buildContext } from '../src/market/scanner.js';
 import { market } from '../src/market/store.js';
 import { finishDurableClose, openPaperSpotSession, requestPaperSpotClose } from '../src/ops/durableSession.js';
@@ -24,7 +25,7 @@ import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import type { Candidate } from '../src/workers/types.js';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 
-async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>) {
+async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, checkpoint?: ScanDecisionCheckpoint, source?: DecisionReport['source']) {
   const { inst, last } = instrument;
   const candidate: Candidate = {
     id: `paper-flow-${inst.symbol}`, traceId: `paper-flow-trace-${inst.symbol}`, eventId: `paper-flow-event-${inst.symbol}`,
@@ -43,7 +44,7 @@ async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>) {
     expires_at: new Date(Date.now() + 60_000).toISOString(),
     weighted_opposition: 0,
     domains: observed.domains.map(domain => ({ ...domain, score: 1, support: 1, oppose: 0, abstain: 0 })),
-  }, { trades: 100, expectancyR: 0.2 }, 0);
+  }, { trades: 100, expectancyR: 0.2 }, 0, source, checkpoint);
   expect(report).toMatchObject({ decision: 'PAPER_TRADE', risk: { decision: 'ALLOW' } });
   return report;
 }
@@ -58,6 +59,33 @@ afterEach(() => {
 });
 
 describe('BrainOS spot paper evidence flow', () => {
+  it('persists the automated scan checkpoint in the real decision and immutable memory report, but never on manual analysis', async () => {
+    const start = Date.UTC(2026, 10, 24, 1);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    freshDb();
+    market.reset();
+    seedInstrument('BTCUSDT');
+    const asset = seedInstrument('ETHUSDT');
+    const manualAsset = seedInstrument('SOLUSDT');
+    acceptPolicy('owner', DEFAULT_POLICY);
+    updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    const candleT = market.deep.get(asset.inst.id)!.engines['1h'].last!.t;
+    const checkpoint = new ScanLedger().checkpoint(`${asset.inst.id}:trend_pullback:${candleT}`, paperSettlementCursor(), candleT + 7_200_000);
+    const automated = await eligibleDecision(asset, checkpoint);
+    expect(automated.scanCheckpoint).toEqual(checkpoint);
+    expect(JSON.parse(get<{report: string}>('SELECT report FROM decisions WHERE id=?', automated.id)!.report).scanCheckpoint).toEqual(checkpoint);
+    expect(memoryEvents().find(event => event.decisionId === automated.id)?.payload).toMatchObject({ report: { scanCheckpoint: checkpoint } });
+
+    const manual = await eligibleDecision(manualAsset, checkpoint, 'MANUAL');
+    expect(manual.source).toBe('MANUAL');
+    expect(manual.scanCheckpoint).toBeUndefined();
+    const stored = JSON.parse(get<{report: string}>('SELECT report FROM decisions WHERE id=?', manual.id)!.report);
+    expect(stored.source).toBe('MANUAL');
+    expect(stored.scanCheckpoint).toBeUndefined();
+  });
+
   it.each(['memory', 'wal-reopen'])('reconciles a fenced decision through its entry and protective exit while a close drains (%s)', async storage => {
     const start = Date.UTC(2026, 10, 24, 1);
     vi.useFakeTimers({ toFake: ['Date'] });

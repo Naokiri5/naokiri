@@ -1,7 +1,7 @@
 import { SignedPacket, type EvidencePacket, type ConsensusRecord, type ConsensusState } from './schemas.js';
 import { verify } from '../core/signing.js';
-import { DOMAINS, REQUIRED_DOMAINS } from '../workers/registry.js';
-import { dispatch, flushWorkerStats } from '../workers/runtime.js';
+import { DOMAINS, REQUIRED_DOMAINS, WORKERS } from '../workers/registry.js';
+import { dispatch, flushWorkerStats, isApplicable } from '../workers/runtime.js';
 import { challengePanel } from './challenge.js';
 import { discountSupport, storedSupportDiscounts } from './supportDiscount.js';
 import type { WorkerContext } from '../workers/types.js';
@@ -13,13 +13,13 @@ import { run, J } from '../db/db.js';
  * Part 29 L3 consensus coordinator. Not a majority vote:
  *  - packets authenticated (HMAC), schema-validated, replay-checked, candidate-scoped;
  *  - same dependency group ⇒ one vote (mean stance); each domain capped at its weight;
- *  - quorum needs response ratio AND coverage of every required domain;
+ *  - quorum needs response ratio, every required domain AND a decisive scoped packet for every applicable mandatory worker;
  *  - any veto ⇒ VETOED; critical challenge ⇒ VETOED; timeouts are ABSTAIN.
  * Thresholds are research defaults, NOT calibrated — labeled as such in every record.
  */
 export const QCI_POLICY = { supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: 5 * 60_000 };
 export const DOMAIN_WEIGHTS: Record<string, number> = { trend: 0.16, momentum: 0.1, volatility: 0.08, flow: 0.1, liquidity: 0.12, structure: 0.1, regime: 0.1, news: 0.06, onchain: 0.04, risk: 0.08, execution: 0.06 };
-const COORDINATOR_VERSION = 'qci-coordinator@1.1.0';
+const COORDINATOR_VERSION = 'qci-coordinator@1.2.0';
 const seen = new Set<string>(); // replay protection
 const SEEN_MAX = 200_000;
 
@@ -62,11 +62,22 @@ export function aggregate(packets: EvidencePacket[], applicableDomains: Set<stri
 export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord> {
   const t0 = performance.now();
   const { eligible, quarantined, results } = await dispatch(ctx);
+  const expected = new Map(WORKERS.filter(w => isApplicable(w, ctx)).map(w => [w.id, w]));
+  const responded = new Set<string>();
   const packets: EvidencePacket[] = []; let failed = 0; let rejected = 0;
   for (const r of results) {
     if ('failed' in r) { failed++; continue; }
     const v = validatePacket(r, ctx.candidate.id);
     if (typeof v === 'string') { rejected++; continue; }
+    // A valid HMAC alone does not prove the packet came from the applicable canonical
+    // worker/version for this particular event. Count each worker at most once.
+    const w = expected.get(v.worker_id);
+    if (!w || v.worker_version !== w.version || v.evidence_domain !== w.domain || v.dependency_group !== w.dependencyGroup ||
+        v.instrument_id !== ctx.candidate.instrumentId || v.event_id !== ctx.candidate.eventId ||
+        v.venue_or_chain !== ctx.candidate.venue || v.trace_id !== ctx.candidate.traceId || responded.has(w.id)) {
+      rejected++; continue;
+    }
+    responded.add(w.id);
     packets.push(v);
   }
   const applicable = new Set(DOMAINS.filter((d) => d !== 'onchain' || ctx.candidate.market === 'crypto-dex'));
@@ -78,7 +89,10 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
   const abstaining = packets.length - responding;
   const vetoes = packets.filter((p) => p.veto).map((p) => ({ worker_id: p.worker_id, reasons: p.reason_codes }));
   const missingRequired = agg.domains.filter((d) => d.required && (d.support + d.oppose) === 0).map((d) => d.domain);
-  const missing = [...missingRequired.map((d) => `required domain without evidence: ${d}`), ...agg.domains.filter((d) => !d.required && d.score == null).map((d) => `no evidence: ${d.domain}`)];
+  const decisive = new Set(packets.filter(p => p.stance !== 'ABSTAIN').map(p => p.worker_id));
+  const missingMandatory = [...expected.values()].filter(w => w.mandatory && !decisive.has(w.id))
+    .map(w => `mandatory worker without decisive evidence: ${w.id}`);
+  const missing = [...missingMandatory, ...missingRequired.map((d) => `required domain without evidence: ${d}`), ...agg.domains.filter((d) => !d.required && d.score == null).map((d) => `no evidence: ${d.domain}`)];
   const reasons: string[] = [];
   let state: ConsensusState;
   const criticalChallenges = challenge.filter((c) => c.critical);
@@ -87,9 +101,10 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
     state = 'VETOED';
     vetoes.forEach((v) => reasons.push(`VETO ${v.worker_id}: ${v.reasons.join('; ')}`));
     criticalChallenges.forEach((c) => reasons.push(`CRITICAL ${c.reviewer}: ${c.findings.join('; ')}`));
-  } else if (respRatio < QCI_POLICY.minResponseRatio || missingRequired.length) {
+  } else if (respRatio < QCI_POLICY.minResponseRatio || missingRequired.length || missingMandatory.length) {
     state = 'NO_QUORUM';
     if (respRatio < QCI_POLICY.minResponseRatio) reasons.push(`response ratio ${(respRatio * 100).toFixed(0)}% < ${QCI_POLICY.minResponseRatio * 100}%`);
+    reasons.push(...missingMandatory);
     missingRequired.forEach((d) => reasons.push(`required domain ${d} has no non-abstaining evidence`));
   } else if (agg.weightedSupport >= QCI_POLICY.supportThreshold && agg.weightedOpposition <= QCI_POLICY.maxOpposition) {
     state = 'STRONG_CONSENSUS';

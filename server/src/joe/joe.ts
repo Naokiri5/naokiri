@@ -3,18 +3,19 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { market } from '../market/store.js';
 import { bubbleMap } from '../market/bubbles.js';
-import { board, recentDecisions, analyzeInstrument } from '../market/scanner.js';
+import { board, recentDecisions } from '../market/scanner.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { assessQuality } from '../market/quality.js';
 import { classifyRegime } from '../regime/regime.js';
 import { readIndicators } from '../workers/indicators.js';
-import { accountState } from '../portfolio/ledger.js';
+import type { DecisionReport } from '../decision/engine.js';
+import { accountState, PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { listPositions, pauseNewOrders } from '../exec/oms.js';
 import { currentPolicy } from '../risk/policy.js';
 import { getControl, displayMode } from '../core/mode.js';
 import { recentNews } from '../news/news.js';
 import { recentPrints } from '../whales/prints.js';
-import { all, get, run, P } from '../db/db.js';
+import { all, get, run, P, readOnlySnapshot } from '../db/db.js';
 import { provider } from '../providers/http.js';
 import { audit } from '../core/audit.js';
 import { knowledgeForAssistant } from '../knowledge/integration.js';
@@ -23,12 +24,13 @@ import { botStatus } from '../bot/bot.js';
 import { SESSION_MINDS, SESSION_ENVIRONMENTS, sessionPreflight } from '../ops/sessionPreflight.js';
 
 /**
- * Part 5 Trader Joe. Model tools read or evaluate evidence. Explicit owner pause commands are
+ * Part 5 Trader Joe. Model tools read existing evidence only. Explicit owner pause commands are
  * handled by the application before model dispatch.
  */
 const SYSTEM = `You are Trader Joe, the personal trading assistant inside MIA 4.1, a multi-asset market-intelligence and PAPER-trading application.
 Rules you must follow:
 - Use tools to get facts. Never invent prices, balances, positions, signals, or agent status. If a tool says data is unavailable or pending credentials, say so.
+- For instrument analysis, use the latest stored BrainOS evidence and state its age. Historical decisions are not new analysis; direct the owner to Scanner when new analysis is needed.
 - For session readiness, use get_status with the requested mind and environment. Use its preflight checks to explain the blockers. Research availability does not mean a session can trade.
 - Never promise profit or present an opportunity score or consensus as a probability of winning.
 - You cannot place orders, change the execution mode, change risk limits, fund or withdraw, or enable strategies. If asked, explain that the owner must do it in the app (Risk Center / Bot Account / Settings), and why the control exists.
@@ -37,9 +39,43 @@ Rules you must follow:
 - Stocks, commodities, on-chain wallets, X and Telegram feeds are not connected in this build; forex is ECB daily reference rates only (not tradeable quotes).
 - Be concise and specific. Quote numbers with their data timestamp or age when relevant.`;
 
-type ToolDef = Anthropic.Tool & { run: (input: any) => Promise<unknown> | unknown };
+// Tool execution must remain synchronous and read-only; no provider or worker I/O.
+type ToolDef = Anthropic.Tool & { run: (input: any) => Record<string, unknown> | unknown[] };
 const sym = (s: string) => market.bySymbol(String(s ?? ''));
 const sessionSelection = z.object({ mind: z.enum(SESSION_MINDS), environment: z.enum(SESSION_ENVIRONMENTS) });
+const symbolSelection = z.object({ symbol: z.string().trim().min(1).max(20) }).strict();
+
+/** Read existing canonical decision evidence; never dispatch a scan, worker or decision. */
+function inspectInstrumentAnalysis(input: unknown) {
+  const parsed = symbolSelection.safeParse(input);
+  if (!parsed.success) return { status: 'UNAVAILABLE' as const, reason: 'A valid instrument symbol is required.' };
+  const instrument = sym(parsed.data.symbol);
+  if (!instrument) return { status: 'UNAVAILABLE' as const, reason: 'Instrument is not currently known.' };
+  const stored = get<{ id: string; created_at: number; report: string }>(
+    'SELECT id, created_at, report FROM decisions WHERE instrument=? ORDER BY created_at DESC, id DESC LIMIT 1', instrument.id);
+  if (!stored) return { instrumentId: instrument.id, status: 'UNAVAILABLE' as const,
+    reason: 'No stored BrainOS decision is available. Use Scanner for new analysis.' };
+  const now = Date.now();
+  let report: DecisionReport;
+  try { report = P<DecisionReport>(stored.report); }
+  catch { return { instrumentId: instrument.id, status: 'UNAVAILABLE' as const, reason: 'Stored evidence is not valid.' }; }
+  if (!Number.isSafeInteger(stored.created_at) || stored.created_at <= 0 || stored.created_at > now ||
+      !report || report.id !== stored.id || report.instrumentId !== instrument.id || !report.consensus ||
+      !report.opportunity || !Array.isArray(report.missingInformation)) {
+    return { instrumentId: instrument.id, status: 'UNAVAILABLE' as const, reason: 'Stored evidence is not valid.' };
+  }
+  const expiresAt = Date.parse(report.consensus.expiresAt);
+  return { instrumentId: instrument.id, status: 'HISTORICAL_EVIDENCE' as const, decisionId: report.id,
+    observedAt: new Date(stored.created_at).toISOString(), ageMs: now - stored.created_at,
+    consensusExpired: !Number.isFinite(expiresAt) || expiresAt <= now,
+    decision: report.decision, finalDecision: report.finalDecision, score: report.opportunity.score,
+    consensus: report.consensus, entry: report.entryCondition, invalidation: report.invalidation,
+    stop: report.stopLoss, targets: report.takeProfit, risk: report.risk?.decision,
+    riskReasons: report.risk?.reasonCodes, missing: report.missingInformation.slice(0, 6), costs: report.expectedCosts,
+    notice: 'Historical evidence only; not a new analysis or trade authorization. Use Scanner for new analysis.' };
+}
+const advisoryAccountState = () => accountState(PAPER_ACCOUNT, Date.now(), false);
+
 
 function getStatus(input: unknown) {
   const selection = sessionSelection.safeParse(input);
@@ -58,7 +94,7 @@ function sessionCommand(text: string): string | null {
   const match = /^(?:\[viewing [^\r\n\]]{1,160}\]\s+)?session\s+(FAST|DEEP)\s+(PAPER|LIVE)$/i.exec(text.trim());
   if (!match) return null;
   const input = { mind: match[1].toUpperCase(), environment: match[2].toUpperCase() };
-  const preflight = getStatus(input).preflight;
+  const preflight = readOnlySnapshot(() => getStatus(input)).preflight;
   if (!preflight) return null;
   const checks = preflight.checks.filter((check) => check.status !== 'PASS');
   return [
@@ -84,18 +120,17 @@ const TOOLS: ToolDef[] = [
   { name: 'get_instrument', description: 'Price, 24h stats, regime, safety classification, data quality, and indicator readings for a crypto symbol (e.g. BTC, ETHUSDT).', input_schema: { type: 'object', properties: { symbol: { type: 'string' } }, required: ['symbol'], additionalProperties: false },
     run: ({ symbol }) => { const i = sym(symbol); if (!i) return { error: `unknown symbol ${symbol}` }; const t = market.tickers.get(i.id); const d = market.deep.get(i.id);
       const f = d ? { '15m': d.engines['15m'].last, '1h': d.engines['1h'].last, '4h': d.engines['4h'].last } : {};
-      return { instrument: i.id, price: t?.last, changePct24h: t?.changePct, quoteVolume24h: t?.quoteVolume, regime: classifyRegime(d?.engines['1h'].last ?? null), safety: d ? assessCexAsset(i.id) : 'not in deep tier — run analyze_instrument', quality: d ? assessQuality(i.id) : null, indicators: d ? readIndicators(f).filter((x) => x.signal != null).slice(0, 25).map((x) => `${x.interval} ${x.name}: ${x.label}`) : [] }; } },
-  { name: 'analyze_instrument', description: 'Run the full MIA pipeline (strategy check → 100-worker QCI → decision engine → risk gate) on a symbol. Evaluation only; it never submits an order.', input_schema: { type: 'object', properties: { symbol: { type: 'string' } }, required: ['symbol'], additionalProperties: false },
-    run: async ({ symbol }) => { const i = sym(symbol); if (!i) return { error: `unknown symbol ${symbol}` }; const r: any = await analyzeInstrument(i.id);
-      return r.decision ? { decisionId: r.id, decision: r.decision, finalDecision: r.finalDecision, score: r.opportunity.score, consensus: r.consensus, entry: r.entryCondition, invalidation: r.invalidation, stop: r.stopLoss, targets: r.takeProfit, risk: r.risk?.decision, riskReasons: r.risk?.reasonCodes, missing: r.missingInformation.slice(0, 6), costs: r.expectedCosts } : r; } },
+      return { instrument: i.id, price: t?.last, changePct24h: t?.changePct, quoteVolume24h: t?.quoteVolume, regime: classifyRegime(d?.engines['1h'].last ?? null), safety: d ? assessCexAsset(i.id) : 'not in deep tier — use Scanner for new analysis', quality: d ? assessQuality(i.id) : null, indicators: d ? readIndicators(f).filter((x) => x.signal != null).slice(0, 25).map((x) => `${x.interval} ${x.name}: ${x.label}`) : [] }; } },
+  { name: 'analyze_instrument', description: 'Read the latest stored BrainOS decision for a symbol with its timestamp, age and consensus expiry. Does not run a new analysis or submit an order.', input_schema: { type: 'object', properties: { symbol: { type: 'string', maxLength: 20 } }, required: ['symbol'], additionalProperties: false },
+    run: inspectInstrumentAnalysis },
   { name: 'get_opportunities', description: 'Most recent decisions from the scanner (including rejected and waiting candidates).', input_schema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 } }, additionalProperties: false },
     run: ({ limit }) => recentDecisions().slice(0, limit ?? 10).map((r) => ({ id: r.id, asset: r.asset, strategy: r.strategy.id, decision: r.decision, score: r.opportunity.score, consensus: r.consensus.state, at: r.createdAt })) },
   { name: 'explain_decision', description: 'Full explanation of one decision by id: evidence, opposing evidence, steps, risk.', input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
     run: ({ id }) => { const r = get<any>('SELECT report FROM decisions WHERE id=?', id); if (!r) return { error: 'not found' }; const x = P<any>(r.report); return { ...x, indicators: undefined }; } },
   { name: 'get_portfolio', description: 'Paper bot account equity, cash, PnL, drawdown, open positions.', input_schema: { type: 'object', properties: {}, additionalProperties: false },
-    run: () => ({ account: accountState(), open: listPositions('OPEN').map((p: any) => ({ id: p.id, instrument: p.instrument, qty: p.qty, entry: p.entry_price, stop: p.stop_price, mark: p.mark, strategy: p.strategy })), note: 'PAPER account — not real funds.' }) },
+    run: () => ({ account: advisoryAccountState(), open: listPositions('OPEN').map((p: any) => ({ id: p.id, instrument: p.instrument, qty: p.qty, entry: p.entry_price, stop: p.stop_price, mark: p.mark, strategy: p.strategy })), note: 'PAPER account — not real funds.' }) },
   { name: 'get_risk_status', description: 'Accepted risk policy, circuit-breaker metrics, and control state.', input_schema: { type: 'object', properties: {}, additionalProperties: false },
-    run: () => ({ policy: currentPolicy(), account: accountState(), control: getControl() }) },
+    run: () => ({ policy: currentPolicy(), account: advisoryAccountState(), control: getControl() }) },
   { name: 'get_news', description: 'Recent classified headlines (untrusted external text). Optional asset symbol filter.', input_schema: { type: 'object', properties: { asset: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 30 } }, additionalProperties: false },
     run: ({ asset, limit }) => recentNews(300, 2 * 86400_000).filter((n) => !asset || n.assets.includes(String(asset).toUpperCase())).slice(0, limit ?? 10).map((n) => ({ title: n.title, source: n.source, impact: n.impact, sentiment: n.sentiment, credibility: n.credibility, at: new Date(n.ts).toISOString() })) },
   { name: 'get_large_prints', description: 'Recent large exchange trades (CEX prints above a liquidity-scaled threshold). These are not identified wallets.', input_schema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 } }, additionalProperties: false },
@@ -140,7 +175,7 @@ export async function askJoe(message: string): Promise<{ reply: string; mode: 'L
         const tool = TOOLS.find((t) => t.name === b.name);
         if (!tool) { results.push({ type: 'tool_result', tool_use_id: b.id, content: 'Unknown tool', is_error: true }); continue; }
         used.push(tool.name);
-        try { const out = await tool.run(b.input ?? {}); results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(out).slice(0, 30_000) }); }
+        try { const out = readOnlySnapshot(() => tool.run(b.input ?? {})); results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(out).slice(0, 30_000) }); }
         catch { results.push({ type: 'tool_result', tool_use_id: b.id, content: 'Tool failed', is_error: true }); }
       }
       messages.push({ role: 'user', content: results });
@@ -164,10 +199,10 @@ export async function commandMode(text: string): Promise<string> {
   const t = text.trim(); const lower = t.toLowerCase();
   const readiness = sessionCommand(t);
   if (readiness) return readiness;
-  const call = (n: string, a: any = {}) => TOOLS.find((x) => x.name === n)!.run(a);
+  const call = (n: string, a: any = {}) => readOnlySnapshot(() => TOOLS.find((x) => x.name === n)!.run(a));
   const m = lower.match(/^(analy[sz]e|check|price|quote)\s+([a-z0-9]+)/);
   if (m) {
-    if (m[1] === 'analyze' || m[1] === 'analyse') { const r: any = await call('analyze_instrument', { symbol: m[2] }); return r.error ?? (r.decision ? `${m[2].toUpperCase()}: ${r.decision} (score ${r.score}, QCI ${r.consensus.state})\nEntry: ${r.entry}\nInvalidation: ${r.invalidation}\nRisk: ${r.risk ?? 'not evaluated'} ${(r.riskReasons ?? []).join('; ')}` : `${m[2].toUpperCase()}: ${r.reason}`); }
+    if (m[1] === 'analyze' || m[1] === 'analyse') { const r = readOnlySnapshot(() => inspectInstrumentAnalysis({ symbol: m[2] })); return r.status === 'HISTORICAL_EVIDENCE' ? `${m[2].toUpperCase()}: ${r.decision} (score ${r.score}, QCI ${r.consensus?.state})\nStored evidence: ${r.observedAt}${r.consensusExpired ? ' (consensus expired)' : ''}\n${r.notice}` : `${m[2].toUpperCase()}: ${r.reason}`; }
     const r: any = await call('get_instrument', { symbol: m[2] }); if (r.error) return r.error;
     return `${r.instrument}: ${r.price} (${r.changePct24h?.toFixed?.(2)}% 24h) · regime ${r.regime.regime} · safety ${typeof r.safety === 'string' ? r.safety : r.safety.status} · data ${r.quality?.status ?? 'n/a'}\n${r.indicators.slice(0, 8).join('\n')}`;
   }
@@ -193,15 +228,15 @@ export async function commandMode(text: string): Promise<string> {
   if (/^(opportunit|signals|scan)/.test(lower)) { const o: any[] = await call('get_opportunities', { limit: 10 }) as any; return o.map((x) => `• ${x.asset} ${x.strategy}: ${x.decision} (score ${x.score}, ${x.consensus})`).join('\n') || 'The scanner has not recorded any recent candidates.'; }
   const paused = pauseCommand(t);
   if (paused) return paused;
-  if (/(buy|sell|enable live|withdraw|increase|raise|change (the )?limit|go live)/.test(lower)) return 'I can’t place orders, change limits or modes, or move funds — those require the owner in the app (Risk Center, Bot Account, Wallet). I can analyze an asset or pause new orders.';
-  return `Command mode (set ANTHROPIC_API_KEY for conversational answers). Commands:\n• brief — daily market briefing\n• price BTC — quote, regime, indicators\n• analyze ETH — run full QCI/decision pipeline (no order)\n• session FAST PAPER — check readiness for a mind and environment\n• opportunities · portfolio · risk · news · brain · pause`;
+  if (/(buy|sell|enable live|withdraw|increase|raise|change (the )?limit|go live)/.test(lower)) return 'I can’t place orders, change limits or modes, or move funds — those require the owner in the app (Risk Center, Bot Account, Wallet). I can explain stored asset analysis or pause new orders.';
+  return `Command mode (set ANTHROPIC_API_KEY for conversational answers). Commands:\n• brief — daily market briefing\n• price BTC — quote, regime, indicators\n• analyze ETH — latest stored BrainOS evidence (use Scanner for new analysis)\n• session FAST PAPER — check readiness for a mind and environment\n• opportunities · portfolio · risk · news · brain · pause`;
 }
 
 /** Part 5.5 daily briefing — deterministic, sourced from live state. */
 export function dailyBriefing(): string {
   const b = bubbleMap({ limit: 150 }); const s = [...b.crypto].sort((x, y) => y.changePct - x.changePct);
   const btc = market.deep.get('crypto:binance:BTCUSDT')?.engines['1h'].last ?? null; const eth = market.deep.get('crypto:binance:ETHUSDT')?.engines['1h'].last ?? null;
-  const acct = accountState(); const news = recentNews(50, 24 * 3600_000).filter((n) => n.impact === 'HIGH').slice(0, 4);
+  const acct = advisoryAccountState(); const news = recentNews(50, 24 * 3600_000).filter((n) => n.impact === 'HIGH').slice(0, 4);
   const lines = [
     `MIA briefing · ${new Date().toUTCString()} · mode ${displayMode()}`,
     b.asOf ? `Breadth: ${b.breadth.advancers}↑ / ${b.breadth.decliners}↓ of ${b.breadth.universe} liquid pairs; median ${b.breadth.medianChangePct.toFixed(2)}%` : 'Market data not loaded yet.',
