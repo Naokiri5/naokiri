@@ -10,6 +10,7 @@ import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
+import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
@@ -84,7 +85,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const standby = fa ? leasesB : leasesA;
     const renewed = (await active.renew(owner, 60_000))!;
     expect(renewed).toMatchObject({ epoch: owner.epoch, acquired_at: owner.acquired_at });
-    const [one, two] = await Promise.all([laneA.schedule('scan', owner), laneB.schedule('scan', owner)]);
+    const [one, two] = await Promise.all([laneA.scheduleDue('scan', owner, 60_000), laneB.scheduleDue('scan', owner, 60_000)]);
     expect(one).toEqual(two); expect(one?.attempt).toBe(1);
     const claims = (await Promise.all([
       laneA.claim('scan', owner, 1), laneB.claim('scan', owner, 1),
@@ -101,9 +102,35 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(fresh.attempt).toBe(2);
     const next = (await laneB.claim('scan', successor, fresh.attempt))!;
     expect(await laneB.finish(next, 'COMPLETED')).toBe(true);
+    expect(await laneA.scheduleDue('scan', successor, 60_000)).toBeNull();
     expect(await laneA.claim('scan', successor, 2)).toBeNull();
     expect(await a(`SELECT attempt::text,interrupted_attempts::text,state FROM "${schema}".brainos_lane_checkpoints`)).toEqual([
       { attempt: '2', interrupted_attempts: '1', state: 'COMPLETED' },
     ]);
+    expect(await standby.release(successor)).toBe(true);
+  });
+
+  it('serializes takeover and recovery across independent connections; never restores entry authority', async () => {
+    const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
+    const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
+    const sessionA = new PostgresDurableSessions(sa), sessionB = new PostgresDurableSessions(sb);
+    const former = (await leasesA.acquireOrRenew('engine', 'former-session-owner', 60_000))!;
+    await a(`INSERT INTO "${schema}".brainos_sessions(session_id,version,state,environment,mind,lease_holder,
+      lease_acquired_at,lease_epoch,fence_epoch,suspend_reason,started_at,updated_at) VALUES
+      ('brainos-autopilot',1,'RUNNING','PAPER','SPOT_PAPER',$1,$2,$3,1,'NONE',$2,$2)`,
+      [former.holder, former.acquired_at, former.epoch]);
+    expect(await leasesA.release(former)).toBe(true);
+    const successor = (await leasesB.acquireOrRenew('engine', 'successor-session-owner', 60_000))!;
+    await expect(sessionA.recoverAfterTakeover(former)).rejects.toThrow(/lease lost/i);
+    const [left, right] = await Promise.all([
+      sessionA.recoverAfterTakeover(successor), sessionB.recoverAfterTakeover(successor),
+    ]);
+    expect(left).toEqual(right);
+    expect(left).toMatchObject({state:'ENTRY_SUSPENDED_RISK_HALT', version:3, lease_holder:null,
+      lease_epoch:null, suspend_reason:'RECONCILIATION_MISMATCH'});
+    expect(await a(`SELECT kind,version::text FROM "${schema}".brainos_session_events ORDER BY version`)).toEqual([
+      {kind:'BOOT_RECOVERY_STARTED',version:'2'}, {kind:'BOOT_RECOVERY_LOCKED',version:'3'},
+    ]);
+    await leasesB.release(successor);
   });
 });

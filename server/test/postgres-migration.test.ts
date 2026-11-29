@@ -10,6 +10,7 @@ import { writeMigrationInventory } from '../src/ops/migrationInventory.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
 import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { audit } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
@@ -74,13 +75,21 @@ describe('verified SQLite to PostgreSQL migration', () => {
     const delivery = (await checkpoints.schedule('scan', fence))!;
     expect(delivery.attempt).toBe(1);
     expect(await checkpoints.schedule('scan', fence)).toEqual(delivery);
+    expect(await checkpoints.scheduleDue('scan', fence, 60_000)).toEqual(delivery);
     expect(await new PostgresLaneCheckpoints(session).pending(fence)).toEqual([delivery]);
+    await query(`UPDATE ${schema}.brainos_lane_dispatches SET queued_at=$1 WHERE lane='scan'`, [delivery.queuedAt + 300_000]);
+    await expect(checkpoints.pending(fence)).rejects.toThrow(/clock regression/);
+    await expect(checkpoints.scheduleDue('scan', fence, 60_000)).rejects.toThrow(/clock regression/);
+    await expect(checkpoints.claim('scan', fence, delivery.attempt)).rejects.toThrow(/clock regression/);
+    await query(`UPDATE ${schema}.brainos_lane_dispatches SET queued_at=$1 WHERE lane='scan'`, [delivery.queuedAt]);
     const claim = (await checkpoints.claim('scan', fence, delivery.attempt))!;
     expect(claim.attempt).toBe(1);
     expect(await checkpoints.claim('scan', fence, 1)).toBeNull();
     expect(await checkpoints.schedule('scan', fence)).toBeNull();
     expect(await checkpoints.finish(claim, 'COMPLETED')).toBe(true);
     expect(await checkpoints.finish(claim, 'COMPLETED')).toBe(false);
+    expect(await checkpoints.scheduleDue('scan', fence, 60_000)).toBeNull();
+    await expect(checkpoints.scheduleDue('scan', fence, 0)).rejects.toThrow(/cadence/);
     expect(await checkpoints.pending(fence)).toEqual([]);
     expect(await checkpoints.claim('scan', fence, 1)).toBeNull();
     const second = (await checkpoints.schedule('scan', fence))!;
@@ -92,7 +101,7 @@ describe('verified SQLite to PostgreSQL migration', () => {
     expect(successor.epoch).toBe(fence.epoch + 1);
     expect(await leases.release(fence)).toBe(false);
     expect(await checkpoints.pending(successor)).toEqual([]);
-    const recoveredDelivery = (await checkpoints.schedule('scan', successor))!;
+    const recoveredDelivery = (await checkpoints.scheduleDue('scan', successor, 60_000))!;
     expect(recoveredDelivery.attempt).toBe(3);
     const replacement = (await checkpoints.schedule('ticker', successor))!;
     expect(replacement.attempt).toBe(pending.attempt);
@@ -108,6 +117,69 @@ describe('verified SQLite to PostgreSQL migration', () => {
     await expect(importPostgresSnapshot(stage,schema,query)).rejects.toThrow(/target transaction/);
     expect(await query(`SELECT amount_units::text AS amount FROM ${schema}.ledger_entries`)).toEqual([{amount:'9007199254740993'}]);
   }, 60000);
+
+  it('drains expired paper authority and recovers the same durable session without hiding fills', async () => {
+    await importPostgresSnapshot(stage, schema, query);
+    const session = new PostgresRehearsalSession(query, schema);
+    const leases = new PostgresLeases(session);
+    const sessions = new PostgresDurableSessions(session);
+    const fence = (await leases.acquireOrRenew('engine', 'paper-owner', 60_000))!;
+    const start = fence.acquired_at - 7_200_000;
+    const seed = (expires: number) => query(`INSERT INTO ${schema}.brainos_sessions(session_id,version,state,environment,mind,
+      lease_holder,lease_acquired_at,lease_epoch,fence_epoch,suspend_reason,started_at,updated_at,
+      market_scope,capital_ceiling,risk_policy_version,authorized_by,authorized_at,expires_at,strategy_config_version)
+      VALUES('brainos-autopilot',1,'RUNNING','PAPER','SPOT_PAPER',$1,$2,$3,1,'NONE',$4,$4,'BINANCE_SPOT',
+        1000,1,'synthetic-owner',$4,$5,'fixture@1')`, [fence.holder, fence.acquired_at, fence.epoch, start, expires]);
+    expect(await sessions.drainExpiredMandate(fence)).toBeNull();
+    await seed(fence.acquired_at + 60_000);
+    await query(`UPDATE ${schema}.brainos_sessions SET environment='LIVE'`);
+    await expect(sessions.drainExpiredMandate(fence)).rejects.toThrow('LIVE_EXECUTION_NOT_CERTIFIED');
+    await expect(sessions.recoverAfterTakeover(fence)).rejects.toThrow('LIVE_EXECUTION_NOT_CERTIFIED');
+    await query(`UPDATE ${schema}.brainos_sessions SET environment='PAPER',state='INVALID'`);
+    await expect(sessions.drainExpiredMandate(fence)).rejects.toThrow('SESSION_CHECKPOINT_INVALID');
+    await query(`UPDATE ${schema}.brainos_sessions SET state='RUNNING'`);
+    expect(await sessions.drainExpiredMandate(fence)).toMatchObject({ state: 'RUNNING', version: 1 });
+    expect(await sessions.recoverAfterTakeover(fence)).toMatchObject({ state: 'RUNNING', version: 1 });
+    await query(`UPDATE ${schema}.brainos_sessions SET expires_at=$1`, [fence.acquired_at]);
+    for (const [id, venue, side, purpose, filled, position] of [
+      ['clean','binance-paper','BUY','ENTRY',0,null],
+      ['filled','binance-paper','BUY','ENTRY',0.5,null],
+      ['recorded-fill','binance-paper','BUY','ENTRY',0,null],
+      ['linked','binance-paper','BUY','ENTRY',0,'p'],
+      ['other-venue','other-venue','BUY','ENTRY',0,null],
+      ['exit','binance-paper','SELL','EXIT',0,null],
+    ]) {
+      await query(`INSERT INTO ${schema}.orders(id,client_order_id,account,venue,instrument,side,type,qty,status,purpose,
+        filled_qty,position_id,created_at,updated_at) VALUES($1,$1,'paper-bot',$2,'fixture',$3,'MARKET',1,'PENDING_APPROVAL',$4,$5,$6,1,1)`,
+        [id, venue, side, purpose, filled, position]);
+    }
+    await query(`INSERT INTO ${schema}.fills(id,order_id,qty,price,fee,liquidity,ts)
+      VALUES('fill','recorded-fill',0.5,1,0,'taker',1)`);
+    // Force the event insert to fail. Session AND approvals must roll back, with no partial durable transition.
+    await query(`INSERT INTO ${schema}.brainos_session_events(session_id,version,from_state,to_state,kind,fence_epoch,ts)
+      VALUES('brainos-autopilot',2,'RUNNING','RUNNING','fixture-conflict',1,1)`);
+    await expect(sessions.drainExpiredMandate(fence)).rejects.toThrow();
+    expect(await query(`SELECT state,version::text FROM ${schema}.brainos_sessions`)).toEqual([{ state: 'RUNNING', version: '1' }]);
+    expect(await query(`SELECT status FROM ${schema}.orders WHERE id='clean'`)).toEqual([{status:'PENDING_APPROVAL'}]);
+    await query(`DELETE FROM ${schema}.brainos_session_events WHERE kind='fixture-conflict'`);
+    const drained = await sessions.drainExpiredMandate(fence);
+    expect(drained).toMatchObject({ state:'CLOSING_DRAINING_ENTRIES', version:2, suspend_reason:'MANDATE_EXPIRED', capital_ceiling:1000 });
+    expect(await sessions.drainExpiredMandate(fence)).toEqual(drained);
+    expect(await query(`SELECT id FROM ${schema}.orders WHERE status='CANCELLED' ORDER BY id`)).toEqual([{id:'clean'}]);
+    expect(await query(`SELECT COUNT(*)::text AS n FROM ${schema}.fills`)).toEqual([{n:'1'}]);
+    const events = await query(`SELECT kind,mandate_json FROM ${schema}.brainos_session_events ORDER BY version`);
+    expect(events).toHaveLength(1);
+    expect(events[0].kind).toBe('MANDATE_EXPIRED');
+    expect(JSON.parse(String(events[0].mandate_json))).toEqual(drained);
+    await leases.release(fence);
+    const successor = (await leases.acquireOrRenew('engine', 'paper-successor', 60_000))!;
+    await expect(sessions.drainExpiredMandate(fence)).rejects.toThrow(/lease lost/i);
+    await expect(sessions.recoverAfterTakeover(fence)).rejects.toThrow(/lease lost/i);
+    expect(await sessions.recoverAfterTakeover(successor)).toMatchObject({
+      state:'CLOSING_DRAINING_ENTRIES', version:3, lease_epoch:successor.epoch, lease_holder:successor.holder,
+    });
+    expect(await query(`SELECT kind FROM ${schema}.brainos_session_events ORDER BY version`)).toEqual([{kind:'MANDATE_EXPIRED'},{kind:'DRAIN_RECOVERY_FENCED'}]);
+  }, 60_000);
 
   it('poisons a session after an ambiguous commit and refuses aliased concurrent transactions', async () => {
     await importPostgresSnapshot(stage, schema, query);

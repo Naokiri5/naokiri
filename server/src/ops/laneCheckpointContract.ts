@@ -27,3 +27,23 @@ export function nextLaneAttempt(previous: LaneCheckpoint | undefined, fence: Lea
   if (expectedAttempt !== undefined && expectedAttempt !== attempt) return null;
   return {attempt,interrupted};
 }
+
+/** Start-to-start cadence; pending transport tokens are handled before this check.
+ * A new engine generation must do its own immediate protection/integrity pass.
+ * The database clock is authoritative and a regressed clock is never treated as due. */
+export function laneDueAt(previous: LaneCheckpoint | undefined, fence: LeaseFence, now: number, cadenceMs: number): boolean {
+  if (!Number.isSafeInteger(cadenceMs) || cadenceMs <= 0 || !Number.isSafeInteger(now) || now < 0)
+    throw new Error('Invalid lane cadence or clock');
+  assertLaneClock(previous, now);
+  if (!previous) return true;
+  if (!sameGeneration(previous, fence)) return true;
+  if (previous.state === 'RUNNING') return false;
+  return now - previous.started_at >= cadenceMs;
+}
+
+/** Reject clock regression even on retransmission and claim, not only a new periodic intent. */
+export function assertLaneClock(previous: LaneCheckpoint | undefined, now: number, queuedAt?: number): void {
+  if (!Number.isSafeInteger(now) || now < 0 ||
+      (previous && (previous.started_at > now || (previous.finished_at !== null && previous.finished_at > now))) ||
+      (queuedAt !== undefined && queuedAt > now)) throw new Error('Lane checkpoint clock regression');
+}

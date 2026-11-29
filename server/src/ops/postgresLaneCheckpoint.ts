@@ -1,4 +1,4 @@
-import { BRAINOS_LANES, nextLaneAttempt, sameGeneration, type BrainosLane, type LaneCheckpoint, type LaneClaim, type LaneResult } from './laneCheckpointContract.js';
+import { BRAINOS_LANES, assertLaneClock, laneDueAt, nextLaneAttempt, sameGeneration, type BrainosLane, type LaneCheckpoint, type LaneClaim, type LaneResult } from './laneCheckpointContract.js';
 import type { LeaseFence } from './leaseContract.js';
 import { ownsFenceAt } from './leaseContract.js';
 import type { PgQuery } from './postgresMigration.js';
@@ -77,19 +77,33 @@ export class PostgresLaneCheckpoints {
   }
   /** Persist one intent per lane. Retransmission returns the same token; a successor may replace only a stale intent. */
   async schedule(lane: BrainosLane, fence: LeaseFence): Promise<LaneDispatch | null> {
+    return this.scheduleInternal(lane, fence);
+  }
+
+  /** A durable periodic wake can only create a new intent when the lane is due.
+   * Event-driven wakes use schedule() and still share the same one-intent queue. */
+  async scheduleDue(lane: BrainosLane, fence: LeaseFence, cadenceMs: number): Promise<LaneDispatch | null> {
+    if (!Number.isSafeInteger(cadenceMs) || cadenceMs <= 0) throw new Error('Invalid lane cadence');
+    return this.scheduleInternal(lane, fence, cadenceMs);
+  }
+
+  private async scheduleInternal(lane: BrainosLane, fence: LeaseFence, cadenceMs?: number): Promise<LaneDispatch | null> {
     validateLane(lane);
     return this.transaction(fence, async (query, now) => {
       const previous = await readCheckpoint(query, lane);
+      assertLaneClock(previous, now);
       const next = nextLaneAttempt(previous, fence);
       if (!next) return null;
       const raw = (await query(selectDispatch + ' WHERE lane=$1 FOR UPDATE', [lane]))[0];
       if (raw) {
         const pending = readDispatch(raw);
+        assertLaneClock(previous, now, pending.queuedAt);
         if (equalFence(pending.fence, fence)) {
           if (pending.attempt !== next.attempt) throw new Error('Inconsistent queued attempt');
           return pending;
         }
       }
+      if (cadenceMs !== undefined && !laneDueAt(previous, fence, now, cadenceMs)) return null;
       await query(`INSERT INTO brainos_lane_dispatches(lane,attempt,lease_holder,lease_acquired_at,lease_epoch,queued_at)
         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(lane) DO UPDATE SET attempt=excluded.attempt,
         lease_holder=excluded.lease_holder,lease_acquired_at=excluded.lease_acquired_at,lease_epoch=excluded.lease_epoch,queued_at=excluded.queued_at`,
@@ -100,9 +114,12 @@ export class PostgresLaneCheckpoints {
 
   /** Resume only the current generation's pending transport messages after invocation restart. */
   async pending(fence: LeaseFence): Promise<LaneDispatch[]> {
-    return this.transaction(fence, async query =>
-      (await query(selectDispatch + ' WHERE lease_holder=$1 AND lease_acquired_at=$2 AND lease_epoch=$3 ORDER BY lane',
-        [fence.holder, fence.acquired_at, fence.epoch])).map(readDispatch));
+    return this.transaction(fence, async (query, now) => {
+      const pending = (await query(selectDispatch + ' WHERE lease_holder=$1 AND lease_acquired_at=$2 AND lease_epoch=$3 ORDER BY lane',
+        [fence.holder, fence.acquired_at, fence.epoch])).map(readDispatch);
+      for (const dispatch of pending) assertLaneClock(undefined, now, dispatch.queuedAt);
+      return pending;
+    });
   }
 
   /** Claim and consume the exact persistent intent atomically. A redelivery cannot replay financial side effects. */
@@ -114,6 +131,7 @@ export class PostgresLaneCheckpoints {
       const raw = (await query(selectDispatch + ' WHERE lane=$1 FOR UPDATE', [lane]))[0];
       if (!raw) return null;
       const dispatch = readDispatch(raw);
+      assertLaneClock(previous, now, dispatch.queuedAt);
       if (!equalFence(dispatch.fence, fence) || dispatch.attempt !== expectedAttempt) return null;
       const next = nextLaneAttempt(previous, fence, expectedAttempt);
       if (!next) throw new Error('Inconsistent queued attempt');

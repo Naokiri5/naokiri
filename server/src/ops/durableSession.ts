@@ -13,9 +13,11 @@ import {
   type BrainosSessionState, type DurableBrainosSession,
 } from './paperSpotEntry.js';
 import {
-  buildMandate, mandateEntryDenial, NO_MANDATE, openPaperExposure, sessionMandate,
-  type MandateColumns, type MandateRequest,
+  buildMandate, mandateEntryDenial, NO_MANDATE, openPaperExposure,
+  type MandateRequest,
 } from './tradingMandate.js';
+
+import { advanceSession, expiryTransition, mandateSnapshot, takeoverTransitions } from './sessionContract.js';
 
 export { durableSessionStatus, paperSpotCapitalDenial, paperSpotEntryDenial } from './paperSpotEntry.js';
 export type { BrainosSessionState, BrainosSuspendReason, DurableBrainosSession } from './paperSpotEntry.js';
@@ -36,17 +38,11 @@ function baseline(at: number): DurableBrainosSession {
     ...NO_MANDATE,
   };
 }
-const mandateSnapshot = (session: MandateColumns) => {
-  const mandate = sessionMandate(session);
-  return mandate ? JSON.stringify(mandate) : null;
-};
 function persist(
   old: DurableBrainosSession, nextState: BrainosSessionState, kind: string, at: number,
   patch: Partial<DurableBrainosSession> = {},
 ): DurableBrainosSession {
-  if (!Number.isSafeInteger(at) || at <= 0 || at < old.updated_at)
-    throw new Error('SESSION_CLOCK_REGRESSION');
-  const next = { ...old, ...patch, version: old.version + 1, state: nextState, updated_at: at };
+  const next = advanceSession(old, { state: nextState, kind, patch }, at);
   const outcome = run(`INSERT INTO brainos_sessions (
     session_id,version,state,environment,mind,lease_holder,lease_acquired_at,lease_epoch,fence_epoch,
     suspend_reason,started_at,closed_at,updated_at,
@@ -141,9 +137,10 @@ export function authorizePaperSpotSession(
 export function drainExpiredMandate(at = Date.now()) {
   return tx(() => {
     const old = durableSessionStatus();
-    if (!old || old.state !== 'RUNNING' || old.expires_at === null || at < old.expires_at) return old;
+    const transition = expiryTransition(old, at);
+    if (!old || !transition) return old;
     cancelPaperPendingApprovals('session mandate expired', at);
-    return persist(old, 'CLOSING_DRAINING_ENTRIES', 'MANDATE_EXPIRED', at, { suspend_reason: 'MANDATE_EXPIRED' });
+    return persist(old, transition.state, transition.kind, at, transition.patch);
   });
 }
 
@@ -175,24 +172,11 @@ export function recoverDurableSessionAfterTakeover(fence: LeaseFence, clock?: nu
   return tx(() => {
     const at = clock ?? Date.now();
     if (fence.name !== 'engine' || !ownsLease(fence, at)) throw new LeaseLostError();
-    const old = durableSessionStatus();
-    if (!old || !['RUNNING','CLOSING_DRAINING_ENTRIES','RECOVERING_ON_BOOT'].includes(old.state))
-      return old;
-    if (old.state !== 'RECOVERING_ON_BOOT' && sessionBoundToLease(old, fence))
-      return old;
-    if (old.state === 'CLOSING_DRAINING_ENTRIES') {
-      return persist(old, old.state, 'DRAIN_RECOVERY_FENCED', at, {
-        lease_holder: fence.holder, lease_acquired_at: fence.acquired_at, lease_epoch: fence.epoch,
-      });
-    }
-    const recovering = old.state === 'RECOVERING_ON_BOOT' ? old
-      : persist(old, 'RECOVERING_ON_BOOT', 'BOOT_RECOVERY_STARTED', at, {
-        suspend_reason: 'LEASE_FENCING_LOST', lease_holder: null, lease_acquired_at: null, lease_epoch: null,
-      });
-    // A recovered session is ALWAYS suspended; a fresh, explicit owner action and a
-    // certified execution lane are required to resume (not presently exposed).
-    return persist(recovering, 'ENTRY_SUSPENDED_RISK_HALT', 'BOOT_RECOVERY_LOCKED', at,
-      { suspend_reason: 'RECONCILIATION_MISMATCH' });
+    let current = durableSessionStatus();
+    if (!current) return null;
+    for (const transition of takeoverTransitions(current, fence))
+      current = persist(current, transition.state, transition.kind, at, transition.patch);
+    return current;
   });
 }
 

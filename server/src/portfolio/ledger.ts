@@ -6,7 +6,8 @@ import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import { toUnits, fromUnits, checkedUnits } from './money.js';
 import { setSetting } from '../core/settings.js';
 
-export const PAPER_ACCOUNT = 'paper-bot';
+import { PAPER_ACCOUNT } from './accountIdentity.js';
+export { PAPER_ACCOUNT } from './accountIdentity.js';
 export type LedgerKind = 'DEPOSIT' | 'WITHDRAW' | 'BUY' | 'SELL' | 'FEE';
 /** Single money write path. Dual-writes the REAL amount as passed and exact integer units; a bad amount throws (rolls back the caller's tx). */
 export function ledger(account: string, kind: LedgerKind, amount: number, ref?: string, note?: string, ts = Date.now()) {

@@ -170,6 +170,61 @@ compare exact financial totals, positions, session state, and audit/memory chain
 a database cutover. Preserve the same Privy ownership identifiers and evidence signing key. Keep the
 source backup and rollback deployment until the new runtime has passed the operational gates.
 
+### Production-blocker closure sequence (ADR-INFRA-001, continuation)
+
+The write-capable PostgreSQL rehearsal now uses the same pure session transition contract as the
+incumbent SQLite engine (`ops/sessionContract.ts`, `ops/tradingMandateContract.ts`).
+`PostgresDurableSessions` executes expired-mandate drain and lease-takeover recovery inside the
+existing pinned transaction, locks the permanent engine epoch then lease/session rows, verifies
+database time and exact fence before and after the mutation, and records the session event with a
+version compare-and-swap. The single `UNFILLED_APPROVAL` predicate cancels only approval rows
+without execution evidence. It never closes an open position, restores entry authority, creates
+a session, submits an order or makes ledger writes. A recovery of RUNNING records the original two
+events and leaves entries suspended; a draining session rebinds its fence without reopening.
+
+The existing PG lane dispatch also exposes `scheduleDue` using database-clock start-to-start cadence.
+An existing generation's pending token is returned unchanged, duplicate periodic wakes before
+the due time are ignored, and a successor generation gets its own prompt protection/recovery pass.
+Immediate event-driven wakes still use the same queue, not an alternative scheduler. Neither
+operation is connected to an external service or authorized production runtime yet.
+
+The remaining dependency-ordered work is the following. A green test against synthetic fixtures
+does not authorize a production migration.
+
+| Gate | Implementation owner / concrete work | Acceptance evidence |
+|---|---|---|
+| P0. Shared domain transaction | `db/db.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `exec/oms.ts`: extract deterministic common logic; use explicit asynchronous repositories and a dedicated PostgreSQL connection per unit of work. Reuse integer units, owner mandate, risk policy and OMS's transactional entry/exit invariants. Lock epoch → lease → session → account → order/position, serialize audit append, insert ledger/fill/decision/audit atomically. Port manual allocation, approvals, close and recovery, reconciliation and idempotency in the same authority. Do not translate arbitrary SQL or use a synchronous facade over async PG. | Paired SQLite/PG replay with identical order/fill/position/ledger totals, competing entries cannot overspend, exact cash units, duplicate/reordered delivery and lost commit acknowledgement, process kill between each write, no partial commits. |
+| P1. Operational scheduling | `bot/bot.ts`, `ops/laneCheckpoint*.ts`, `ops/postgresLaneCheckpoint.ts`: extract bounded lane functions, preserve independent protection and book refresh; use existing PG dispatch intent as durable outbox and lease epoch as fencing. Explicitly bind a transport identity to the run; never equate independent invocation IDs with authority or resume a lost owner mandate. Establish real provider latency, queue delay and next-due/deadline telemetry. | Protection default 15 s, stale threshold 45 s at defaults, no entry on stale/failing monitor, exits independent of entry halt, duplicate and out-of-order message tests, restart/takeover, expiry/drain and quota-exhaustion fault injection. No scheduler is accepted if its service-level capacity cannot sustain these deadlines. |
+| P2. Authentication/event/search port | `api/auth.ts`, `core/bus.ts`, `core/telemetry.ts`, `knowledge/`: transactional persistent event cursor (not process-only SSE), bounded replay with authorization, resync on cursor gap; rebuild derived PostgreSQL full-text indexes from imported canonical content. Preserve Privy subject/wallet binding and authenticated MFA/step-up, prevent preview access to production credentials. Separate migrator owner, narrowly granted application writer, evidence reader, and read-only assistant. Revoke public rights; use RLS for tenant-scoped tables only with validated server-derived identity, not browser-supplied account IDs. | Data isolation across roles, read-only assistant write denial, event replay across instances, unauthenticated/foreign-origin/CORS/CSRF denial, lost event recovery, search result parity and immutable evidence verification. |
+| P3. Real provider and strategy qualification | `fabric/`, `market/`, `providers/`, `choice/`, `lab/`, canonical risk/OMS. Use sequence-checked streams/backfill with gap/finality/staleness checks, persist watermarks, qualify real historical data and forward PAPER results. FAST needs verified executable sell routes and token safeguards; DEEP needs futures contract, margin, liquidation, funding, and reduce-only rules; both share same capital and protection gate. | Verified real-provider gap reconnect and funding/cost simulation, negative security fixtures, out-of-sample/walk-forward results with no leakage, strategy passport and no auto-promotion on synthetic data. |
+| P4. Hosted rehearsal and deployment | Obtain a separately approved PostgreSQL 16+ target with TLS, private backup/evidence key, verified source ownership. Import dry run then isolated committed schema, verify row digests and *semantic* ledger/order/position/audit/memory reconciliation. Exactly one writer, one deployment project (`miaai`); other project configurations stay inert until cutover. Authenticate preview independently, verify Privy allowed origin, Cloudflare DNS-only CNAME/TLS target and API smoke. | Exact-commit build and deployed health, identity/data isolation, real provider test, recovery drill and signed migration/cutover receipts; source retained, documented rollback with no split writers. |
+| P5. Attended then unattended PAPER qualification | Preserve owner Run/Close and authorized limits; independently monitor outages, exits, capital, reconciliation, and fallbacks. Only after the preceding gates, schedule 7–14 days of continuous PAPER and alert for stale monitor/protection failure. | Real elapsed days with coverage, zero duplicate financial writes, zero unexplained balance discrepancies, validated recovery/replay; never describe a simulated clock or synthetic results as prospective operational evidence. |
+| P6. LIVE and old service retirement | Keep LIVE locked (G01–G14). Independent security review, isolated signer/venue adapter, appropriate real-money authorization and real qualified track record (> existing gate constraints). Owner separately approves DNS cutover/retirement only after verified backups and stable PAPER. | All existing release gates independently verified, rollback tested, no production funds used during rehearsal. |
+
+**Hosting feasibility check (2026-11-30):** a regular Vercel function has a bounded execution duration;
+legacy Hobby cron is daily, and the beta Schedules minimum interval/jitter is 15 minutes. Vercel
+Workflow (Fastify uses its build-time integration, not just TypeScript directive strings) can run
+bounded checkpointed background work; at Hobby's 50,000 monthly events, one successful 15-second
+step and sleep alone produces about 864,000 events per 30 days, before retries. Vercel Daemons
+(beta) support continuously running worker processes but have ephemeral local files and no inbound
+HTTP; a Hobby team has 420 GB-hours/month memory quota (1 GiB minimum instance consumes that in
+about 17.5 days) plus CPU quota and service stops on exhaustion. A Daemon also requires a container
+build. Do not add a container build or change deployment settings merely to experiment; verify
+the team's current eligibility, plan, quotas, costs and deployment model first. Prefer a qualified
+Vercel-native continuously running protection worker with PostgreSQL and bounded Vercel Workflows
+for slower research and maintenance, or keep PAPER testing limited to an explicitly supervised
+window if the present plan cannot deliver continuous protection. **No new subscription, Railway
+deployment, ignored-build override, or DNS change is authorized by this proposal.** Quota exhaustion
+must prohibit new entries and alert; it cannot be counted as uninterrupted protection.
+
+Official capability references: [Function limits](https://vercel.com/docs/functions/limitations),
+[Daemons limits](https://vercel.com/docs/daemons/limits),
+[Workflow limits](https://vercel.com/docs/workflows/pricing),
+[Schedules limits](https://vercel.com/docs/schedules/limits),
+[Legacy cron limits](https://vercel.com/docs/cron-jobs/usage-and-pricing),
+[Fastify Workflow integration](https://workflow-sdk.dev/docs/getting-started/fastify).
+These are deployment options, not a declaration of an activated or verified hosted runtime.
+
 ## Backup & restore
 - Data lives in `$MIA_DATA_DIR/mia.db` (SQLite WAL). Set `MIA_BACKUP_KEY` in the server environment before the first Privy owner binding and before creating online or production backups. Set a 32-byte key as hex or base64 and retain a protected copy separate from backup files.
 - Run `npm run backup -- create` to create and verify an encrypted snapshot before retention. Run `npm run backup -- verify <snapshot>` with the original backup key to verify a stored snapshot. Verification checks SQLite structure and foreign-key consistency before accepting a snapshot. Legacy plaintext snapshots remain readable for recovery. The backup and data volumes must support hard links for atomic publication. Use a service-account-private temporary directory on protected storage for local snapshot and verification work files.
