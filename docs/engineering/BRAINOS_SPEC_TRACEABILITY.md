@@ -177,3 +177,17 @@ and a hard-locked LIVE path. See [deployment guide](../DEPLOYMENT_GUIDE.md) for 
 | R6 security and release gates | Trader Joe LLM tools read only inside query-only SQLite snapshots; advisory account marks no longer write; stored evidence explicitly historical; owner manual analysis and standalone pause separate. G10 shows historical duration/day evidence without declaring LIVE ready. | Approved independent security review, least-privilege PostgreSQL roles, trusted isolated signer, venue certification, prospective PAPER soak, owner-approved bounded LIVE; present build remains PAPER-only. |
 
 No cutover, real funds authorization or infrastructure retirement is established by local or CI fixture tests.
+
+## 8. Foundation of Trust V3 increment
+
+The V3 document lists 100 recommendations and six planned releases. This increment targets the capital integrity and protective execution gaps in the existing PAPER foundation of PR #140.
+
+| V3 item | Canonical change | Regression evidence |
+|---|---|---|
+| 2, 6 | Execution uses a hard 60-second order-book age ceiling. A valid positive integer override can tighten it. The Binance spot depth endpoint also enforces a bounded response body and requested per-side row count. | `quality.test.ts`, `binance-depth.test.ts` |
+| 11 | DEX Screener preserves missing or malformed observations. FLIN keeps affected candidates visible in quarantine, and required liquidity and 24-hour activity evidence must exist before mint and route checks. | `dexscreener.test.ts`, `dual-runtime.test.ts` |
+| 41, 42 | Portfolio equity uses available executable bid depth aggregated by instrument. Unknown depth prevents entry sizing. Account reads project values without writing. The leader checkpoints complete valuations after OMS protection and drain under the existing engine lease. Gross and correlated exposure retain their verified marks and account for the worst supported loss of equity from the new fill. | `portfolio-capital-integrity.test.ts`, `risk.test.ts`, `api.test.ts`, `ops-lease-hardening.test.ts`, `oms.test.ts` |
+| 43, 45, 50 | One risk policy schema validates cross-field relationships for stored policies and owner edits. A price decline toward or through an open stop no longer reduces the reported capital at risk. An unresolved protection incident or a crossed stop blocks additional exposure across the account. | `risk-policy-trust.test.ts`, `risk.test.ts`, `portfolio-capital-integrity.test.ts`, `incidents.test.ts` |
+| 53, 54 | The OMS records a protection incident for unreadable exit metadata and continues monitoring other positions. It checks the exact engine fence again immediately before committing the exit. | `incidents.test.ts`, `oms.test.ts` |
+
+The response limits in item 6 cover the execution depth endpoint. Item 45 still needs stressed liquidation fees and gap exposure. Deposit-neutral loss-breaker episodes (44), quote/book coherence (10, 52), approval bounds (51), partial protective exits (56), and per-fill reconciliation (58, 59) remain open. The V3 document's hosting recommendation is superseded by ADR-INFRA-001. Shared financial transactions, deployed durable protection, verified recovery and prospective PAPER qualification remain necessary for the Vercel cutover. See the [deployment guide](../DEPLOYMENT_GUIDE.md).

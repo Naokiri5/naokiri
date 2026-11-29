@@ -214,6 +214,29 @@ describe('raw candle batch integrity and recovery', () => {
 describe('canonical execution depth invariants', () => {
   const book = () => ({ bids: [[99, 2], [98, 3]] as [number, number][],
     asks: [[101, 2], [102, 3]] as [number, number][], ts: 1000 });
+  it.each([
+    { setting: undefined, limit: 60_000 },
+    { setting: '15000', limit: 15_000 },
+    { setting: '60000', limit: 60_000 },
+    { setting: '60001', limit: 60_000 },
+    { setting: '9007199254740992', limit: 60_000 },
+    { setting: '25000.5', limit: 60_000 },
+    { setting: '0', limit: 60_000 },
+    { setting: 'NaN', limit: 60_000 },
+  ])('uses $limit ms of book freshness for MIA_MAX_EXEC_BOOK_AGE_MS=$setting', async ({ setting, limit }) => {
+    vi.stubEnv('MIA_MAX_EXEC_BOOK_AGE_MS', setting);
+    vi.resetModules();
+    try {
+      const quality = await import('../src/market/quality.js');
+      const depth = book();
+      expect(quality.QUALITY_LIMITS.maxExecBookAgeMs).toBe(limit);
+      expect(quality.bookFreshForExecution(depth, depth.ts + limit)).toBe(true);
+      expect(quality.bookFreshForExecution(depth, depth.ts + limit + 1)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
   it('rejects malformed and locked depth on both execution sides', () => {
     for (const side of ['buy', 'sell'] as const) {
       for (const levels of [

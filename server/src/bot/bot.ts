@@ -10,7 +10,7 @@ import { refreshNews } from '../news/news.js';
 import { scanPrints } from '../whales/prints.js';
 import { checkStrategyHealth } from '../lab/lab.js';
 import { getControl, displayMode } from '../core/mode.js';
-import { accountState, openPositions } from '../portfolio/ledger.js';
+import { accountState, checkpointPortfolioMarks, openPositions } from '../portfolio/ledger.js';
 import { currentPolicy } from '../risk/policy.js';
 import { notify } from '../notify/notify.js';
 import { journal } from '../journal/journal.js';
@@ -222,8 +222,6 @@ function wakeScanForSettlement(lease: LeaseFence, nowTs = Date.now()) {
 const protectionLane = () => runLane('protection', (lease) => {
   try {
     monitorPositions(undefined, lease);
-    botStatus.lastMonitorAt = Date.now();
-    botStatus.monitorFailing = false;
   } catch (error) {
     if (!(error instanceof LeaseLostError)) botStatus.monitorFailing = true;
     throw error;
@@ -244,6 +242,15 @@ const protectionLane = () => runLane('protection', (lease) => {
   }
   try { checkScanStall(botStatus); } catch (error) { botStatus.lastError = `watchdog: ${errorText(error)}`; }
   wakeScanForSettlement(lease);
+  // Settlement and durable drain work must run even when a risk checkpoint cannot be updated.
+  try {
+    checkpointPortfolioMarks(lease);
+    botStatus.lastMonitorAt = Date.now();
+    botStatus.monitorFailing = false;
+  } catch (error) {
+    if (!(error instanceof LeaseLostError)) botStatus.monitorFailing = true;
+    throw error;
+  }
 });
 
 const booksLane = () => runLane('positionBooks', async () => {

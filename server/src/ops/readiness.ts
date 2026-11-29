@@ -8,6 +8,7 @@ import { notify } from '../notify/notify.js';
 import { journal } from '../journal/journal.js';
 import { config } from '../config.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
+import { openPositionIncidentForAccount } from '../exec/incidents.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { isShuttingDown } from './shutdown.js';
 
@@ -50,7 +51,7 @@ export function readiness(e: EngineView, nowTs = Date.now()) {
     checks.push(unreconciledPaperOrders()
       ? { name: 'paper recovery', status: 'fail', detail: 'paper orders require reconciliation' }
       : { name: 'paper recovery', status: 'pass', detail: 'no unresolved paper orders' });
-    if (get("SELECT 1 FROM protection_incidents i JOIN positions p ON p.id=i.position_id WHERE i.status='OPEN' AND p.status='OPEN' AND p.account=? LIMIT 1", PAPER_ACCOUNT)) {
+    if (openPositionIncidentForAccount(PAPER_ACCOUNT)) {
       checks.push({ name: 'position protection', status: 'fail', detail: 'open paper positions have unverified protection' });
     }
   } catch { checks.push({ name: 'paper recovery', status: 'fail', detail: 'paper recovery state unavailable' }); }

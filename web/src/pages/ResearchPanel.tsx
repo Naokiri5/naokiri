@@ -11,7 +11,7 @@ type Candidate = {
   chainId: string;
   pairAddress: string;
   ageMs: number | null;
-  liquidityUsd: number;
+  liquidityUsd: number | null;
   safetyStatus: string;
   knownQuote?: boolean;
   mintObservation?: { status: string; slot: number; checkedAt: number } | null;
@@ -31,7 +31,7 @@ type DexSnapshot = {
   note: string;
   pairs: Array<{
     baseSymbol: string; baseName: string; quoteSymbol: string; chainId: string; pairAddress: string;
-    pairCreatedAt: number | null; liquidityUsd: number; priceUsd: number; change1h: number;
+    pairCreatedAt: number | null; liquidityUsd: number | null; priceUsd: number | null; change1h: number | null;
     safety: { status: string; reasons: string[] };
   }>;
 };
@@ -209,7 +209,6 @@ type SpotPosition = {
 };
 type WorkspaceProps = { source: ResearchSource; positions: ReactNode; activity: ReactNode; paperPositions?: readonly SpotPosition[] };
 const dexFresh = (asOf: number) => asOf > 0 && asOf <= Date.now() && Date.now() - asOf <= 4 * 60_000;
-const positive = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
 
 export function ResearchWorkspace({ mind, ...props }: WorkspaceProps & { mind: Mind }) {
   return <div className="mia-cockpit-grid mia-dashboard-section">
@@ -254,8 +253,8 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
         <Badge v={candidate.chainId} />
       </div>}
       {candidate && <dl className="mia-facts">
-        <dt>Price (USD)</dt><dd>{pair && positive(pair.priceUsd) ? '$' + fmt.px(pair.priceUsd) : '—'}</dd>
-        <dt>Liquidity at review</dt><dd>{fmt.usd(positive(candidate.liquidityUsd), 0)}</dd>
+        <dt>Price (USD)</dt><dd>{pair?.priceUsd != null ? '$' + fmt.px(pair.priceUsd) : '—'}</dd>
+        <dt>Liquidity at review</dt><dd>{fmt.usd(candidate.liquidityUsd, 0)}</dd>
         <dt>Age at review</dt><dd>{candidate.ageMs === null ? '—' : `${Math.floor(candidate.ageMs / 60_000)} min`}</dd>
         <dt>Safety evidence</dt><dd><Badge v={candidate.safetyStatus} /></dd>
         {candidate.mintObservation && <>
@@ -288,7 +287,7 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
           {candidates.map((item) => <li key={pairKey(item)}>
             <button type="button" aria-pressed={item === candidate} onClick={() => { setSelected(pairKey(item)); setFollow(false); }}>
               <strong>{item.symbol}</strong>
-              <span className="hint">{item.chainId} · {fmt.usd(positive(item.liquidityUsd), 0)} liquidity</span>
+              <span className="hint">{item.chainId} · {fmt.usd(item.liquidityUsd, 0)} liquidity</span>
               <Badge v={item.safetyStatus} />
             </button>
             {item === candidate && <details className="mia-research-detail"><summary>Review safety evidence</summary>

@@ -7,13 +7,13 @@ import { evaluateEvidenceIntegrity } from '../ditas/evidenceIntegrity.js';
 import { accountState, openPositions, PAPER_ACCOUNT, type AccountState } from '../portfolio/ledger.js';
 import { controlAuthority } from '../core/mode.js';
 import { market } from '../market/store.js';
-import { assessQuality, bookImpact, bookAge, QUALITY_LIMITS } from '../market/quality.js';
+import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { correlation } from '../portfolio/correlation.js';
 import { all, get } from '../db/db.js';
 import { iso } from '../core/util.js';
 import { getSetting } from '../core/settings.js';
-import { openIncidentFor } from '../exec/incidents.js';
+import { openPositionIncidentForAccount } from '../exec/incidents.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
 import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
 
@@ -81,8 +81,8 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
 
   const inst = market.instruments.get(p.instrumentId);
   if (!inst) { deny.push('INSTRUMENT_UNKNOWN'); return out(); }
-  // An instrument where an open paper position cannot currently be exited must not receive new exposure.
-  const incident = openIncidentFor(p.instrumentId);
+  // Unverified protection on any open position makes aggregate account risk unknowable.
+  const incident = openPositionIncidentForAccount(account);
   if (incident) deny.push(`PROTECTION_INCIDENT_OPEN:${incident.id}`);
   if (!pol.approvedMarkets.includes(inst.market as any)) deny.push(`MARKET_NOT_APPROVED:${inst.market}`);
   const safety = assessCexAsset(p.instrumentId); ev.safety = safety.status;
@@ -97,6 +97,14 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   if (!(p.stopPrice > 0 && p.stopPrice < px.price)) deny.push('STOP_DIRECTION_INVALID (long stop must be below price)');
 
   const open = openPositions(account);
+  const acct: AccountState = accountState(account, nowTs);
+  Object.assign(ev, { equity: round(acct.equity, 2), dailyPnlPct: round(acct.dailyPnlPct, 3), weeklyPnlPct: round(acct.weeklyPnlPct, 3), drawdownPct: round(acct.drawdownPct, 3), openRiskPct: round(acct.openRiskPct, 3), openCount: acct.openCount, consecutiveLosses: acct.consecutiveLosses });
+  if (acct.marksMissing.length) {
+    const instruments = acct.marksMissing.join(',');
+    deny.push(`POSITION_MARKS_MISSING:${instruments}`);
+    if (pol.adaptiveDrawdownSizing) deny.push(`ADAPTIVE_SIZING_MARKS_STALE:${instruments}`);
+  }
+  if (acct.stopsCrossed.length) deny.push(`POSITION_STOP_CROSSED:${acct.stopsCrossed.join(',')}`);
   const exposureEnabled = pol.maxAggregateNotionalPct !== undefined || pol.maxCorrelatedNotionalPct !== undefined;
   const openExposure = new Map<string, number>();
   if (exposureEnabled) {
@@ -108,15 +116,13 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     }
     if (invalid.length) {
       const instruments = [...new Set(invalid)].join(',');
-      // Check before accountState can persist a high-water mark based on invalid data.
       deny.push(`EXPOSURE_MARKS_INVALID:${instruments}`);
-      if (pol.adaptiveDrawdownSizing) deny.push(`ADAPTIVE_SIZING_MARKS_STALE:${instruments}`);
+      if (pol.adaptiveDrawdownSizing && !acct.marksMissing.length) deny.push(`ADAPTIVE_SIZING_MARKS_STALE:${instruments}`);
       return out();
     }
   }
-  const acct: AccountState = accountState(account, nowTs);
-  Object.assign(ev, { equity: round(acct.equity, 2), dailyPnlPct: round(acct.dailyPnlPct, 3), weeklyPnlPct: round(acct.weeklyPnlPct, 3), drawdownPct: round(acct.drawdownPct, 3), openRiskPct: round(acct.openRiskPct, 3), openCount: acct.openCount, consecutiveLosses: acct.consecutiveLosses });
-  if (acct.marksMissing.length) deny.push(`POSITION_MARKS_MISSING:${acct.marksMissing.join(',')}`);
+  // Cost-basis estimates on incomplete valuations cannot produce new entry sizing.
+  if (acct.marksMissing.length || acct.stopsCrossed.length) return out();
   if (acct.equity <= 0) deny.push('NO_EQUITY (fund the paper bot allocation)');
   if (-acct.dailyPnlPct >= pol.dailyLossPct) deny.push(`DAILY_LOSS_BREAKER ${acct.dailyPnlPct.toFixed(2)}%`);
   if (-acct.weeklyPnlPct >= pol.weeklyLossPct) deny.push(`WEEKLY_LOSS_BREAKER ${acct.weeklyPnlPct.toFixed(2)}%`);
@@ -133,16 +139,9 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   if (pending.length) deny.push('PENDING_ENTRY_ORDER_EXISTS');
   if (all("SELECT id FROM orders WHERE client_order_id=? AND status<>'PENDING_APPROVAL'", p.idempotencyKey).length) deny.push('DUPLICATE_REQUEST (idempotency key reused)');
   // Derive throttles from persisted positions; no resettable in-memory counter.
-  const cooldown = pol.postExitCooldownMs === undefined ? 0 : pol.postExitCooldownMs;
-  const stopCooldown = pol.stopLossCooldownMs === undefined ? 0 : pol.stopLossCooldownMs;
+  const cooldown = pol.postExitCooldownMs ?? 0;
+  const stopCooldown = pol.stopLossCooldownMs ?? 0;
   const window = pol.entryFrequencyWindowMs, cap = pol.maxEntriesPerWindow;
-  if (![cooldown, stopCooldown].every(v => Number.isSafeInteger(v) && v >= 0 && v <= 604_800_000)
-      || (window === undefined) !== (cap === undefined)
-      || (window !== undefined && (!Number.isSafeInteger(window) || window < 1000 || window > 86_400_000))
-      || (cap !== undefined && (!Number.isSafeInteger(cap) || cap < 1 || cap > 1000))
-      || (pol.adaptiveDrawdownSizing !== undefined && typeof pol.adaptiveDrawdownSizing !== 'boolean')) {
-    deny.push('INVALID_ADAPTIVE_RISK_POLICY'); return out();
-  }
   if (cooldown > 0 || stopCooldown > 0) {
     const previous = get<{ closed_at: number; exit_reason: string | null }>(
       "SELECT closed_at,exit_reason FROM positions WHERE account=? AND instrument=? AND status='CLOSED' ORDER BY closed_at DESC,id DESC LIMIT 1", account, p.instrumentId);
@@ -189,13 +188,6 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   // Reduce only; reuse persisted deposit-invariant high-water marks and loss streaks.
   let allocationMultiplier = 1;
   if (pol.adaptiveDrawdownSizing === true) {
-    // Drawdown is only as current as the marks behind it: a stale high mark on another open position would hide a
-    // drawdown and leave the multiplier at 1. Require a fresh, not future-dated mark for every open position.
-    const staleMarks = openPositions(account).map((o) => o.instrument).filter((instrument) => {
-      const m = market.price(instrument);
-      return !m || !Number.isFinite(m.ts) || nowTs - m.ts > QUALITY_LIMITS.maxQuoteAgeMs || m.ts - nowTs > QUALITY_LIMITS.clockSkewMs;
-    });
-    if (staleMarks.length) { deny.push(`ADAPTIVE_SIZING_MARKS_STALE:${[...new Set(staleMarks)].join(',')}`); return out(); }
     if (!Number.isFinite(acct.drawdownPct) || acct.drawdownPct < 0 || !Number.isSafeInteger(acct.consecutiveLosses) || acct.consecutiveLosses < 0) {
       deny.push('INVALID_DRAWDOWN_EVIDENCE'); return out();
     }
@@ -211,13 +203,8 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   // transaction. Treat the two optional reserves as disjoint logical cash portions.
   // Do not invent settlement balances, allocate against stale proposals, or release cash
   // on an exit request. The ledger credits cash only after the existing exit settles.
-  const unallocatedPct = pol.minUnallocatedReservePct === undefined ? 0 : pol.minUnallocatedReservePct;
-  const settlementPct = pol.minSettlementReservePct === undefined ? 0 : pol.minSettlementReservePct;
-  if (![unallocatedPct, settlementPct].every(v => Number.isFinite(v) && v >= 0 && v <= 100)
-      || unallocatedPct + settlementPct > 100) {
-    deny.push('INVALID_CASH_RESERVE_POLICY');
-    return out();
-  }
+  const unallocatedPct = pol.minUnallocatedReservePct ?? 0;
+  const settlementPct = pol.minSettlementReservePct ?? 0;
   let maxNotional = Math.min(acct.equity * (pol.maxPositionNotionalPct / 100), acct.cash * 0.98) * allocationMultiplier;
   if (unallocatedPct + settlementPct > 0) {
     const floor = acct.equity * ((unallocatedPct + settlementPct) / 100);
@@ -251,9 +238,15 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     }
     ev.openNotionalUsd = totalNotional;
     ev.correlatedNotionalUsd = correlatedNotional;
+    // All resulting orders are no larger than this prospective quantity. A fully walked bid supplies a conservative
+    // per-unit valuation floor for them. If the depth cannot prove a floor, give it no credit in the cap calculation.
+    const prospectiveQty = Math.min(qty, maxNotional / worstPermittedEntry);
+    const book = d?.book;
+    const liquidation = bookFreshForExecution(book, nowTs) ? walkBook(book, 'sell', prospectiveQty) : null;
+    const liquidationFloor = liquidation?.filledFully ? liquidation.worst : 0;
     for (const limit of exposureLimits) {
-      const budget = exposureNotionalLimit(limit.pct, acct.equity, limit.existing, worstPermittedEntry, px.price, pol.feeRate);
-      const flat = exposureNotionalLimit(limit.pct, acct.equity, 0, worstPermittedEntry, px.price, pol.feeRate);
+      const budget = exposureNotionalLimit(limit.pct, acct.equity, limit.existing, worstPermittedEntry, px.price, pol.feeRate, liquidationFloor);
+      const flat = exposureNotionalLimit(limit.pct, acct.equity, 0, worstPermittedEntry, px.price, pol.feeRate, liquidationFloor);
       ev[`${limit.key}NotionalLimitUsd`] = budget.limit;
       ev[`${limit.key}NotionalHeadroomUsd`] = budget.headroom;
       potentialFlatNotional = Math.min(potentialFlatNotional, flat.maxNotional);

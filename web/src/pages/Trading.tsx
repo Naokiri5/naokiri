@@ -278,7 +278,7 @@ function IncidentsCard({ incidents, reload }: { incidents: any[]; reload: () => 
     <table><tbody>{incidents.map((i) => <tr key={i.id}>
       <td><b>{i.instrument.split(':')[2] ?? i.instrument}</b><div className="hint">{i.reason}</div><div className="hint">since {fmt.time(i.opened_at)} · seen {i.occurrences}× · last {fmt.ago(i.last_seen_at)}</div></td>
       <td><Badge v={i.status} tone={i.status === 'OPEN' ? 'b-bad' : 'b-warn'} /></td>
-      <td>{i.status === 'OPEN' ? <span className="hint">Position kept open — no synthetic fill. New entries on this instrument are blocked until a fresh, deep order book returns.</span>
+      <td>{i.status === 'OPEN' ? <span className="hint">The position stays open. New paper entries are blocked across the account until protection is restored.</span>
         : <div className="row"><input aria-label="Acknowledgement note" placeholder="Action taken" value={notes[i.id] ?? ''} onChange={(e) => setNotes({ ...notes, [i.id]: e.target.value })} style={{ width: 160 }} />
           <Action className="sm" label="Acknowledge" run={async () => { await api(`/api/risk/incidents/${i.id}/ack`, { body: { note: notes[i.id] ?? '' } }); reload(); }} /></div>}</td>
     </tr>)}</tbody></table>

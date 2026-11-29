@@ -182,4 +182,4 @@ export async function analyzeInstrument(id: string, strategyId?: string): Promis
   recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId, dedupeKey: `manual:${id}:${uid('analysis')}`, reason: `No strategy entry condition (regime ${reg.regime})` });
   return { instrumentId: id, status: 'NO_SIGNAL', reason: `No strategy entry condition is met (regime ${reg.regime}, ${stab.stability.toLowerCase()}: ${stab.reason}). Nothing to trade - monitoring.`, indicators: ind, regime: reg.regime, safety: assessCexAsset(id), quality: assessQuality(id) };
 }
-export function dexBoard() { return market.dex.map((p) => ({ ...p, safety: assessDexPair(p) })).sort((a, b) => b.volume24h - a.volume24h); }
+export function dexBoard() { return market.dex.map((p) => ({ ...p, safety: assessDexPair(p) })).sort((a, b) => (b.volume24h ?? -1) - (a.volume24h ?? -1)); }

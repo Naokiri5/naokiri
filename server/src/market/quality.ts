@@ -11,7 +11,11 @@ export interface DataQuality {
   sources: string[]; independentSources: number; maxDeviationPct: number | null;
   issues: string[];
 }
-const envMs = (name: string, fallback: number) => { const n = Number(process.env[name]); return Number.isFinite(n) && n > 0 ? n : fallback; };
+const MAX_EXEC_BOOK_AGE_MS = 60_000;
+const configuredExecBookAgeMs = Number(process.env.MIA_MAX_EXEC_BOOK_AGE_MS);
+// Configuration may tighten the hard limit. A malformed value keeps the default and lets protection run.
+const maxExecBookAgeMs = Number.isSafeInteger(configuredExecBookAgeMs) && configuredExecBookAgeMs > 0
+  ? Math.min(configuredExecBookAgeMs, MAX_EXEC_BOOK_AGE_MS) : MAX_EXEC_BOOK_AGE_MS;
 /**
  * maxBookAgeMs is the ANALYSIS limit; maxExecBookAgeMs is the stricter EXECUTION limit (risk gate + paper OMS refuse to
  * size or fill an entry against an older book, and exits stop walking it). maxExecQuoteAgeMs bounds any fill's anchor
@@ -20,7 +24,7 @@ const envMs = (name: string, fallback: number) => { const n = Number(process.env
 export const QUALITY_LIMITS = {
   maxQuoteAgeMs: 60_000, maxBookAgeMs: 180_000, maxCrossAgeMs: 300_000,
   clockSkewMs: 5_000, warnDeviationPct: 0.5, failDeviationPct: 1.5,
-  maxExecBookAgeMs: envMs('MIA_MAX_EXEC_BOOK_AGE_MS', 60_000), maxExecQuoteAgeMs: 120_000,
+  maxExecBookAgeMs, maxExecQuoteAgeMs: 120_000,
 };
 const positive = (x: number) => Number.isFinite(x) && x > 0;
 const timestamp = (x: number) => Number.isFinite(x) && x >= 0;

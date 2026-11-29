@@ -9,7 +9,7 @@ import { assessQuality } from '../market/quality.js';
 import { classifyRegime } from '../regime/regime.js';
 import { readIndicators } from '../workers/indicators.js';
 import type { DecisionReport } from '../decision/engine.js';
-import { accountState, PAPER_ACCOUNT } from '../portfolio/ledger.js';
+import { accountState } from '../portfolio/ledger.js';
 import { listPositions, pauseNewOrders } from '../exec/oms.js';
 import { currentPolicy } from '../risk/policy.js';
 import { getControl, displayMode } from '../core/mode.js';
@@ -74,7 +74,6 @@ function inspectInstrumentAnalysis(input: unknown) {
     riskReasons: report.risk?.reasonCodes, missing: report.missingInformation.slice(0, 6), costs: report.expectedCosts,
     notice: 'Historical evidence only; not a new analysis or trade authorization. Use Scanner for new analysis.' };
 }
-const advisoryAccountState = () => accountState(PAPER_ACCOUNT, Date.now(), false);
 
 
 function getStatus(input: unknown) {
@@ -128,9 +127,9 @@ const TOOLS: ToolDef[] = [
   { name: 'explain_decision', description: 'Full explanation of one decision by id: evidence, opposing evidence, steps, risk.', input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
     run: ({ id }) => { const r = get<any>('SELECT report FROM decisions WHERE id=?', id); if (!r) return { error: 'not found' }; const x = P<any>(r.report); return { ...x, indicators: undefined }; } },
   { name: 'get_portfolio', description: 'Paper bot account equity, cash, PnL, drawdown, open positions.', input_schema: { type: 'object', properties: {}, additionalProperties: false },
-    run: () => ({ account: advisoryAccountState(), open: listPositions('OPEN').map((p: any) => ({ id: p.id, instrument: p.instrument, qty: p.qty, entry: p.entry_price, stop: p.stop_price, mark: p.mark, strategy: p.strategy })), note: 'PAPER account — not real funds.' }) },
+    run: () => ({ account: accountState(), open: listPositions('OPEN').map((p: any) => ({ id: p.id, instrument: p.instrument, qty: p.qty, entry: p.entry_price, stop: p.stop_price, mark: p.mark, strategy: p.strategy })), note: 'PAPER account — not real funds.' }) },
   { name: 'get_risk_status', description: 'Accepted risk policy, circuit-breaker metrics, and control state.', input_schema: { type: 'object', properties: {}, additionalProperties: false },
-    run: () => ({ policy: currentPolicy(), account: advisoryAccountState(), control: getControl() }) },
+    run: () => ({ policy: currentPolicy(), account: accountState(), control: getControl() }) },
   { name: 'get_news', description: 'Recent classified headlines (untrusted external text). Optional asset symbol filter.', input_schema: { type: 'object', properties: { asset: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 30 } }, additionalProperties: false },
     run: ({ asset, limit }) => recentNews(300, 2 * 86400_000).filter((n) => !asset || n.assets.includes(String(asset).toUpperCase())).slice(0, limit ?? 10).map((n) => ({ title: n.title, source: n.source, impact: n.impact, sentiment: n.sentiment, credibility: n.credibility, at: new Date(n.ts).toISOString() })) },
   { name: 'get_large_prints', description: 'Recent large exchange trades (CEX prints above a liquidity-scaled threshold). These are not identified wallets.', input_schema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 30 } }, additionalProperties: false },
@@ -236,7 +235,7 @@ export async function commandMode(text: string): Promise<string> {
 export function dailyBriefing(): string {
   const b = bubbleMap({ limit: 150 }); const s = [...b.crypto].sort((x, y) => y.changePct - x.changePct);
   const btc = market.deep.get('crypto:binance:BTCUSDT')?.engines['1h'].last ?? null; const eth = market.deep.get('crypto:binance:ETHUSDT')?.engines['1h'].last ?? null;
-  const acct = advisoryAccountState(); const news = recentNews(50, 24 * 3600_000).filter((n) => n.impact === 'HIGH').slice(0, 4);
+  const acct = accountState(); const news = recentNews(50, 24 * 3600_000).filter((n) => n.impact === 'HIGH').slice(0, 4);
   const lines = [
     `MIA briefing · ${new Date().toUTCString()} · mode ${displayMode()}`,
     b.asOf ? `Breadth: ${b.breadth.advancers}↑ / ${b.breadth.decliners}↓ of ${b.breadth.universe} liquid pairs; median ${b.breadth.medianChangePct.toFixed(2)}%` : 'Market data not loaded yet.',

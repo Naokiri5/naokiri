@@ -89,18 +89,17 @@ export function prepareFlinDexSnapshot(
   // Limit work in one pass, deduplicate by chain+mint+pool, and make order deterministic.
   const eligible = pairs.filter(p => p.chainId === 'solana'
     && isSolanaAddress(p.baseAddress) && isSolanaAddress(p.pairAddress)
-    && Number.isFinite(p.liquidityUsd) && p.liquidityUsd >= 0
     && validTs(p.pairCreatedAt ?? 0) && p.pairCreatedAt! <= sourceAsOf
     && sourceAsOf - p.pairCreatedAt! <= FLIN_LAUNCH_WINDOW_MS);
   const unique = new Map<string, DexPair>();
   for (const p of eligible) {
     const id = 'solana:' + p.baseAddress + ':' + p.pairAddress;
     const previous = unique.get(id);
-    if (!previous || p.quoteAddress === previous.quoteAddress && p.liquidityUsd > previous.liquidityUsd) unique.set(id, p);
+    if (!previous || p.quoteAddress === previous.quoteAddress && (p.liquidityUsd ?? -1) > (previous.liquidityUsd ?? -1)) unique.set(id, p);
   }
   const ordered = [...unique.entries()].sort(([a, x], [b, y]) =>
     Number(isKnownSolanaQuote(y.quoteAddress)) - Number(isKnownSolanaQuote(x.quoteAddress)) ||
-    y.liquidityUsd - x.liquidityUsd || a.localeCompare(b));
+    (y.liquidityUsd ?? -1) - (x.liquidityUsd ?? -1) || a.localeCompare(b));
   const candidates = ordered.slice(0, FLIN_MAX_BATCH).map(([id, pair]) => ({
     id, pair, safety: assessDexPair(pair, now), knownQuote: isKnownSolanaQuote(pair.quoteAddress),
   }));
@@ -122,7 +121,8 @@ export function persistFlinPreparation(prepared: FlinPreparation, evidence: Flin
       if (state === 'REJECTED') rejected++;
       const reason = mint?.status === 'BLOCKED' ? 'ONCHAIN_MINT_RESTRICTION'
         : safety.hardLaunchRisk ? 'DEX_HEURISTIC_RISK:' + safety.status
-          : 'HOLDERS_POOL_AND_EXECUTABLE_SELL_ROUTE_UNVERIFIED';
+          : !safety.requiredDexEvidenceComplete ? 'DEX_REQUIRED_OBSERVATIONS_UNAVAILABLE'
+            : 'HOLDERS_POOL_AND_EXECUTABLE_SELL_ROUTE_UNVERIFIED';
       const existing = get<{ source_as_of: number }>('SELECT source_as_of FROM flin_launch_candidates WHERE candidate_id=?', id);
       // A replay with the same source time is not fresh evidence and must not
       // overwrite a quarantine decision or refresh its apparent observation age.

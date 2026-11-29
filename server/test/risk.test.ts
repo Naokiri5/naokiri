@@ -4,10 +4,12 @@ import { market } from '../src/market/store.js';
 import { evaluateRisk } from '../src/risk/gate.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
-import { ledger, PAPER_ACCOUNT, accountState } from '../src/portfolio/ledger.js';
+import { ledger, PAPER_ACCOUNT, accountState, checkpointPortfolioMarks } from '../src/portfolio/ledger.js';
 import { setSetting } from '../src/core/settings.js';
 import { run } from '../src/db/db.js';
 import { isCapacityOnlyDenial } from '../src/market/scanLedger.js';
+import { acquireOrRenewLease } from '../src/ops/lease.js';
+import { FeatureEngine } from '../src/features/indicators.js';
 
 const prop = (id: string, last: number, extra: any = {}) => ({ instrumentId: id, strategyId: 'trend_pullback', side: 'buy' as const, entryPrice: last, stopPrice: last * 0.97, idempotencyKey: `k${Math.random()}`, traceId: 't', ...extra });
 describe('Risk gate (Part 17)', () => {
@@ -64,6 +66,9 @@ describe('Risk gate (Part 17)', () => {
     const instrument = 'crypto:binance:BTCUSDT';
     const mark = market.price(instrument)!.price;
     const qty = value / mark;
+    const deep = market.deep.get(instrument)!;
+    deep.engines['1h'] = new FeatureEngine(); // Correlation stays unknown while executable bids remain available.
+    deep.book = { bids: [[mark, qty * 2]], asks: [[mark * 1.0001, qty * 2]], ts: market.tickers.get(instrument)!.receivedAt };
     // Seed an existing marked holding with small open stop risk and matching cash usage.
     ledger(PAPER_ACCOUNT, 'BUY', -value, 'held-fixture');
     run(`INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,realized_pnl,fees,planned_risk)
@@ -76,8 +81,7 @@ describe('Risk gate (Part 17)', () => {
     expect([_aggregate,_correlated]).toEqual([80,40]);
     acceptPolicy('owner', legacy);
     updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
-    const held = heldExposure(3000);
-    market.deep.delete(held); // missing correlation history is conservatively included, with a fresh ticker mark
+    heldExposure(3000);
     const uncapped = evaluateRisk(prop(id,last));
     expect(uncapped.decision).toBe('ALLOW');
     expect(uncapped.evaluated.aggregateNotionalHeadroomUsd).toBeUndefined();
@@ -92,7 +96,7 @@ describe('Risk gate (Part 17)', () => {
   it('classifies only an existing exposure constraint that consumes tradable headroom as capacity', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, maxAggregateNotionalPct: 80, maxCorrelatedNotionalPct: 40 });
     updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
-    const held = heldExposure(4000); market.deep.delete(held);
+    const held = heldExposure(4000);
     const exhausted = evaluateRisk(prop(id,last));
     expect(exhausted.reasonCodes).toContain('CORRELATED_NOTIONAL_CAPACITY');
     expect(isCapacityOnlyDenial(exhausted)).toBe(true);
@@ -120,7 +124,6 @@ describe('Risk gate (Part 17)', () => {
 
   it('enforces daily loss breaker, stop direction, duplicates, pause and emergency', () => {
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
-    evaluateRisk(prop(id, last)); // establishes start-of-day mark
     const day = new Date().toISOString().slice(0, 10);
     const week = (() => { const d = new Date(); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); })();
     setSetting(`marks2:${PAPER_ACCOUNT}`, { day, sodPerf: 500, week, sowPerf: 0, hwmPerf: 500 }); // was +$500 at day start → now −4.8%
@@ -131,9 +134,10 @@ describe('Risk gate (Part 17)', () => {
     updateControl('owner', { pausedNewOrders: true }); expect(evaluateRisk(prop(id, last)).reasonCodes).toContain('NEW_ORDERS_PAUSED');
     updateControl('owner', { pausedNewOrders: false, emergency: true }); expect(evaluateRisk(prop(id, last)).reasonCodes).toContain('EMERGENCY_STOP_ACTIVE');
   });
-  it('deposits never register as PnL and never disarm breakers', () => {
+  it('excludes funding from PnL and retains a breached breaker after a partial top-up', () => {
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' });
-    accountState(); // day mark taken while unfunded
+    const lease = acquireOrRenewLease('engine', 'risk-fixture', 60_000)!;
+    checkpointPortfolioMarks(lease); // establishes the baseline while unfunded
     ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
     const a = accountState(); expect(a.startOfDayEquity).toBe(10_000); expect(a.dailyPnlPct).toBe(0); expect(a.drawdownPct).toBe(0);
     ledger(PAPER_ACCOUNT, 'FEE', -300); // simulate a $300 loss
@@ -174,7 +178,7 @@ describe('Risk gate (Part 17)', () => {
     expect(halted.reasonCodes).toContain('ADAPTIVE_DRAWDOWN_HALT');
     expect(halted.reasonCodes.join()).toContain('DRAWDOWN_CAPITAL_PRESERVATION');
   });
-  it('refuses adaptive sizing while another open position has a stale mark', () => {
+  it('refuses entry while another open position lacks fresh executable depth', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, adaptiveDrawdownSizing: true });
     updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10000);
     const btc = 'crypto:binance:BTCUSDT'; const now = Date.now();
@@ -186,9 +190,21 @@ describe('Risk gate (Part 17)', () => {
     const r = evaluateRisk(prop(id, last), now);
     expect(r.decision).toBe('DENY');
     expect(r.reasonCodes).toContain(`ADAPTIVE_SIZING_MARKS_STALE:${btc}`);
-    // Without adaptive sizing the existing rules apply unchanged.
     acceptPolicy('owner', DEFAULT_POLICY);
-    expect(evaluateRisk(prop(id, last), now).reasonCodes.join()).not.toMatch(/ADAPTIVE_SIZING_MARKS_STALE/);
+    const withoutAdaptiveSizing = evaluateRisk(prop(id, last), now);
+    expect(withoutAdaptiveSizing.decision).toBe('DENY');
+    expect(withoutAdaptiveSizing.reasonCodes).toContain(`POSITION_MARKS_MISSING:${btc}`);
+  });
+  it('halts new exposure on a crossed stop ahead of the next protection pass', () => {
+    acceptPolicy('owner', DEFAULT_POLICY);
+    updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    const btc = heldExposure(1000);
+    const book = market.deep.get(btc)!.book!;
+    book.bids[0][0] *= 0.98; // The ticker is still above the stop.
+    const denied = evaluateRisk(prop(id, last));
+    expect(denied.reasonCodes).toContain(`POSITION_STOP_CROSSED:${btc}`);
+    expect(denied).toMatchObject({ decision: 'DENY', sizing: null });
   });
   it('rolls back a risk policy version when audit persistence fails', () => {
     const prior = acceptPolicy('owner', DEFAULT_POLICY);

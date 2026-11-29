@@ -362,6 +362,26 @@ export function expireApprovals(fence?: LeaseFence) {
 class ExitUnavailable extends Error {}
 /** Another writer changed the position after this pass read it; the pass is skipped and re-evaluated next tick. */
 class StaleSnapshot extends Error {}
+
+function readProtectionMetadata(targets: string) {
+  try {
+    const metadata = P<{
+      qtyInit: number;
+      targets: ExitState['targets'];
+      trailAfterR?: number | null;
+      lastPx?: number | null;
+    } | null>(targets);
+    if (metadata && Number.isFinite(metadata.qtyInit) && metadata.qtyInit > 0 &&
+        (metadata.trailAfterR == null || (Number.isFinite(metadata.trailAfterR) && metadata.trailAfterR >= 0)) &&
+        (metadata.lastPx == null || (Number.isFinite(metadata.lastPx) && metadata.lastPx > 0)) &&
+        Array.isArray(metadata.targets) && metadata.targets.every((target) => target &&
+          Number.isFinite(target.price) && target.price > 0 &&
+          Number.isFinite(target.fraction) && target.fraction > 0 && target.fraction <= 1 &&
+          typeof target.done === 'boolean')) return metadata;
+  } catch { /* Report the validation failure without including raw stored content. */ }
+  throw new Error('invalid stored position exit metadata');
+}
+
 /**
  * Position monitoring (Part 17.4/26.4). Uses the shared exit capsule on successive bid snapshots. The exit state
  * (targets hit, trailed stop) and the fills it implies are committed in ONE transaction: if any fill cannot be
@@ -374,15 +394,15 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
     const nowTs = checkTs ?? Date.now();
     const px = market.price(p.instrument);
     if (!px || !quoteAgeOk(px.ts, nowTs)) { reportUnprotected(p, 'stale, future-dated or missing price — stop cannot be evaluated', nowTs, fence); continue; }
-    const meta = P<any>(p.targets);
-    const st: ExitState = { entry: p.entry_price, stop: p.stop_price, initialStop: p.initial_stop, qtyLeft: p.qty, qtyInit: meta.qtyInit, targets: meta.targets, trailAfterR: meta.trailAfterR, barsHeld: 0, maxHoldBars: Infinity, mfe: p.mfe, mae: p.mae };
-    const last = meta.lastPx ?? p.entry_price; const bid = px.bid || px.price;
-    const doneBefore = (meta.targets as { done: boolean }[]).map((t) => t.done);
-    const fills = stepExit(st, { o: last, h: Math.max(last, bid), l: Math.min(last, bid), c: bid }, 0, false);
-    if (st.qtyLeft > 1e-12 && p.max_hold_ms && nowTs - p.opened_at >= p.max_hold_ms) { fills.push({ reason: 'TIME', price: bid, qty: st.qtyLeft }); st.qtyLeft = 0; }
-    meta.targets = st.targets; meta.lastPx = bid;
-    const after: Deferred = [];
     try {
+      const meta = readProtectionMetadata(p.targets);
+      const st: ExitState = { entry: p.entry_price, stop: p.stop_price, initialStop: p.initial_stop, qtyLeft: p.qty, qtyInit: meta.qtyInit, targets: meta.targets, trailAfterR: meta.trailAfterR ?? null, barsHeld: 0, maxHoldBars: Infinity, mfe: p.mfe, mae: p.mae };
+      const last = meta.lastPx ?? p.entry_price; const bid = px.bid || px.price;
+      const doneBefore = meta.targets.map((target) => target.done);
+      const fills = stepExit(st, { o: last, h: Math.max(last, bid), l: Math.min(last, bid), c: bid }, 0, false);
+      if (st.qtyLeft > 1e-12 && p.max_hold_ms && nowTs - p.opened_at >= p.max_hold_ms) { fills.push({ reason: 'TIME', price: bid, qty: st.qtyLeft }); st.qtyLeft = 0; }
+      meta.targets = st.targets; meta.lastPx = bid;
+      const after: Deferred = [];
       // Each applyExit walks the same book snapshot, so check that the book absorbs the COMBINED exit size first;
       // otherwise two targets hit in one pass could each "fill" against depth that exists only once.
       const exitQty = fills.reduce((sum, f) => sum + f.qty, 0);
@@ -430,6 +450,7 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
         }
         if (targetsChanged) run('UPDATE positions SET targets=? WHERE id=?', J(meta), p.id);
         crashpoint('monitor.precommit');
+        assertWriteFence(fence);
       });
       crashpoint('monitor.committed');
       after.forEach((fn) => fn());

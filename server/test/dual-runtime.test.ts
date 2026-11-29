@@ -140,6 +140,34 @@ describe('running dual-intelligence background research', () => {
     } finally { vi.useRealTimers(); closeDb(); }
   });
 
+  it('keeps candidates with missing liquidity or sell counts visible without qualifying them for route research', async () => {
+    freshDb(false);
+    try {
+      const withMissingSells = { ...pair, quoteAddress: WRAPPED_SOL_MINT, sells24h: null };
+      const withMissingLiquidity = { ...withMissingSells, liquidityUsd: null, sells24h: 30,
+        baseAddress: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' };
+      market.dex = [withMissingSells, withMissingLiquidity];
+      const mintReader = vi.fn(async (): Promise<MintObservation[]> => []);
+      const route = vi.fn(async () => null);
+      const reader = async (symbol: FuturesResearchSymbol) => snapshot(symbol);
+      const status = await runDualResearchPass(reader, NOW, () => true, mintReader, { route });
+      expect(mintReader).not.toHaveBeenCalled();
+      expect(route).not.toHaveBeenCalled();
+      const candidates = status.fast.result?.candidates;
+      expect(candidates).toHaveLength(2);
+      expect(candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ liquidityUsd: null, routeObservation: null, eligibleForAutomation: false,
+          reasons: expect.arrayContaining(['pool liquidity: Liquidity observation unavailable']) }),
+        expect.objectContaining({ routeObservation: null, eligibleForAutomation: false,
+          reasons: expect.arrayContaining(['sell activity: 24h buy or sell count unavailable']) }),
+      ]));
+      expect(all('SELECT state,reason FROM flin_launch_candidates')).toEqual(Array(2).fill({
+        state: 'QUARANTINED', reason: 'DEX_REQUIRED_OBSERVATIONS_UNAVAILABLE',
+      }));
+      expect(all('SELECT id FROM orders')).toHaveLength(0);
+    } finally { closeDb(); }
+  });
+
   it('drops completed FAST observations after its leader loses authority', async () => {
     freshDb(false);
     vi.useFakeTimers({ toFake: ['Date'] });

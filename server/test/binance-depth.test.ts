@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config.js';
+import { depth } from '../src/providers/binance.js';
 import { refreshBooks } from '../src/market/fabric.js';
 import { bookFreshForExecution, walkBook } from '../src/market/quality.js';
 import { market } from '../src/market/store.js';
@@ -92,5 +93,39 @@ describe('Binance spot depth ingress', () => {
     fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 11 }));
     await refreshBooks([inst.id]);
     expect(market.deep.get(inst.id)!.book).toMatchObject({ lastUpdateId: 11, ts: now + 1_000 });
+  });
+
+  it('never renews the last valid depth timestamp from a response with an oversized body', async () => {
+    const { inst } = seedInstrument('ETHUSDT');
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 10 }));
+    await refreshBooks([inst.id]);
+    const previous = market.deep.get(inst.id)!.book;
+
+    vi.setSystemTime(now + 1000);
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 11, padding: 'x'.repeat(30_000) }));
+    await refreshBooks([inst.id]);
+    expect(market.deep.get(inst.id)!.book).toBe(previous);
+    expect(bookFreshForExecution(previous, now + 60_001)).toBe(false);
+  });
+
+  it('refuses execution on a snapshot with more rows than requested and recovers on the next valid snapshot', async () => {
+    const { inst } = seedInstrument('ETHUSDT');
+    const asks = Array.from({ length: 101 }, (_, i) => [String(101 + i), '1']);
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, asks, lastUpdateId: 10 }));
+    await refreshBooks([inst.id]);
+    const oversized = market.deep.get(inst.id)!.book;
+    expect(oversized).toMatchObject({ lastUpdateId: 10 });
+    expect(bookFreshForExecution(oversized)).toBe(false);
+    expect(walkBook(oversized, 'sell', 1)).toBeNull();
+
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 11 }));
+    await refreshBooks([inst.id]);
+    expect(bookFreshForExecution(market.deep.get(inst.id)!.book)).toBe(true);
+  });
+
+  it('rejects a request for an invalid number of levels before dispatching', async () => {
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 10 }));
+    await expect(depth('ETHUSDT', 5001)).rejects.toThrow('invalid depth request limit');
+    expect(fetchDepth).not.toHaveBeenCalled();
   });
 });

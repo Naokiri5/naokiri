@@ -8,6 +8,8 @@ import { reconcile } from '../src/portfolio/calendar.js';
 import { all, get, run } from '../src/db/db.js';
 import { config } from '../src/config.js';
 import { currentLease, tryAcquireLease } from '../src/ops/lease.js';
+import { durableSessionStatus } from '../src/ops/durableSession.js';
+import { BRAINOS_SESSION_ID } from '../src/ops/paperSpotEntry.js';
 import { readiness, protectionIntervalMs, _resetWatchdog } from '../src/ops/readiness.js';
 import { botStatus, botStatusView, startBot, stopBot, drainBot, ENGINE_LEASE, SETTLEMENT_RESCAN_MIN_MS, engineLeaseTtlMs, _test } from '../src/bot/bot.js';
 import * as lab from '../src/lab/lab.js';
@@ -65,6 +67,40 @@ describe('engine lease hardening (additive to holdEngine)', () => {
     vi.mocked(oms.monitorPositions).mockClear(); vi.mocked(oms.submitEntry).mockClear(); vi.mocked(lab.checkStrategyHealth).mockClear(); _resetWatchdog();
   });
   afterEach(() => { stopBot(); setCrashHook(null); vi.useRealTimers(); _test.resetTakeoverRefusal(); (config as any).offline = wasOffline; });
+
+  it('checkpoints PAPER risk baselines from the leader protection lane independently of dashboard reads', async () => {
+    const key = `marks2:${PAPER_ACCOUNT}`;
+    const checkpoint = () => get<{ value: string }>('SELECT value FROM settings WHERE key=?', key);
+    expect(checkpoint()).toBeUndefined();
+    await _test.protectionLane();
+    const before = checkpoint();
+    expect(before).toBeDefined();
+    expect(JSON.parse(before!.value)).toMatchObject({ sodPerf: 0, sowPerf: 0, hwmPerf: 0 });
+
+    expect(oms.submitEntry(report(id, last), 'bot').ok).toBe(true);
+    setBook(id, last * 1.02);
+    const equity = botStatusView().equity;
+    expect(equity).toBeGreaterThan(10_000);
+    expect(checkpoint()).toEqual(before);
+    await _test.protectionLane();
+    const updated = JSON.parse(checkpoint()!.value);
+    expect(updated).toMatchObject({ sodPerf: 0, sowPerf: 0 });
+    expect(updated.hwmPerf).toBeCloseTo(equity - 10_000, 6);
+  });
+
+  it('finishes a reconciled drain even if the risk checkpoint cannot be written', async () => {
+    expect(_test.holdEngine()).toBe(true);
+    const now = Date.now();
+    run(`INSERT INTO brainos_sessions(session_id,version,state,environment,mind,fence_epoch,suspend_reason,started_at,updated_at)
+      VALUES (?,1,'CLOSING_DRAINING_ENTRIES','PAPER','SPOT_PAPER',1,'OWNER_CLOSE_REQUESTED',?,?)`, BRAINOS_SESSION_ID, now, now);
+    run(`CREATE TEMP TRIGGER block_portfolio_marks BEFORE INSERT ON settings WHEN NEW.key='marks2:${PAPER_ACCOUNT}'
+      BEGIN SELECT RAISE(ABORT, 'checkpoint storage unavailable'); END`);
+
+    await _test.protectionLane();
+    expect(durableSessionStatus()?.state).toBe('CLOSED');
+    expect(botStatus.monitorFailing).toBe(true);
+    expect(botStatus.lastError).toContain('checkpoint storage unavailable');
+  });
 
   it('drains a suspended scanner and ingress before releasing the captured lease', async () => {
     await _test.hotLane();

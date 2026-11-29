@@ -4,7 +4,8 @@ import { getControl } from '../src/core/mode.js';
 import { get, getDb, readOnlySnapshot, run, tx } from '../src/db/db.js';
 import { askJoe, commandMode } from '../src/joe/joe.js';
 import { market } from '../src/market/store.js';
-import { accountState } from '../src/portfolio/ledger.js';
+import { acquireOrRenewLease } from '../src/ops/lease.js';
+import { accountState, checkpointPortfolioMarks } from '../src/portfolio/ledger.js';
 import { freshDb, seedInstrument } from './helpers.js';
 
 const { createMessage } = vi.hoisted(() => ({ createMessage: vi.fn() }));
@@ -86,8 +87,11 @@ describe('Trader Joe tool authority', () => {
     expect(await commandMode('portfolio')).toContain('Paper equity');
     expect(await commandMode('brief')).toContain('MIA briefing');
     expect(get<{ changes: number }>('SELECT total_changes() AS changes')!.changes).toBe(changesAfterChat);
-    // The incumbent operational account projection remains authorized to maintain marks.
+    // Account projections also stay pure outside the Trader Joe tool boundary.
     accountState();
+    expect(get("SELECT key FROM settings WHERE key LIKE 'marks2:%'")).toBeUndefined();
+    const lease = acquireOrRenewLease('engine', 'fixture', 60_000)!;
+    checkpointPortfolioMarks(lease);
     expect(get("SELECT key FROM settings WHERE key LIKE 'marks2:%'")).toBeDefined();
   });
 

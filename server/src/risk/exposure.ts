@@ -2,7 +2,7 @@ import { market } from '../market/store.js';
 import { bookAge, QUALITY_LIMITS } from '../market/quality.js';
 import type { PositionRow } from '../portfolio/ledger.js';
 
-/** Marked gross notional of an open long position, using the exact mark selected by accountState.
+/** Marked gross notional of an open long position. The gate separately verifies executable liquidation depth.
  * A fresh receipt cannot make an old provider quote usable. Missing/invalid evidence cannot free headroom. */
 export function markedExposure(position: PositionRow, nowTs: number): number | null {
   const instrument = market.instruments.get(position.instrument);
@@ -29,19 +29,21 @@ export function markedExposure(position: PositionRow, nowTs: number): number | n
 }
 
 /** Bound a new entry's maximum fill notional while it consumes one portfolio exposure budget.
- * For cap R in [0,1], existing equity E and exposure X, the post-entry inequality is
- * X + (1-R)*newMarkValue + R*(actualEntryCostIncludingFee) <= R*E.
- * Charging the greater of decision mark and worst executable price, plus fee, is a conservative
- * upper bound on both terms. The result is expressed in worst-entry notional, the canonical OMS sizing unit.
+ * For cap R, existing equity E and exposure X, the post-entry inequality is
+ * X + grossMark + R*(entryCostWithFee - liquidationValue) <= R*E.
+ * Keep the previous mark-based charge as a lower bound and account for any larger equity drop indicated by bid depth.
  * Unconfigured limits are omitted by the callers; no new balance or reservation table is created. */
 export function exposureNotionalLimit(pct: number, equity: number, existingNotional: number,
-  worstEntry: number, decisionMark: number, feeRate: number) {
-  if (![pct,equity,existingNotional,worstEntry,decisionMark,feeRate].every(Number.isFinite) ||
-      pct < 1 || pct > 100 || existingNotional < 0 || worstEntry <= 0 || decisionMark <= 0 || feeRate < 0)
+  worstEntry: number, decisionMark: number, feeRate: number, liquidationFloor = decisionMark) {
+  if (![pct, equity, existingNotional, worstEntry, decisionMark, feeRate, liquidationFloor].every(Number.isFinite) ||
+      pct < 1 || pct > 100 || existingNotional < 0 || worstEntry <= 0 || decisionMark <= 0 || feeRate < 0 || liquidationFloor < 0)
     throw new Error('INVALID_EXPOSURE_EVIDENCE');
-  const limit = Math.max(0,equity) * (pct / 100);
-  const headroom = Math.max(0,limit - existingNotional);
-  const costMultiplier = Math.max(1,decisionMark / worstEntry) * (1 + feeRate);
+  const ratio = pct / 100;
+  const limit = Math.max(0, equity) * ratio;
+  const headroom = Math.max(0, limit - existingNotional);
+  const equityLossPerUnit = Math.max(0, worstEntry * (1 + feeRate) - liquidationFloor);
+  const costMultiplier = Math.max(Math.max(1, decisionMark / worstEntry) * (1 + feeRate),
+    (decisionMark + ratio * equityLossPerUnit) / worstEntry);
   const maxNotional = headroom / costMultiplier;
   if (![limit,headroom,costMultiplier,maxNotional].every(Number.isFinite))
     throw new Error('INVALID_EXPOSURE_EVIDENCE');

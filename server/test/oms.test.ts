@@ -49,6 +49,20 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     freshDb(); market.reset(); seedInstrument('BTCUSDT'); ({ inst: { id }, last } = seedInstrument('ETHUSDT', { seed: 2 }) as any);
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
   });
+  it('keeps filled gross exposure below the cap after walking discounted liquidation bids', () => {
+    acceptPolicy('owner', { ...DEFAULT_POLICY, riskPerTradePct: 2, maxAggregateNotionalPct: 20, maxCorrelatedNotionalPct: undefined });
+    const book = market.deep.get(id)!.book!;
+    const best = book.bids[0][0];
+    book.bids = [[best, 0.001], [best * 0.8, 50]];
+
+    const submitted = submitEntry(report(id, last), 'bot');
+    expect(submitted.ok).toBe(true);
+    const [filled] = openPositions();
+    expect(filled.qty).toBeGreaterThan(0.001);
+    const markedGross = filled.qty * last;
+    expect(markedGross).toBeLessThanOrEqual(accountState().equity * 0.2 + 1e-8);
+    expect(reconcile().ok).toBe(true);
+  });
   it('enters with book-walk fill, attaches OMS-monitored stop, exits on stop, reconciles', () => {
     const entry = report(id, last);
     const r = submitEntry(entry, 'bot');
