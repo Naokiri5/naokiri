@@ -5,13 +5,13 @@ import { decodeJupiterQuoteObservation, isFreshJupiterQuote, jupiterQuoteDigest,
 import { qualifyFastBundleRehearsal, reconcileJitoBundleRehearsal, type FastBundleRehearsalInput,
   type BundleSignatureObservation } from '../src/safety/fastBundleRehearsal.js';
 
-const TOKEN = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const OTHER = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
 const POOL = '8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj';
 const NOW = Date.UTC(2026, 10, 28, 15);
 const slot = 112;
 const request: JupiterQuoteRequest = {
-  inputMint: WSOL, outputMint: TOKEN, inputAmount: '1000000', slippageBps: 50, requestedAt: NOW - 4000,
+  inputMint: WSOL, outputMint: USDC_MINT, inputAmount: '1000000', slippageBps: 50, requestedAt: NOW - 4000,
 };
 function response(r: JupiterQuoteRequest, outAmount: string, otherAmountThreshold: string, contextSlot: number) {
   return { inputMint: r.inputMint, outputMint: r.outputMint, inAmount: r.inputAmount, outAmount, otherAmountThreshold,
@@ -21,7 +21,7 @@ function response(r: JupiterQuoteRequest, outAmount: string, otherAmountThreshol
 }
 const buy = () => decodeJupiterQuoteObservation(request, response(request, '10000', '9950', 108), NOW - 3500)!;
 const sell = () => {
-  const r = { ...request, inputMint: TOKEN, outputMint: WSOL, inputAmount: '9950', requestedAt: NOW - 3000 };
+  const r = { ...request, inputMint: USDC_MINT, outputMint: WSOL, inputAmount: '9950', requestedAt: NOW - 3000 };
   return decodeJupiterQuoteObservation(r, response(r, '990000', '985050', 109), NOW - 2500)!;
 };
 const simulation = (q: JupiterQuoteObservation, observedAt: number) => ({
@@ -31,14 +31,14 @@ const simulation = (q: JupiterQuoteObservation, observedAt: number) => ({
 function rehearsal(): FastBundleRehearsalInput {
   const a = buy(), b = sell();
   return {
-    now: NOW, currentSlot: slot, currentBlockHeight: 110, mint: TOKEN,
+    now: NOW, currentSlot: slot, currentBlockHeight: 110, mint: USDC_MINT,
     plannedLamports: '1000000', maxCapitalLamports: '1016000', maxRoundTripCostLamports: '30950',
     hypotheticalGrossPnlLamports: '50000',
-    safety: { mintAddress: TOKEN, verifiedAt: NOW - 1000, verificationComplete: true,
+    safety: { mintAddress: USDC_MINT, verifiedAt: NOW - 1000, verificationComplete: true,
       mintAuthorityRevokedOrSafe: true, freezeAuthorityRevokedOrSafe: true, topHolderConcentrationPct: 12,
       extensions: { hasPermanentDelegate: false, hasTransferHook: false, hasNonTransferable: false,
         hasUnknownExtension: false }, sellSimulationSucceeded: true },
-    mintObservation: { mintAddress: TOKEN, commitment: 'finalized', slot: 88, checkedAt: NOW - 4500,
+    mintObservation: { mintAddress: USDC_MINT, commitment: 'finalized', slot: 88, checkedAt: NOW - 4500,
       status: 'MINT_CHECKS_PASSED', program: 'SPL_TOKEN', reasons: [] },
     buy: a, sell: b, buySimulation: simulation(a, NOW - 2000), sellSimulation: simulation(b, NOW - 1500),
     expenses: { baseFeesLamports: '10000', priorityFeesLamports: '5000', jitoTipsLamports: '1000',
@@ -48,10 +48,10 @@ function rehearsal(): FastBundleRehearsalInput {
 
 describe('bounded Jupiter recorded quote parser', () => {
   it('binds exact input, output floor, route topology and observation slot', () => {
-    expect(buy()).toMatchObject({ source: 'JUPITER_QUOTE_REHEARSAL', inputMint: WSOL, outputMint: TOKEN,
+    expect(buy()).toMatchObject({ source: 'JUPITER_QUOTE_REHEARSAL', inputMint: WSOL, outputMint: USDC_MINT,
       inputAmount: '1000000', minimumOutputAmount: '9950', contextSlot: 108, poolIds: [POOL] });
     expect(isFreshJupiterQuote(buy(), NOW, slot)).toBe(true);
-    expect(minimumRoundTripCost(TOKEN, buy(), sell(), '1000000')).toEqual({
+    expect(minimumRoundTripCost(USDC_MINT, buy(), sell(), '1000000')).toEqual({
       inputLamports: '1000000', minimumQuotedReturnLamports: '985050', routeCostLamports: '14950',
     });
   });
@@ -84,19 +84,19 @@ describe('bounded Jupiter recorded quote parser', () => {
   it('uses exact u64 atomic arithmetic without fabricated price improvement', () => {
     const a = { ...buy(), inputAmount: '18446744073709551615' };
     const b = { ...sell(), outputAmount: '18446744073709551614', minimumOutputAmount: '18446744073709551614' };
-    expect(minimumRoundTripCost(TOKEN, a, b)?.routeCostLamports).toBe('1');
-    expect(minimumRoundTripCost(TOKEN, { ...a, inputAmount: '18446744073709551613' }, b)?.routeCostLamports).toBe('0');
-    expect(minimumRoundTripCost(TOKEN, a, { ...b, inputAmount: '9949' })).toBeNull();
+    expect(minimumRoundTripCost(USDC_MINT, a, b)?.routeCostLamports).toBe('1');
+    expect(minimumRoundTripCost(USDC_MINT, { ...a, inputAmount: '18446744073709551613' }, b)?.routeCostLamports).toBe('0');
+    expect(minimumRoundTripCost(USDC_MINT, a, { ...b, inputAmount: '9949' })).toBeNull();
   });
   it('labels current Raydium round trips as indicative only and rejects stale observations', () => {
-    const quote = { source: 'RAYDIUM_COMPUTE' as const, mintAddress: TOKEN, checkedAt: NOW - 1000,
+    const quote = { source: 'RAYDIUM_COMPUTE' as const, mintAddress: USDC_MINT, checkedAt: NOW - 1000,
       completedAt: NOW, buy: buy(), sell: sell() };
-    expect(assessIndicativeRoundTrip(quote, TOKEN, NOW)).toMatchObject({
+    expect(assessIndicativeRoundTrip(quote, USDC_MINT, NOW)).toMatchObject({
       routeCostLamports: '14950', evidence: 'INDICATIVE_ONLY', tradingAuthority: false, allInCostKnown: false,
     });
-    expect(assessIndicativeRoundTrip(quote, TOKEN, NOW + 29_000)).toBeNull();
+    expect(assessIndicativeRoundTrip(quote, USDC_MINT, NOW + 29_000)).toBeNull();
     expect(assessIndicativeRoundTrip(quote, OTHER, NOW)).toBeNull();
-    expect(assessIndicativeRoundTrip(quote, TOKEN, NOW - 1)).toBeNull();
+    expect(assessIndicativeRoundTrip(quote, USDC_MINT, NOW - 1)).toBeNull();
   });
 });
 
