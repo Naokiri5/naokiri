@@ -6,11 +6,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { freshDb } from './helpers.js';
-import { closeDb } from '../src/db/db.js';
+import { closeDb, getDb } from '../src/db/db.js';
 import { config } from '../src/config.js';
 import { audit } from '../src/core/audit.js';
 import { cashBalance, ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
+import { writeMigrationInventory } from '../src/ops/migrationInventory.js';
 
 const key = Buffer.alloc(32, 19);
 const evidence = Buffer.alloc(32, 23);
@@ -56,6 +57,70 @@ describe('isolated migration restore', () => {
       expect(restored.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action='migration-fixture'").get())
         .toEqual({ count: 1 });
     } finally { restored.close(); }
+  });
+
+  it('catalogues actual restored data with stable typed row digests, without exposing financial values', () => {
+    const manifest = stageBackupRestore(source, destination, key, evidence);
+    const report = writeMigrationInventory(destination);
+    expect(report).toMatchObject({ format: 'mia-migration-inventory-v1', schema: manifest.schema,
+      sourceSha256: manifest.sha256, productionReady: false, destinationVerified: false });
+    expect(report.tables.find(t => t.name === 'ledger_entries')).toMatchObject({ kind: 'data', rows: '1',
+      dataSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(report.tables.find(t => t.name === 'kb_chunks_fts')).toMatchObject({ kind: 'rebuild-index' });
+    expect(report.tables.find(t => t.name === 'sqlite_sequence')).toMatchObject({ kind: 'sequence' });
+    const written = readFileSync(join(destination, 'inventory.json'), 'utf8');
+    expect(written).not.toContain('125012500000');
+    expect(written).not.toContain('migration-fixture');
+    expect(written).not.toContain(evidence.toString('hex'));
+    if (process.platform !== 'win32') expect(statSync(join(destination, 'inventory.json')).mode & 0o777).toBe(0o600);
+    expect(() => writeMigrationInventory(destination)).toThrow(/already exists/);
+    const second = join(root, 'second');
+    stageBackupRestore(source, second, key, evidence);
+    expect(writeMigrationInventory(second)).toEqual(report);
+  });
+
+  it('distinguishes adjacent integers above JavaScript safe precision during migration', () => {
+    const db = getDb();
+    db.exec('CREATE TABLE inventory_precision_fixture (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL)');
+    db.prepare('INSERT INTO inventory_precision_fixture (id, amount) VALUES (?, ?)').run(1, 9007199254740992n);
+    const first = createBackup({ dir: root, key, nowTs: 1_800_000_002_000 });
+    stageBackupRestore(join(root, first.file), destination, key, evidence);
+    const a = writeMigrationInventory(destination).tables.find(t => t.name === 'inventory_precision_fixture');
+    db.prepare('UPDATE inventory_precision_fixture SET amount=? WHERE id=1').run(9007199254740993n);
+    const second = createBackup({ dir: root, key, nowTs: 1_800_000_003_000 });
+    const secondDir = join(root, 'precision-second');
+    stageBackupRestore(join(root, second.file), secondDir, key, evidence);
+    const b = writeMigrationInventory(secondDir).tables.find(t => t.name === 'inventory_precision_fixture');
+    expect(a?.rows).toBe('1');
+    expect(b?.rows).toBe('1');
+    expect(a?.dataSha256).not.toBe(b?.dataSha256);
+  });
+
+  it('refuses altered or actively opened staged databases and missing destination safely', () => {
+    expect(() => writeMigrationInventory(destination)).toThrow(/does not exist/);
+    expect(existsSync(destination)).toBe(false);
+    stageBackupRestore(source, destination, key, evidence);
+    const dbFile = join(destination, 'mia.db');
+    writeFileSync(dbFile + '-wal', 'not an isolated snapshot', { mode: 0o600 });
+    expect(() => writeMigrationInventory(destination)).toThrow(/sidecars/);
+    rmSync(dbFile + '-wal');
+    const bytes = readFileSync(dbFile);
+    bytes[bytes.length - 1] ^= 1;
+    writeFileSync(dbFile, bytes);
+    expect(() => writeMigrationInventory(destination)).toThrow(/checksum/);
+    expect(existsSync(join(destination, 'inventory.json'))).toBe(false);
+  });
+
+  it('runs the inventory CLI without initializing the configured data directory', () => {
+    stageBackupRestore(source, destination, key, evidence);
+    const missing = join(root, 'must-not-create');
+    const env = { ...process.env, MIA_OFFLINE: '1', MIA_DATA_DIR: missing };
+    const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/ops/backup-cli.ts', 'inventory', destination],
+      { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 10000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain('Destination and production readiness are NOT certified');
+    expect(existsSync(missing)).toBe(false);
+    expect(existsSync(join(destination, 'inventory.json'))).toBe(true);
   });
 
   it('rejects a wrong backup key with no destination side effects', () => {

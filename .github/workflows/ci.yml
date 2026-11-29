@@ -43,6 +43,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Enforce Vercel-only infrastructure policy
+        run: |
+          node --test scripts/check-infrastructure-policy.test.mjs
+          node scripts/check-infrastructure-policy.mjs
       - name: Secret scan
         run: node scripts/secret-scan.mjs
       - run: npm ci

@@ -9,11 +9,22 @@
 - Set `MIA_PUBLIC_ORIGIN` to the canonical HTTPS origin when a proxy rewrites the request's Host. Serve the UI and API on that origin and redirect alternate hostnames at the edge. Browser API requests with a foreign origin are refused. The app derives browser authority from this configuration or the request's Host and TLS settings. Origin-absent health and command-line requests still use the existing route access rules.
 - Secrets only via environment variables (`.env.example`). They never reach the browser, logs (redacted), or LLM prompts.
 
-## Operation One: Vercel target, cutover blocked
+## Operation One: Vercel target, cutover blocked (ADR-INFRA-001)
 
 Owner directive (2026-11-29): consolidate toward one Vercel production project and one public origin,
 `https://www.miaai.trade`, with Cloudflare DNS and Privy authentication. This supersedes the previous
 Railway-only *target*. It does not certify Vercel as an operational trading runtime.
+
+### Permanent infrastructure policy
+
+`miaai` is the sole approved Vercel production project; keep existing application logic in this monorepo.
+Cloudflare manages the domain (DNS-only initially); Privy remains the authentication/wallet boundary.
+Approved Vercel-integrated durable storage may be provisioned only with owner authorization. No new retired-host
+deployment configuration, CLI actions, service URLs, credentials or runtime dependencies are permitted.
+Run `npm run verify:infrastructure` locally; CI scans tracked operational files and current deployment guides
+without exposing matching lines. Historical audit records are retained, but do not authorize new deployment work.
+PR #141 is obsolete; #138's unrelated interface work must be reviewed separately from its retired hosting setup.
+This directive supersedes earlier hosting instructions in historical architecture and engineering reports.
 
 ### Discovered infrastructure state (2026-11-29)
 
@@ -75,6 +86,26 @@ key, and writes `restore.json` last with matching plaintext SHA-256 digests. The
 a production readiness certificate. The evidence key's historical identity and ledger/position
 reconciliation require separate verification. This command does not start a trading session, open
 the authoritative database, migrate to PostgreSQL, transfer wallet private keys or change hosting.
+
+### Source migration inventory (implemented)
+
+After staging, on the same isolated, private directory, run:
+
+```sh
+MIA_OFFLINE=1 npm run backup -- inventory /protected/rehearsal-new
+```
+
+The inventory command opens only the existing staged snapshot in read-only mode and refuses active
+data directories, missing restore markers, changed checksums, SQLite sidecars, public files and an existing
+inventory. It writes private `inventory.json` atomically, with the source/schema/database digests,
+column names, row counts (as decimal strings), stable ordering and typed SHA-256 row digests. FTS virtual
+and shadow tables are marked for index reconstruction; sequence state is catalogued separately.
+Integer values are hashed as exact 64-bit integers and real values as IEEE-754 bytes, so no JavaScript
+rounding silently changes the fingerprint. No row contents, evidence keys or wallet credentials are emitted.
+Rowid tie-breakers are SQLite-local; preserve source ordering or explicitly map it when importing.
+This is **source evidence only**: source marker provenance depends on the authenticated staging procedure;
+it does not compare a PostgreSQL destination, reverify the historical evidence key, certify a cloud runtime,
+or authorize trading. Keep the report private and use it when designing and verifying an approved destination mapping.
 
 Verify the staged data and its ownership in isolation, test any append-only schema migration, then
 compare exact financial totals, positions, session state, and audit/memory chains before considering
