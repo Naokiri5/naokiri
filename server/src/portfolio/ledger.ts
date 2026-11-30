@@ -11,8 +11,12 @@ export { PAPER_ACCOUNT } from './accountIdentity.js';
 export type LedgerKind = 'DEPOSIT' | 'WITHDRAW' | 'BUY' | 'SELL' | 'FEE';
 /** Single money write path. Dual-writes the REAL amount as passed and exact integer units; a bad amount throws (rolls back the caller's tx). */
 export function ledger(account: string, kind: LedgerKind, amount: number, ref?: string, note?: string, ts = Date.now()) {
+  return appendLedgerEntry(uid('led'), account, kind, amount, ref, note, ts);
+}
+/** Same canonical write path for an idempotent owner allocation. */
+export function appendLedgerEntry(id: string, account: string, kind: LedgerKind, amount: number, ref?: string, note?: string, ts = Date.now()) {
   const units = toUnits(amount);
-  run('INSERT INTO ledger_entries(id,account,ts,kind,amount,amount_units,ref,note) VALUES (?,?,?,?,?,?,?,?)', uid('led'), account, ts, kind, amount, units, ref ?? null, note ?? null);
+  run('INSERT INTO ledger_entries(id,account,ts,kind,amount,amount_units,ref,note) VALUES (?,?,?,?,?,?,?,?)', id, account, ts, kind, amount, units, ref ?? null, note ?? null);
 }
 /** Exact SUM of units; fails closed on a row without units or an unsafe total. */
 function sumUnits(where: string, account: string): number {

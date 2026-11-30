@@ -13,6 +13,9 @@ import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
+import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
+import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
+import { verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
 
 /** Two actual PostgreSQL sessions, not two adapters over a single embedded connection.
@@ -71,6 +74,32 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     }
   }, 30_000);
 
+  it('serializes competing PAPER allocations across two independent connections', async () => {
+    const ownerA = new PostgresPaperAllocation(new PostgresRehearsalSession(a, schema));
+    const ownerB = new PostgresPaperAllocation(new PostgresRehearsalSession(b, schema));
+    const one = { direction: 'WITHDRAW' as const, amount: 80, requestId: 'a0000000-0000-4000-8000-000000000010' };
+    const two = { ...one, requestId: 'a0000000-0000-4000-8000-000000000011' };
+    const results = await Promise.allSettled([ownerA.change(one), ownerB.change(two)]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    const failed = results.find(r => r.status === 'rejected');
+    expect(String(failed?.reason)).toContain('available paper cash');
+    const winner = results[0].status === 'fulfilled' ? one : two;
+    expect(await ownerB.change(winner)).toMatchObject({ replayed: true });
+    expect(await a(`SELECT SUM(amount_units)::text AS balance FROM "${schema}".ledger_entries`)).toEqual([{ balance: '4345000000' }]);
+    expect(verifyAuditChain(await a(`SELECT * FROM "${schema}".audit_log ORDER BY id`)).ok).toBe(true);
+    expect(await new PostgresPaperReconciliation(new PostgresRehearsalSession(a, schema)).check())
+      .toMatchObject({ ok:true, ledger:{ cash:43.45, unitsMissing:0, unitsDivergence:0 }, fillEvidenceMismatches:0 });
+    // Prove the independent read-only repeatable snapshot across actual connections.
+    const reader = new PostgresRehearsalSession(a, schema);
+    await reader.readSnapshot(async query => {
+      const balance = () => query('SELECT SUM(amount_units)::text AS balance FROM ledger_entries');
+      expect(await balance()).toEqual([{ balance: '4345000000' }]);
+      await ownerB.change({ direction:'DEPOSIT', amount:1, requestId:'a0000000-0000-4000-8000-000000000012' });
+      expect(await balance()).toEqual([{ balance: '4345000000' }]);
+    });
+    expect(await new PostgresPaperReconciliation(reader).check()).toMatchObject({ ok:true, ledger:{ cash:44.45 } });
+
+  });
   it('serializes independent lease contenders and duplicate dispatch claims, then fences takeover', async () => {
     const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
     const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);

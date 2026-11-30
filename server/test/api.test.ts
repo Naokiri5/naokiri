@@ -76,6 +76,15 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(s.offline).toBe(true); expect(s.bot.running).toBe(false);
     expect(s.dataHealth.stale).toBe(true); expect(s.dataHealth.tickersAt).toBe(0);
   });
+  it('deduplicates keyed PAPER allocation requests through the authenticated API', async () => {
+    const body = { direction:'DEPOSIT', amount:12.34, requestId:'a0000000-0000-4000-8000-000000000020' };
+    const request = () => app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:body });
+    const before = (await app.inject({ url:'/api/bot', headers:H() })).json().account.cash;
+    expect((await request()).statusCode).toBe(200);
+    expect((await request()).json().cash).toBeCloseTo(before + 12.34, 8);
+    expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ ...body, amount:13 } })).statusCode).toBe(409);
+    expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ amount:12.34, direction:'WITHDRAW' } })).json().cash).toBeCloseTo(before, 8);
+  });
   it('keeps dashboard and portfolio GETs from writing PAPER risk checkpoints', async () => {
     const marks = () => all("SELECT key,value,updated_at FROM settings WHERE key='marks2:paper-bot'");
     const before = marks();

@@ -18,6 +18,13 @@ export class PostgresRehearsalSession {
     guards.set(query, this.guard);
   }
   async transaction<T>(action: (query: PgQuery) => Promise<T>): Promise<T> {
+    return this.scopedTransaction(action, false);
+  }
+  /** Multi-query reconciliation must see one consistent snapshot, not successive READ COMMITTED statements. */
+  async readSnapshot<T>(action: (query: PgQuery) => Promise<T>): Promise<T> {
+    return this.scopedTransaction(action, true);
+  }
+  private async scopedTransaction<T>(action: (query: PgQuery) => Promise<T>, readOnly: boolean): Promise<T> {
     if (this.guard.uncertain) throw new Error('PostgreSQL session outcome unconfirmed; discard this connection');
     if (this.guard.busy) throw new Error('Concurrent operations require separate dedicated PostgreSQL connections');
     this.guard.busy = true;
@@ -25,7 +32,7 @@ export class PostgresRehearsalSession {
     try {
       await this.query('BEGIN');
       phase = 'work';
-      await this.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+      await this.query(readOnly ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY' : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
       await this.query(`SET LOCAL search_path TO pg_catalog, "${this.schema}", pg_temp`);
       const outcome = await action(this.query);
       phase = 'commit';

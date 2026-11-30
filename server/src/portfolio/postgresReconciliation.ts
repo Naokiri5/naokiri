@@ -1,0 +1,38 @@
+import { postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
+import { PAPER_ACCOUNT } from './accountIdentity.js';
+import { reconciliationQueries, reconciliationVerdict } from './reconciliationContract.js';
+
+const sql = reconciliationQueries('postgres');
+const count = (n: unknown) => {
+  const value = postgresInteger(n);
+  if (value < 0) throw new Error('Invalid reconciliation count');
+  return value;
+};
+const real = (n: unknown) => {
+  if (typeof n !== 'number' || !Number.isFinite(n)) throw new Error('Invalid reconciliation amount');
+  return n;
+};
+
+/** Reuse the incumbent reconciliation verdict against a repeatable, read-only PostgreSQL snapshot.
+ * This is an isolated qualification tool, not a replacement for runtime or full venue reconciliation. */
+export class PostgresPaperReconciliation {
+  constructor(private readonly session: PostgresRehearsalSession) {}
+  async check() {
+    return this.session.readSnapshot(async query => {
+      const account = [PAPER_ACCOUNT];
+      const closed = (await query(`SELECT s,n::text FROM (${sql.closed}) t`, account))[0];
+      const flows = (await query(sql.flows, account))[0];
+      const cash = (await query(`SELECT s::text,missing::text,diverged::text FROM (${sql.cash}) t`, account))[0];
+      const mismatched = (await query(`SELECT n::text FROM (${sql.mismatched}) t`, account))[0];
+      const orphans = (await query(`SELECT n::text FROM (${sql.orphanPrincipal}) t`, account))[0];
+      const fillEvidence = (await query(`SELECT n::text FROM (${sql.fillEvidence}) t`, [PAPER_ACCOUNT, PAPER_ACCOUNT]))[0];
+      const ledger = reconciliationVerdict({
+        positionsRealized: real(closed.s), ledgerFlows: real(flows.s), closedPositions: count(closed.n),
+        cashUnits: postgresInteger(cash.s), unitsMissing: count(cash.missing), unitsDivergence: count(cash.diverged),
+        mismatchedClosedPositions: count(mismatched.n), orphanPrincipalEntries: count(orphans.n),
+      });
+      const fillEvidenceMismatches = count(fillEvidence.n);
+      return { ok: ledger.ok && fillEvidenceMismatches === 0, ledger, fillEvidenceMismatches };
+    });
+  }
+}

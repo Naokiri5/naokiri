@@ -5,6 +5,26 @@ import type { PgQuery } from './postgresMigration.js';
 import { postgresClock, postgresInteger, PostgresRehearsalSession } from './postgresRehearsalSession.js';
 import { lockPostgresFence } from './postgresLease.js';
 
+// Each protective lane owns its own transaction. A background fault cannot roll back its dispatch.
+const LANE_GROUPS = {
+  protection: ['protection'],
+  positionBooks: ['positionBooks'],
+  entry: ['ticker', 'scan'],
+  background: ['background', 'research'],
+} as const satisfies Record<string, readonly BrainosLane[]>;
+export type LaneGroup = keyof typeof LANE_GROUPS;
+export type LaneCadences = Readonly<Record<BrainosLane, number>>;
+export interface LaneTransportHealth {
+  lane: BrainosLane;
+  generation: 'CURRENT' | 'STALE' | 'MISSING';
+  state: LaneCheckpoint['state'] | 'MISSING';
+  due: boolean;
+  pending: LaneDispatch | null;
+  pendingAgeMs: number | null;
+  completionAgeMs: number | null;
+  recentlyCompleted: boolean;
+  overdueRunning: boolean;
+}
 export interface LaneDispatch {
   lane: BrainosLane;
   attempt: number;
@@ -16,6 +36,12 @@ function validateLane(lane: BrainosLane) {
   if (!BRAINOS_LANES.includes(lane)) throw new Error('Unknown BrainOS lane');
 }
 
+function validateCadences(cadences: LaneCadences, lanes: readonly BrainosLane[] = BRAINOS_LANES) {
+  for (const lane of lanes) {
+    if (!Number.isSafeInteger(cadences[lane]) || cadences[lane] <= 0 || !Number.isSafeInteger(cadences[lane] * 3))
+      throw new Error('Invalid lane cadence');
+  }
+}
 function validAttempt(attempt: number) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Invalid durable attempt');
 }
@@ -89,26 +115,73 @@ export class PostgresLaneCheckpoints {
 
   private async scheduleInternal(lane: BrainosLane, fence: LeaseFence, cadenceMs?: number): Promise<LaneDispatch | null> {
     validateLane(lane);
-    return this.transaction(fence, async (query, now) => {
-      const previous = await readCheckpoint(query, lane);
-      assertLaneClock(previous, now);
-      const next = nextLaneAttempt(previous, fence);
-      if (!next) return null;
-      const raw = (await query(selectDispatch + ' WHERE lane=$1 FOR UPDATE', [lane]))[0];
-      if (raw) {
-        const pending = readDispatch(raw);
-        assertLaneClock(previous, now, pending.queuedAt);
-        if (equalFence(pending.fence, fence)) {
-          if (pending.attempt !== next.attempt) throw new Error('Inconsistent queued attempt');
-          return pending;
-        }
+    return this.transaction(fence, (query, now) => this.scheduleLocked(query, now, lane, fence, cadenceMs));
+  }
+
+  private async scheduleLocked(query: PgQuery, now: number, lane: BrainosLane, fence: LeaseFence, cadenceMs?: number): Promise<LaneDispatch | null> {
+    const previous = await readCheckpoint(query, lane);
+    assertLaneClock(previous, now);
+    const next = nextLaneAttempt(previous, fence);
+    const raw = (await query(selectDispatch + ' WHERE lane=$1 FOR UPDATE', [lane]))[0];
+    if (raw) {
+      const pending = readDispatch(raw);
+      assertLaneClock(previous, now, pending.queuedAt);
+      if (equalFence(pending.fence, fence)) {
+        if (!next || pending.attempt !== next.attempt) throw new Error('Inconsistent queued attempt');
+        return pending;
       }
-      if (cadenceMs !== undefined && !laneDueAt(previous, fence, now, cadenceMs)) return null;
-      await query(`INSERT INTO brainos_lane_dispatches(lane,attempt,lease_holder,lease_acquired_at,lease_epoch,queued_at)
-        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(lane) DO UPDATE SET attempt=excluded.attempt,
-        lease_holder=excluded.lease_holder,lease_acquired_at=excluded.lease_acquired_at,lease_epoch=excluded.lease_epoch,queued_at=excluded.queued_at`,
-        [lane, next.attempt, fence.holder, fence.acquired_at, fence.epoch, now]);
-      return { lane, attempt: next.attempt, fence: canonicalFence(fence), queuedAt: now };
+    }
+    if (!next) return null;
+    if (cadenceMs !== undefined && !laneDueAt(previous, fence, now, cadenceMs)) return null;
+    await query(`INSERT INTO brainos_lane_dispatches(lane,attempt,lease_holder,lease_acquired_at,lease_epoch,queued_at)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(lane) DO UPDATE SET attempt=excluded.attempt,
+      lease_holder=excluded.lease_holder,lease_acquired_at=excluded.lease_acquired_at,lease_epoch=excluded.lease_epoch,queued_at=excluded.queued_at`,
+      [lane, next.attempt, fence.holder, fence.acquired_at, fence.epoch, now]);
+    return { lane, attempt: next.attempt, fence: canonicalFence(fence), queuedAt: now };
+  }
+
+  /** A bounded priority wake. Independently invoke protection and positionBooks groups,
+   * never serially await research before them. Each group's intents commit separately.
+   * This only persists dispatches; delivery and actual processing remain separate.
+   */
+  async scheduleDueGroup(group: LaneGroup, fence: LeaseFence, cadences: LaneCadences): Promise<LaneDispatch[]> {
+    if (!Object.hasOwn(LANE_GROUPS, group)) throw new Error('Invalid lane group');
+    const lanes = LANE_GROUPS[group];
+    validateCadences(cadences, lanes);
+    return this.transaction(fence, async (query, now) => {
+      const result: LaneDispatch[] = [];
+      for (const lane of lanes) {
+        const intent = await this.scheduleLocked(query, now, lane, fence, cadences[lane]);
+        if (intent) result.push(intent);
+      }
+      return result;
+    });
+  }
+
+  /** Database-clock transport diagnostics only. A fresh completion does NOT establish protection or permission to trade. */
+  async transportHealth(fence: LeaseFence, cadences: LaneCadences): Promise<{ at: number; lanes: LaneTransportHealth[] }> {
+    validateCadences(cadences);
+    return this.transaction(fence, async (query, now) => {
+      const lanes: LaneTransportHealth[] = [];
+      for (const lane of BRAINOS_LANES) {
+        const checkpoint = await readCheckpoint(query, lane);
+        const raw = (await query(selectDispatch + ' WHERE lane=$1 FOR UPDATE', [lane]))[0];
+        const dispatch = raw ? readDispatch(raw) : null;
+        assertLaneClock(checkpoint, now, dispatch?.queuedAt);
+        const current = checkpoint !== undefined && sameGeneration(checkpoint, fence);
+        const pending = dispatch && equalFence(dispatch.fence, fence) ? dispatch : null;
+        if (pending && nextLaneAttempt(checkpoint, fence, pending.attempt) === null)
+          throw new Error('Inconsistent queued attempt');
+        const completionAgeMs = current && checkpoint.finished_at !== null ? now - checkpoint.finished_at : null;
+        lanes.push({
+          lane, generation: current ? 'CURRENT' : checkpoint ? 'STALE' : 'MISSING',
+          state: checkpoint?.state ?? 'MISSING', due: pending !== null || laneDueAt(checkpoint, fence, now, cadences[lane]),
+          pending, pendingAgeMs: pending ? now - pending.queuedAt : null, completionAgeMs,
+          recentlyCompleted: current && checkpoint.state === 'COMPLETED' && completionAgeMs !== null && completionAgeMs <= cadences[lane] * 3,
+          overdueRunning: current && checkpoint.state === 'RUNNING' && now - checkpoint.started_at > cadences[lane] * 3,
+        });
+      }
+      return { at: now, lanes };
     });
   }
 
@@ -118,7 +191,7 @@ export class PostgresLaneCheckpoints {
       const pending = (await query(selectDispatch + ' WHERE lease_holder=$1 AND lease_acquired_at=$2 AND lease_epoch=$3 ORDER BY lane',
         [fence.holder, fence.acquired_at, fence.epoch])).map(readDispatch);
       for (const dispatch of pending) assertLaneClock(undefined, now, dispatch.queuedAt);
-      return pending;
+      return pending.sort((a, b) => BRAINOS_LANES.indexOf(a.lane) - BRAINOS_LANES.indexOf(b.lane));
     });
   }
 

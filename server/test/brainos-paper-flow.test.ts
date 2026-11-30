@@ -21,7 +21,9 @@ import { market } from '../src/market/store.js';
 import { finishDurableClose, openPaperSpotSession, requestPaperSpotClose } from '../src/ops/durableSession.js';
 import { acquireOrRenewLease } from '../src/ops/lease.js';
 import type { EngineView } from '../src/ops/readiness.js';
-import { reconcile } from '../src/portfolio/calendar.js';
+import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
+import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { reconcile, fillEvidenceMismatches } from '../src/portfolio/calendar.js';
 import { cashBalance, ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { runConsensus } from '../src/qci/coordinator.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
@@ -365,6 +367,12 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
         FROM ${schema}.paper_bundle_legs l JOIN ${schema}.orders o ON o.id=l.order_id JOIN ${schema}.positions p ON p.id=l.position_id
         WHERE p.id=o.position_id ORDER BY ordinal`);
       expect(linked).toEqual(result.receipt.legs.map(l => ({ orderId: l.orderId, positionId: l.positionId })));
+      const reconciliation = new PostgresPaperReconciliation(new PostgresRehearsalSession(query, schema));
+      expect(await reconciliation.check()).toEqual({ ok: true, ledger: reconcile(), fillEvidenceMismatches: fillEvidenceMismatches() });
+      await query(`UPDATE ${schema}.fills SET fee=fee+1 WHERE order_id=$1`, [result.receipt.legs[0].orderId]);
+      expect(await reconciliation.check()).toMatchObject({ ok: false, fillEvidenceMismatches: 1 });
+      await query(`UPDATE ${schema}.ledger_entries SET amount_units=amount_units+100 WHERE ref=$1 AND kind='BUY'`, [result.receipt.legs[0].orderId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:false, ledger: { ok:false, unitsDivergence:1 } });
       await expect(query(`DELETE FROM ${schema}.paper_bundle_legs`)).rejects.toThrow(/immutable/);
     } finally { await pg.close(); }
   }, 60_000);

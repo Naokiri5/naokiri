@@ -119,3 +119,8 @@ export function ledgerUnitsToDecimal(units: bigint): bigint {
   if (typeof units !== 'bigint') throw new Error('DECIMAL_INVALID_LEDGER_UNITS');
   return checkDecimal(units * 10n ** BigInt(DECIMAL_SCALE - USDT_SCALE));
 }
+
+/** Identical aggregate for both stores; the PostgreSQL driver must normalize integer strings before validation. */
+export const LEDGER_BALANCE_PROJECTION = `COALESCE(SUM(amount_units),0) s,
+  COUNT(*)-COUNT(amount_units) missing,
+  COALESCE(SUM(CASE WHEN amount_units IS NOT NULL AND ABS(amount*100000000 - amount_units) > 1 + ABS(amount)*0.0000001 THEN 1 ELSE 0 END),0) diverged`;

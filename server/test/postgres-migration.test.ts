@@ -8,11 +8,14 @@ import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { writeMigrationInventory } from '../src/ops/migrationInventory.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
-import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
+import { BRAINOS_LANES } from '../src/ops/laneCheckpointContract.js';
+import { PostgresLaneCheckpoints, type LaneCadences } from '../src/ops/postgresLaneCheckpoint.js';
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
-import { audit } from '../src/core/audit.js';
+import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
+import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
+import { audit, verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 
@@ -179,6 +182,88 @@ describe('verified SQLite to PostgreSQL migration', () => {
       state:'CLOSING_DRAINING_ENTRIES', version:3, lease_epoch:successor.epoch, lease_holder:successor.holder,
     });
     expect(await query(`SELECT kind FROM ${schema}.brainos_session_events ORDER BY version`)).toEqual([{kind:'MANDATE_EXPIRED'},{kind:'DRAIN_RECOVERY_FENCED'}]);
+  }, 60_000);
+
+  it('dispatches all due lanes in protective priority and diagnoses abandoned work without replaying it', async () => {
+    await importPostgresSnapshot(stage, schema, query);
+    const session = new PostgresRehearsalSession(query, schema);
+    const leases = new PostgresLeases(session);
+    const lanes = new PostgresLaneCheckpoints(session);
+    const fence = (await leases.acquireOrRenew('engine', 'scheduler', 60_000))!;
+    const cadences: LaneCadences = { protection: 15000, positionBooks: 15000, ticker: 15000, scan: 30000, background: 60000, research: 120000 };
+    const initial = await lanes.transportHealth(fence, cadences);
+    expect(initial.lanes.every(l => l.due && !l.recentlyCompleted && l.generation === 'MISSING')).toBe(true);
+    const schedule = async () => [
+      ...await lanes.scheduleDueGroup('protection', fence, cadences),
+      ...await lanes.scheduleDueGroup('positionBooks', fence, cadences),
+      ...await lanes.scheduleDueGroup('entry', fence, cadences),
+      ...await lanes.scheduleDueGroup('background', fence, cadences),
+    ];
+    const protection = await lanes.scheduleDueGroup('protection', fence, cadences);
+    expect(protection).toHaveLength(1);
+    await expect(lanes.scheduleDueGroup('background', fence, {...cadences, research: 0})).rejects.toThrow(/cadence/);
+    expect(await lanes.pending(fence)).toEqual(protection);
+    const due = await schedule();
+    expect(due.map(l => l.lane)).toEqual(BRAINOS_LANES);
+    expect(await schedule()).toEqual(due);
+    expect(await lanes.pending(fence)).toEqual(due);
+    const claim = (await lanes.claim('protection', fence, 1))!;
+    expect(await lanes.finish(claim, 'COMPLETED')).toBe(true);
+    const result = await lanes.transportHealth(fence, cadences);
+    expect(result.lanes[0]).toMatchObject({ lane:'protection', generation:'CURRENT', state:'COMPLETED',
+      due:false, pending:null, recentlyCompleted:true, overdueRunning:false });
+    expect(result.lanes[1]).toMatchObject({ lane:'positionBooks', due:true, recentlyCompleted:false });
+    const books = (await lanes.claim('positionBooks', fence, 1))!;
+    expect(await lanes.finish(books, 'FAILED')).toBe(true);
+    expect((await lanes.transportHealth(fence, cadences)).lanes[1]).toMatchObject({ state:'FAILED', recentlyCompleted:false });
+    // Use historical synthetic checkpoint times with a consistent predecessor lease time, not wall-clock sleeps.
+    const scan = (await lanes.claim('scan', fence, 1))!;
+    const past = fence.acquired_at - 100_000;
+    await query(`UPDATE ${schema}.runtime_leases SET acquired_at=$1 WHERE name='engine'`, [past]);
+    await query(`UPDATE ${schema}.brainos_lane_checkpoints SET lease_acquired_at=$1,started_at=$1 WHERE lane='scan'`, [past]);
+    const historical = { ...fence, acquired_at: past };
+    const health = await lanes.transportHealth(historical, cadences);
+    expect(health.lanes.find(l => l.lane==='scan')).toMatchObject({ state:'RUNNING', overdueRunning:true, recentlyCompleted:false, due:false });
+    expect(health.lanes[0]).toMatchObject({ generation:'STALE', recentlyCompleted:false, due:true });
+    expect(await lanes.scheduleDue('scan', historical, cadences.scan)).toBeNull();
+    await expect(lanes.finish(scan, 'COMPLETED')).rejects.toThrow(/lease lost/i);
+    await expect(lanes.scheduleDueGroup('background', historical, {...cadences, research: 0})).rejects.toThrow(/cadence/);
+  }, 60_000);
+
+  it('ports atomic exact PAPER allocation, rollback, lost acknowledgement and replay to PostgreSQL', async () => {
+    await importPostgresSnapshot(stage, schema, query);
+    // The import fixture intentionally contained an out-of-range historical integer for transport coverage.
+    await query(`UPDATE ${schema}.ledger_entries SET amount_units=12345000000`);
+    const request = { direction: 'WITHDRAW' as const, amount: 100, requestId: 'a0000000-0000-4000-8000-000000000003' };
+    const fail: PgQuery = async (sql, params) => {
+      if (sql.startsWith('INSERT INTO audit_log')) throw new Error('injected audit fault');
+      return query(sql, params);
+    };
+    await expect(new PostgresPaperAllocation(new PostgresRehearsalSession(fail, schema)).change(request)).rejects.toThrow('injected audit fault');
+    expect(await query(`SELECT SUM(amount_units)::text AS sum FROM ${schema}.ledger_entries`)).toEqual([{ sum: '12345000000' }]);
+    const lostAck: PgQuery = async (sql, params) => {
+      const rows = await query(sql, params);
+      if (sql === 'COMMIT') throw new Error('injected connection loss after commit');
+      return rows;
+    };
+    const uncertain = new PostgresPaperAllocation(new PostgresRehearsalSession(lostAck, schema));
+    await expect(uncertain.change(request)).rejects.toThrow(/outcome unconfirmed/);
+    await expect(uncertain.change(request)).rejects.toThrow(/discard/);
+    const clean = new PostgresPaperAllocation(new PostgresRehearsalSession(query, schema));
+    expect(await clean.change(request)).toMatchObject({ replayed: true });
+    await expect(clean.change({ ...request, amount: 99 })).rejects.toThrow(/conflict/);
+    await expect(clean.change({ ...request, amount: 24, requestId: 'a0000000-0000-4000-8000-000000000004' })).rejects.toThrow(/available paper cash/);
+    expect(await query(`SELECT SUM(amount_units)::text AS sum FROM ${schema}.ledger_entries`)).toEqual([{ sum: '2345000000' }]);
+    const rows = await query(`SELECT * FROM ${schema}.audit_log ORDER BY id`);
+    expect(verifyAuditChain(rows)).toMatchObject({ ok: true, entries: 2 });
+    expect(await query(`SELECT COUNT(*)::text AS n FROM ${schema}.ledger_entries WHERE kind='WITHDRAW'`)).toEqual([{ n: '1' }]);
+    const reconciliation = new PostgresPaperReconciliation(new PostgresRehearsalSession(query, schema));
+    expect(await reconciliation.check()).toMatchObject({ ok:true, ledger:{cash:23.45}, fillEvidenceMismatches:0 });
+    // Corrupt the isolated fixture with a consistent negative cash balance.
+    await query(`INSERT INTO ${schema}.ledger_entries(id,account,ts,kind,amount,amount_units) VALUES('fixture-overdraw','paper-bot',1,'WITHDRAW',-24,-2400000000)`);
+    expect(await reconciliation.check()).toMatchObject({ok:false, ledger:{cash:-0.55, unitsMissing:0, unitsDivergence:0}});
+    await expect(new PostgresRehearsalSession(query,schema).readSnapshot(q => q('DELETE FROM ledger_entries'))).rejects.toThrow(/read-only/i);
+
   }, 60_000);
 
   it('poisons a session after an ambiguous commit and refuses aliased concurrent transactions', async () => {
