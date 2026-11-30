@@ -14,7 +14,7 @@ import { all, get } from '../db/db.js';
 import { iso } from '../core/util.js';
 import { getSetting } from '../core/settings.js';
 import { openPositionIncidentForAccount } from '../exec/incidents.js';
-import { unreconciledPaperOrders } from '../exec/recovery.js';
+import { canonicalActiveStop, unreconciledPaperOrders } from '../exec/recovery.js';
 import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
 
 /** Part 17.9 risk gate contract. Deterministic, fail-closed: any exception ⇒ DENY. */
@@ -101,7 +101,11 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   if (!(p.stopPrice > 0 && p.stopPrice < px.price)) deny.push('STOP_DIRECTION_INVALID (long stop must be below price)');
 
   const open = openPositions(account);
-  const acct: AccountState = accountState(account, nowTs);
+  // Missing stops produce no order row to quarantine. Detect them synchronously, before the
+  // next monitor pass can persist an incident; retain genuine risk-reducing exit authority.
+  const unprotected = open.filter(p => !canonicalActiveStop(p.id));
+  if (unprotected.length) deny.push(`POSITION_PROTECTION_INVALID:${unprotected.map(p => p.id).join(',')}`);
+  const acct: AccountState = accountState(account, nowTs, pol);
   Object.assign(ev, { equity: round(acct.equity, 2), dailyPnlPct: round(acct.dailyPnlPct, 3), weeklyPnlPct: round(acct.weeklyPnlPct, 3), drawdownPct: round(acct.drawdownPct, 3), openRiskPct: round(acct.openRiskPct, 3), openCount: acct.openCount, consecutiveLosses: acct.consecutiveLosses });
   if (acct.marksMissing.length) {
     const instruments = acct.marksMissing.join(',');
@@ -201,7 +205,27 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     ev.adaptiveAllocationMultiplier = allocationMultiplier;
     if (allocationMultiplier === 0) deny.push('ADAPTIVE_DRAWDOWN_HALT');
   }
-  const riskBudget = Math.min(acct.equity * (pol.riskPerTradePct / 100) * allocationMultiplier, p.reduction?.maxLoss ?? Infinity);
+  // Loss breakers also constrain *prospective* exposure. Existing stop stress is deducted
+  // from each period's remaining capacity, not counted again as a historical loss.
+  // Profitable periods do not increase the original allocation; this intentionally conservative
+  // model can deny an entry even when stressed liquidation would still leave a period profit.
+  const stress = acct.openStressLossUsd ?? NaN;
+  const headroom = (reference: number, limit: number, lossPct: number) =>
+    reference * (limit - Math.max(0, lossPct)) / 100;
+  const daily = headroom(acct.startOfDayEquity, pol.dailyLossPct, -acct.dailyPnlPct);
+  const weekly = headroom(acct.startOfWeekEquity, pol.weeklyLossPct, -acct.weeklyPnlPct);
+  const drawdown = headroom(acct.highWaterMark, pol.drawdownHaltPct, acct.drawdownPct);
+  if (![stress, daily, weekly, drawdown].every(Number.isFinite) || stress < 0) {
+    deny.push('INVALID_LOSS_BUDGET_EVIDENCE'); return out();
+  }
+  const remainingLossBudget = Math.max(0, Math.min(daily, weekly, drawdown) - stress);
+  const unitRisk = acct.equity * (pol.riskPerTradePct / 100) * allocationMultiplier;
+  Object.assign(ev, { dailyLossHeadroomUsd: daily, weeklyLossHeadroomUsd: weekly,
+    drawdownLossHeadroomUsd: drawdown, openStressLossUsd: stress,
+    remainingLossBudgetUsd: remainingLossBudget,
+    livesRemaining: unitRisk > 0 ? Math.floor(remainingLossBudget / unitRisk) : 0 });
+  if (remainingLossBudget <= 0) { deny.push('LOSS_BUDGET_EXHAUSTED'); return out(); }
+  const riskBudget = Math.min(unitRisk, remainingLossBudget, p.reduction?.maxLoss ?? Infinity);
   let qty = perUnitLoss > 0 ? riskBudget / perUnitLoss : 0;
   // The only financial authority is the canonical gate, re-evaluated inside the OMS
   // transaction. Treat the two optional reserves as disjoint logical cash portions.

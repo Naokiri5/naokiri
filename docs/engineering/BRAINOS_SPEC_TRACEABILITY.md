@@ -191,3 +191,31 @@ The V3 document lists 100 recommendations and six planned releases. This increme
 | 53, 54 | The OMS records a protection incident for unreadable exit metadata and continues monitoring other positions. It checks the exact engine fence again immediately before committing the exit. | `incidents.test.ts`, `oms.test.ts` |
 
 The response limits in item 6 cover the execution depth endpoint. Item 45 still needs stressed liquidation fees and gap exposure. Deposit-neutral loss-breaker episodes (44), quote/book coherence (10, 52), approval bounds (51), partial protective exits (56), and per-fill reconciliation (58, 59) remain open. The V3 document's hosting recommendation is superseded by ADR-INFRA-001. Shared financial transactions, deployed durable protection, verified recovery and prospective PAPER qualification remain necessary for the Vercel cutover. See the [deployment guide](../DEPLOYMENT_GUIDE.md).
+
+## Capital protection foundation increment (2026-11-30, PR #140)
+
+Audited against head `46bfc1f`. Extend the incumbent PAPER financial authority; no
+second risk engine, portfolio ledger, OMS, worker, or strategy runtime is introduced.
+
+| Roadmap responsibility | Implemented in this increment | Evidence |
+|---|---|---|
+| CP01 — canonical ownership | Existing risk gate, engine-fenced checkpoints and OMS remain the only execution owners | Architecture and independent read-only reviews |
+| CP03 — capital budget / drawdown | Persist positive daily, weekly and HWM equity references separately from deposit-neutral PnL. Top-ups cannot dilute a recorded loss; legacy checkpoints without references conservatively use the smallest positive historical funded baseline. | `risk.test.ts`, `portfolio-capital-integrity.test.ts` |
+| CP03 — thinking in lives | Clamp per-trade size by remaining daily, weekly and drawdown headroom, less the mark-to-buffered-stop downside and anticipated exit fee of existing positions. Period profits do not extend the original allocation. Expose evaluated headroom, open stress and whole risk units remaining. | `risk.test.ts`, `oms.test.ts` (write-boundary reevaluation) |
+| CP04 — execution isolation | Direct exits accept only canonical PAPER LONG positions; stop mutations are scoped to the exact OMS order identity. | `oms.test.ts` |
+| CP05 — protection | The same structural stop check is used by recovery, entry risk and reconciliation. Missing, duplicate or corrupt stops deny new exposure without disabling a genuine risk-reducing exit. Monitoring does not clear incidents solely on fresh quotes; age and cumulative executable depth also matter. Batch exits cannot consume the same simulated bid quantity twice within a pass. | `oms.test.ts`, `scan-capacity-reevaluation.test.ts` |
+
+The budget is a **conservative model**, not a guaranteed loss bound: stops can gap,
+liquidity can disappear, and fees/slippage can exceed assumptions. Legacy reference
+reconstruction is intentionally restrictive rather than a claim of an exact historical
+high-water denominator. Recovery from an exhausted budget requires fresh decisions;
+the existing settlement-capacity retry path is not broadened. No changes to strategy
+qualification, live authorization, wallet permissions, deployment configuration, or
+PAPER ledger schema.
+
+**Still open / HOLD:** exact session-era loss attribution (including carry-in positions
+and fee/principal reconciliation); owner-approved immutable order ceilings; quote/book
+coherence; fee-aware breakeven parity with Lab; durable shared PostgreSQL financial
+writer/reservations; certified FAST and DEEP data/execution adapters, prospective
+PAPER soak and independent security/risk certification. A unit/integration pass is
+not a hosted validation or LIVE release readiness. Keep LIVE unavailable.

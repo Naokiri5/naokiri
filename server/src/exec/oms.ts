@@ -19,7 +19,7 @@ import { crashpoint } from './crashpoint.js';
 import { assertWriteFence, LeaseLostError, type LeaseFence } from '../ops/lease.js';
 import { paperSpotCapitalDenial, paperSpotEntryDenial, type SessionEntry } from '../ops/paperSpotEntry.js';
 import { classifyEntryScope } from '../ops/tradingMandate.js';
-import { unreconciledPaperOrders } from './recovery.js';
+import { canonicalActiveStop, unreconciledPaperOrders } from './recovery.js';
 import { isShuttingDown } from '../ops/shutdown.js';
 import { recordPaperFill } from './fillEvents.js';
 import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
@@ -75,6 +75,10 @@ function insertOrder(o: { clientOrderId: string; instrument: string; side: 'BUY'
     id, o.clientOrderId, PAPER_ACCOUNT, VENUE, o.instrument, o.side, o.type, o.qty, o.limit ?? null, o.stop ?? null, o.status, o.purpose, o.positionId ?? null, o.decisionId ?? null, o.reject ?? null, t, t);
   return id;
 }
+
+// All mutations of an active stop are restricted to the identity minted by this OMS.
+const ACTIVE_STOP_SCOPE = "position_id=? AND account=? AND client_order_id=? AND instrument=? AND venue=? AND type=? AND side='SELL' AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'";
+const activeStopParams = (p: PositionRow) => [p.id, PAPER_ACCOUNT, `stop-${p.id}`, p.instrument, VENUE, PAPER_STOP_TYPE];
 
 export interface SimFill { price: number; impactBps: number; spreadBps: number | null; bookAgeMs: number | null; quoteAgeMs: number; basis: 'BOOK' | 'BOOK_PARTIAL' | 'QUOTE_BUFFERED' }
 type Deferred = (() => void)[];
@@ -576,8 +580,12 @@ function readProtectionMetadata(targets: string) {
 export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
   const pol = currentPolicy()?.policy ?? DEFAULT_POLICY;
   sweepClosedPositions(checkTs ?? Date.now(), fence);
+  const consumedByInstrument = new Map<string, number>();
   for (const p of openPositions()) {
     const nowTs = checkTs ?? Date.now();
+    if (p.direction !== 'LONG') { reportUnprotected(p, 'unsupported position direction for PAPER spot', nowTs, fence); continue; }
+    const previouslyConsumed = consumedByInstrument.get(p.instrument) ?? 0;
+    let consumed = previouslyConsumed;
     const px = market.price(p.instrument);
     if (!px || !quoteAgeOk(px.ts, nowTs)) { reportUnprotected(p, 'stale, future-dated or missing price — stop cannot be evaluated', nowTs, fence); continue; }
     try {
@@ -594,7 +602,7 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
       const exitQty = fills.reduce((sum, f) => sum + f.qty, 0);
       if (exitQty > 0) {
         const book = market.deep.get(p.instrument)?.book ?? null;
-        if (!bookFreshForExecution(book, nowTs) || !walkBook(book!, 'sell', Math.min(exitQty, p.qty))?.filledFully) throw new ExitUnavailable();
+        if (!bookFreshForExecution(book, nowTs) || !walkBook(book!, 'sell', previouslyConsumed + Math.min(exitQty, p.qty))?.filledFully) throw new ExitUnavailable();
       }
       crashpoint('monitor.preTx');
       tx(() => {
@@ -604,11 +612,10 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
         if (!quoteAgeOk(px.ts, executionTs)) throw new ExitUnavailable();
         // Compare-and-set against the snapshot the exits were computed from, so a concurrent monitor or manual close cannot
         // make this pass sell the same target twice or act on a position that is no longer open.
-        const cas = run("UPDATE positions SET stop_price=?, targets=?, mfe=?, mae=? WHERE id=? AND status='OPEN' AND qty=? AND stop_price=? AND targets=?", st.stop, J(meta), st.mfe, st.mae, p.id, p.qty, p.stop_price, p.targets);
+        const cas = run("UPDATE positions SET stop_price=?, targets=?, mfe=?, mae=? WHERE id=? AND account=? AND status='OPEN' AND qty=? AND stop_price=? AND targets=?", st.stop, J(meta), st.mfe, st.mae, p.id, PAPER_ACCOUNT, p.qty, p.stop_price, p.targets);
         if (Number(cas.changes) !== 1) throw new StaleSnapshot();
         crashpoint('monitor.state');
-        if (st.stop !== p.stop_price) { run("UPDATE orders SET stop_price=?, updated_at=? WHERE position_id=? AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'", st.stop, executionTs, p.id); crashpoint('monitor.stop'); journal('EXIT', `${p.instrument} stop tightened to ${st.stop.toPrecision(6)} (breakeven trail)`, p.id); }
-        let consumed = 0;
+        if (st.stop !== p.stop_price) { run(`UPDATE orders SET stop_price=?, updated_at=? WHERE ${ACTIVE_STOP_SCOPE}`, st.stop, executionTs, ...activeStopParams(p)); crashpoint('monitor.stop'); journal('EXIT', `${p.instrument} stop tightened to ${st.stop.toPrecision(6)} (breakeven trail)`, p.id); }
         let targetIndex = 0;
         let targetsChanged = false;
         const triggeredTargets = st.targets.filter((target, index) => target.done && !doneBefore[index]);
@@ -638,14 +645,17 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
         crashpoint('monitor.precommit');
         assertWriteFence(fence);
       });
+      consumedByInstrument.set(p.instrument, consumed);
       crashpoint('monitor.committed');
       after.forEach((fn) => fn());
       // Recovery needs more than a fresh ticker: a fresh book must be able to absorb what is still open.
-      const left = get<{ qty: number; status: string }>('SELECT qty, status FROM positions WHERE id=?', p.id);
+      const left = get<{ qty: number; status: string }>('SELECT qty, status FROM positions WHERE id=? AND account=?', p.id, PAPER_ACCOUNT);
       const book = market.deep.get(p.instrument)?.book ?? null;
       const checkedAt = checkTs ?? Date.now();
       const quoteFresh = quoteAgeOk(px.ts, checkedAt);
-      if (left?.status !== 'OPEN' || (quoteFresh && bookFreshForExecution(book, checkedAt) && walkBook(book!, 'sell', left.qty)?.filledFully)) markRecovered(p.id, checkedAt, fence);
+      if (left?.status === 'CLOSED') markRecovered(p.id, checkedAt, fence);
+      else if (!left || !canonicalActiveStop(p.id)) reportUnprotected(p, 'canonical protective stop missing or invalid', checkedAt, fence);
+      else if (quoteFresh && bookFreshForExecution(book, checkedAt) && walkBook(book!, 'sell', consumed + openPositions().filter(o => o.instrument === p.instrument).reduce((sum, o) => sum + o.qty, 0))?.filledFully) markRecovered(p.id, checkedAt, fence);
       else reportUnprotected(p, quoteFresh ? 'order book missing, stale or too thin to execute the stop' : 'price expired while evaluating protection', checkedAt, fence);
     } catch (e: any) {
       if (e instanceof StaleSnapshot) continue;
@@ -664,8 +674,8 @@ function flagUnprotected(p: PositionRow, why: string) { reportUnprotected(p, why
  * so nothing is announced for a transaction that rolls back.
  */
 function applyExit(positionId: string, wantQty: number, reason: string, fr: number, nowTs: number, after: Deferred, consumedQty = 0) {
-  const p = get<PositionRow>('SELECT * FROM positions WHERE id=?', positionId);
-  if (!p || p.status !== 'OPEN' || !(p.qty > 0)) return null;
+  const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT);
+  if (!p || p.status !== 'OPEN' || p.direction !== 'LONG' || !(p.qty > 0) || !Number.isFinite(p.qty)) return null;
   const inst = market.instruments.get(p.instrument); const step = inst?.stepSize ?? 0;
   let qty = floorStep(Math.min(wantQty, p.qty), step);
   let remaining = Number((p.qty - qty).toFixed(12));
@@ -674,6 +684,7 @@ function applyExit(positionId: string, wantQty: number, reason: string, fr: numb
   if (!(qty > 0)) return { price: 0, pnl: 0, closed: false, qty: 0 }; // slice below one lot: nothing to sell yet
   const pv = currentPolicy();
   const pol = pv?.policy ?? DEFAULT_POLICY;
+  if (!Number.isFinite(consumedQty) || consumedQty < 0) return null;
   const fill = simulateExitFill(p.instrument, qty, pol.stopFillBufferPct, nowTs, consumedQty);
   if (!fill) return null;
   // Project invariant (CLAUDE.md #4, PR #4): never invent a fill from a ticker fallback. Every exit — protective or
@@ -693,8 +704,8 @@ function applyExit(positionId: string, wantQty: number, reason: string, fr: numb
   run('UPDATE positions SET qty=?, realized_pnl=realized_pnl+?, fees=fees+?, status=?, closed_at=?, exit_price=?, exit_reason=? WHERE id=?',
     remaining, pnl, fee, closed ? 'CLOSED' : 'OPEN', closed ? nowTs : null, closed ? px : null, closed ? reason : null, positionId);
   crashpoint('exit.position');
-  if (closed) run("UPDATE orders SET status='CANCELLED', updated_at=? WHERE position_id=? AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'", nowTs, positionId);
-  else run("UPDATE orders SET qty=?, updated_at=? WHERE position_id=? AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'", remaining, nowTs, positionId);
+  if (closed) run(`UPDATE orders SET status='CANCELLED', updated_at=? WHERE ${ACTIVE_STOP_SCOPE}`, nowTs, ...activeStopParams(p));
+  else run(`UPDATE orders SET qty=?, updated_at=? WHERE ${ACTIVE_STOP_SCOPE}`, remaining, nowTs, ...activeStopParams(p));
   crashpoint('exit.stop');
   recordPaperFill({ fillId, orderId: oid, positionId, instrumentId: p.instrument, decisionId: p.decision_id,
     side: 'SELL', qty, price: px, fee, impactBps: fill.impactBps, at: nowTs, closed, strategy: p.strategy,
@@ -707,33 +718,33 @@ function applyExit(positionId: string, wantQty: number, reason: string, fr: numb
   return { price: px, pnl, closed, qty };
 }
 
-export function executeExit(positionId: string, qty: number, reason: string, fr = feeRate(), executionTs?: number) {
+export function executeExit(positionId: string, qty: number, reason: string, fr = feeRate(), executionTs?: number, consumedQty = 0) {
   const after: Deferred = [];
   crashpoint('exit.preTx');
   let r: ReturnType<typeof applyExit>;
   try {
     r = tx(() => {
-      const exit = applyExit(positionId, qty, reason, fr, executionTs ?? Date.now(), after);
+      const exit = applyExit(positionId, qty, reason, fr, executionTs ?? Date.now(), after, consumedQty);
       crashpoint('exit.precommit');
       return exit;
     });
   } catch (e) {
     // The transaction rolled back, so the position is still open: raise the protection incident before rethrowing.
     if (!(e instanceof LeaseLostError)) {
-      const p = get<PositionRow>('SELECT * FROM positions WHERE id=?', positionId);
+      const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT);
       if (p?.status === 'OPEN') flagUnprotected(p, `exit failed: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
     }
     throw e;
   }
   crashpoint('exit.committed');
   if (r) after.forEach((fn) => fn());
-  else { const p = get<PositionRow>('SELECT * FROM positions WHERE id=?', positionId); if (p?.status === 'OPEN') flagUnprotected(p, 'no fresh executable price for exit'); }
+  else { const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT); if (p?.status === 'OPEN') flagUnprotected(p, 'no fresh executable price for exit'); }
   return r;
 }
 
 /** Part 20.4 deterministic trade autopsy. */
 export function autopsy(positionId: string) {
-  const p = get<PositionRow>('SELECT * FROM positions WHERE id=?', positionId)!;
+  const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT)!;
   const dec = p.decision_id ? P<DecisionReport>(get<any>('SELECT report FROM decisions WHERE id=?', p.decision_id)?.report) : null;
   const r = p.planned_risk > 0 ? p.realized_pnl / p.planned_risk : 0;
   const findings = [
@@ -759,14 +770,17 @@ export function cancelPendingEntries(actor: string) {
   return { state: 'CONFIRMED', cancelled: Number(r.changes) };
 }
 export function protectPositions(log = false) {
-  const res = openPositions().map((p) => {
+  const positions = openPositions();
+  const totals = new Map<string, number>();
+  for (const p of positions) totals.set(p.instrument, (totals.get(p.instrument) ?? 0) + p.qty);
+  const res = positions.map((p) => {
     const stop = get<any>("SELECT * FROM orders WHERE position_id=? AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'", p.id);
     const px = market.price(p.instrument);
     const now = Date.now(); const book = market.deep.get(p.instrument)?.book ?? null;
-    const stopOk = !!stop && Math.abs(stop.qty - p.qty) < 1e-9 && stop.stop_price === p.stop_price;
+    const stopOk = canonicalActiveStop(p.id);
     const priceOk = !!px && quoteAgeOk(px.ts, now);
     // Same executability rule as applyExit: a stop is only "protected" if a fresh book can absorb the full exit.
-    const depthOk = bookFreshForExecution(book, now) && !!walkBook(book!, 'sell', p.qty)?.filledFully;
+    const depthOk = bookFreshForExecution(book, now) && !!walkBook(book!, 'sell', totals.get(p.instrument)!)?.filledFully;
     const ok = stopOk && priceOk && depthOk;
     const issue = ok ? null : !stop ? 'no active protective stop' : !stopOk ? 'stop/qty mismatch' : !px ? 'no price' : !priceOk ? 'stale or future-dated price' : 'order book missing, stale or too thin to execute the stop';
     return { positionId: p.id, instrument: p.instrument, protected: ok, stop: p.stop_price, qty: p.qty, issue };
@@ -779,10 +793,19 @@ export function closeAllPositions(actor: string, confirm: string) {
   if (confirm !== 'CLOSE ALL') throw new OmsError('confirmation phrase required: CLOSE ALL');
   audit(actor, 'positions.closeAll');
   // One failing position must not stop the others from being closed; executeExit has already flagged it unprotected.
+  const consumed = new Map<string, number>();
   const results = openPositions().map((p) => {
-    try { return { positionId: p.id, result: executeExit(p.id, p.qty, 'MANUAL_CLOSE') }; }
+    try {
+      const used = consumed.get(p.instrument) ?? 0;
+      const result = executeExit(p.id, p.qty, 'MANUAL_CLOSE', feeRate(), undefined, used);
+      if (result) consumed.set(p.instrument, used + result.qty);
+      return { positionId: p.id, result };
+    }
     catch (e) {
       if (e instanceof LeaseLostError) throw e;
+      // An exception can occur after commit (e.g. notification). Do not re-use uncertain
+      // liquidity for the same instrument during this invocation.
+      consumed.set(p.instrument, Infinity);
       return { positionId: p.id, result: null, error: String((e as Error)?.message ?? e).slice(0, 160) };
     }
   });

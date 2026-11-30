@@ -29,12 +29,14 @@ export const openPositions = (account = PAPER_ACCOUNT) => all<PositionRow>("SELE
 export interface AccountState {
   account: string; cash: number; positionsValue: number; equity: number; unrealizedPnl: number; deposits: number;
   startOfDayEquity: number; startOfWeekEquity: number; highWaterMark: number; dailyPnlPct: number; weeklyPnlPct: number; drawdownPct: number;
-  consecutiveLosses: number; openRiskUsd: number; openRiskPct: number; openCount: number; marksMissing: string[]; stopsCrossed: string[]; realizedToday: number;
+  consecutiveLosses: number; openStressLossUsd?: number; openRiskUsd: number; openRiskPct: number; openCount: number; marksMissing: string[]; stopsCrossed: string[]; realizedToday: number;
 }
 const dayKey = (t: number) => new Date(t).toISOString().slice(0, 10);
 const weekKey = (t: number) => { const d = new Date(t); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); };
 
-function valuePortfolio(account: string, nowTs: number) {
+type StressTerms = { stopFillBufferPct: number; feeRate: number };
+
+function valuePortfolio(account: string, nowTs: number, stress?: StressTerms) {
   const cash = cashBalance(account), deposits = totalDeposits(account), pos = openPositions(account);
   const quantities = new Map<string, number>();
   for (const p of pos) {
@@ -47,7 +49,7 @@ function valuePortfolio(account: string, nowTs: number) {
     const mark = walkBook(deep.book, 'sell', quantity);
     if (mark?.filledFully) executable.set(instrument, mark);
   }
-  let value = 0, unreal = 0, openRisk = 0;
+  let value = 0, unreal = 0, openRisk = 0, openStressLoss = 0;
   const missing = new Set<string>(), crossed = new Set<string>();
   for (const p of pos) {
     const mark = executable.get(p.instrument);
@@ -62,13 +64,23 @@ function valuePortfolio(account: string, nowTs: number) {
     unreal += p.qty * (mark.avgPrice - p.entry_price);
     // A fall toward or below the stop cannot reduce the capital at risk while the position stays open.
     openRisk += Math.max(0, p.qty * (p.entry_price - Math.min(mark.avgPrice, p.stop_price)));
+    // The marked loss is already in equity. Reserve only additional downside from that mark to
+    // the buffered stop (including the future exit fee), even for a profitable open position.
+    if (stress) {
+      const stopFill = Math.min(mark.avgPrice, p.stop_price * (1 - stress.stopFillBufferPct / 100));
+      openStressLoss += Math.max(0, p.qty * (mark.avgPrice - stopFill * (1 - stress.feeRate)));
+    }
     if (mark.best <= p.stop_price) crossed.add(p.instrument);
   }
-  return { cash, deposits, equity: cash + value, value, unreal, openRisk, openCount: pos.length,
+  return { cash, deposits, equity: cash + value, value, unreal, openRisk, openStressLoss, openCount: pos.length,
     marksMissing: [...missing], stopsCrossed: [...crossed] };
 }
 
-interface PerformanceMarks { day: string; sodPerf: number; week: string; sowPerf: number; hwmPerf: number }
+interface PerformanceMarks {
+  day: string; sodPerf: number; week: string; sowPerf: number; hwmPerf: number;
+  // Fixed positive capital references, independent of subsequent deposits and withdrawals.
+  sodEquity?: number; sowEquity?: number; hwmEquity?: number;
+}
 const marksKey = (account: string) => `marks2:${account}`;
 
 function canonicalDateKey(value: unknown) {
@@ -85,17 +97,47 @@ function readMarks(account: string): PerformanceMarks | null {
   return marks as PerformanceMarks;
 }
 
-function projectedMarks(previous: PerformanceMarks | null, perf: number, nowTs: number): PerformanceMarks {
+function projectedMarks(account: string, previous: PerformanceMarks | null, perf: number, deposits: number, nowTs: number): PerformanceMarks {
   const day = dayKey(nowTs), week = weekKey(nowTs);
-  if (!Number.isFinite(perf) || (previous && (
+  const equity = perf + deposits;
+  if (!Number.isFinite(perf) || !Number.isFinite(equity) || (previous && (
     !canonicalDateKey(previous.day) || !canonicalDateKey(previous.week) ||
     ![previous.sodPerf, previous.sowPerf, previous.hwmPerf].every(Number.isFinite) ||
+    [previous.sodEquity, previous.sowEquity, previous.hwmEquity].some(n => n !== undefined && (!Number.isFinite(n) || n < 0)) ||
     previous.day > day || previous.week > week
   ))) throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
-  if (previous?.day === day && previous.week === week && previous.hwmPerf >= perf) return previous;
-  // Net funding is excluded from PnL. Day, week and lifetime baselines are checkpointed by the leader.
-  return { day, week, sodPerf: previous?.day === day ? previous.sodPerf : perf,
-    sowPerf: previous?.week === week ? previous.sowPerf : perf, hwmPerf: Math.max(previous?.hwmPerf ?? perf, perf) };
+  // A legacy checkpoint has no recorded funding reference. Do not guess a larger budget
+  // after a top-up. Use the smallest positive historical funded baseline as a conservative
+  // migration (also handles the first funding after an unfunded checkpoint).
+  let fundingHistory: number[] | undefined;
+  const reference = (stored: number | undefined, baseline: number) => {
+    if (stored !== undefined && stored > 0) return stored;
+    const current = deposits + baseline;
+    if (!fundingHistory) {
+      let units = 0;
+      fundingHistory = all<{ amount_units: unknown }>("SELECT amount_units FROM ledger_entries WHERE account=? AND kind IN ('DEPOSIT','WITHDRAW') ORDER BY ts,rowid", account)
+        .map(row => { units = checkedUnits(units + checkedUnits(row.amount_units)); return fromUnits(units); });
+    }
+    const minimum = fundingHistory.reduce((floor, funding) => {
+      const candidate = funding + baseline;
+      return candidate > 0 ? Math.min(floor, candidate) : floor;
+    }, current > 0 ? current : Infinity);
+    return Number.isFinite(minimum) ? minimum : 0;
+  };
+  const sameDay = previous?.day === day;
+  const sameWeek = previous?.week === week;
+  const samePeak = !!previous && previous.hwmPerf >= perf;
+  const marks: PerformanceMarks = {
+    day, week,
+    sodPerf: sameDay ? previous.sodPerf : perf,
+    sowPerf: sameWeek ? previous.sowPerf : perf,
+    hwmPerf: samePeak ? previous.hwmPerf : perf,
+    sodEquity: sameDay ? reference(previous.sodEquity, previous.sodPerf) : Math.max(0, equity),
+    sowEquity: sameWeek ? reference(previous.sowEquity, previous.sowPerf) : Math.max(0, equity),
+    hwmEquity: samePeak ? reference(previous.hwmEquity, previous.hwmPerf) : Math.max(0, equity),
+  };
+  if (previous && Object.keys(marks).every(key => marks[key as keyof PerformanceMarks] === previous[key as keyof PerformanceMarks])) return previous;
+  return marks;
 }
 
 /** Record complete PAPER valuations through the protective lane under the active engine lease. */
@@ -106,7 +148,7 @@ export function checkpointPortfolioMarks(fence: LeaseFence, clock = Date.now) {
     const valuation = valuePortfolio(PAPER_ACCOUNT, nowTs);
     if (valuation.marksMissing.length) return null;
     const previous = readMarks(PAPER_ACCOUNT);
-    const marks = projectedMarks(previous, valuation.equity - valuation.deposits, nowTs);
+    const marks = projectedMarks(PAPER_ACCOUNT, previous, valuation.equity - valuation.deposits, valuation.deposits, nowTs);
     return marks === previous ? null : marks;
   };
   // Avoid taking the write lock on ordinary ticks that have nothing to persist. Recompute under the lock when needed.
@@ -120,12 +162,12 @@ export function checkpointPortfolioMarks(fence: LeaseFence, clock = Date.now) {
 }
 
 /** Pure account projection, shared by status, analysis and the canonical entry gate. */
-export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now()): AccountState {
+export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now(), stress?: StressTerms): AccountState {
   return readSnapshot(() => {
-    const { cash, deposits, equity, value, unreal, openRisk, openCount, marksMissing, stopsCrossed } = valuePortfolio(account, nowTs);
+    const { cash, deposits, equity, value, unreal, openRisk, openStressLoss, openCount, marksMissing, stopsCrossed } = valuePortfolio(account, nowTs, stress);
     const perf = equity - deposits;
-    const marks = projectedMarks(readMarks(account), perf, nowTs);
-    const sod = deposits + marks.sodPerf, sow = deposits + marks.sowPerf, hwm = deposits + marks.hwmPerf;
+    const marks = projectedMarks(account, readMarks(account), perf, deposits, nowTs);
+    const sod = marks.sodEquity!, sow = marks.sowEquity!, hwm = marks.hwmEquity!;
     const closed = all<{ realized_pnl: number }>("SELECT realized_pnl FROM positions WHERE account=? AND status='CLOSED' ORDER BY closed_at DESC LIMIT 20", account);
     let streak = 0; for (const c of closed) { if (c.realized_pnl < 0) streak++; else break; }
     const dayStart = Date.parse(`${marks.day}T00:00:00Z`);
@@ -135,7 +177,7 @@ export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now()): Accou
       startOfDayEquity: sod, startOfWeekEquity: sow, highWaterMark: hwm,
       dailyPnlPct: sod > 0 ? ((perf - marks.sodPerf) / sod) * 100 : 0, weeklyPnlPct: sow > 0 ? ((perf - marks.sowPerf) / sow) * 100 : 0,
       drawdownPct: hwm > 0 ? ((marks.hwmPerf - perf) / hwm) * 100 : 0, consecutiveLosses: streak,
-      openRiskUsd: openRisk, openRiskPct: equity ? (openRisk / equity) * 100 : 0, openCount, marksMissing, stopsCrossed, realizedToday,
+      openStressLossUsd: stress ? openStressLoss : undefined, openRiskUsd: openRisk, openRiskPct: equity ? (openRisk / equity) * 100 : 0, openCount, marksMissing, stopsCrossed, realizedToday,
     };
   });
 }

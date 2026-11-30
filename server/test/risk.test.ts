@@ -9,6 +9,7 @@ import { setSetting } from '../src/core/settings.js';
 import { run } from '../src/db/db.js';
 import { isCapacityOnlyDenial } from '../src/market/scanLedger.js';
 import { acquireOrRenewLease } from '../src/ops/lease.js';
+import { PAPER_STOP_TYPE, VENUE } from '../src/exec/paperOrders.js';
 import { FeatureEngine } from '../src/features/indicators.js';
 
 const prop = (id: string, last: number, extra: any = {}) => ({ instrumentId: id, strategyId: 'trend_pullback', side: 'buy' as const, entryPrice: last, stopPrice: last * 0.97, idempotencyKey: `k${Math.random()}`, traceId: 't', ...extra });
@@ -62,7 +63,7 @@ describe('Risk gate (Part 17)', () => {
     ]) expect(() => acceptPolicy('owner', { ...DEFAULT_POLICY, ...invalid })).toThrow();
     expect(() => acceptPolicy('bot', { ...DEFAULT_POLICY, minUnallocatedReservePct: 50, minSettlementReservePct: 5 })).toThrow(/owner/);
   });
-  function heldExposure(value: number) {
+  function heldExposure(value: number, entryFraction = 1, stopFraction = 0.999) {
     const instrument = 'crypto:binance:BTCUSDT';
     const mark = market.price(instrument)!.price;
     const qty = value / mark;
@@ -70,9 +71,12 @@ describe('Risk gate (Part 17)', () => {
     deep.engines['1h'] = new FeatureEngine(); // Correlation stays unknown while executable bids remain available.
     deep.book = { bids: [[mark, qty * 2]], asks: [[mark * 1.0001, qty * 2]], ts: market.tickers.get(instrument)!.receivedAt };
     // Seed an existing marked holding with small open stop risk and matching cash usage.
-    ledger(PAPER_ACCOUNT, 'BUY', -value, 'held-fixture');
+    ledger(PAPER_ACCOUNT, 'BUY', -value * entryFraction, 'held-fixture');
     run(`INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,realized_pnl,fees,planned_risk)
-      VALUES ('held-exposure',? ,?,'crypto','LONG','trend_pullback',?,?,?,?,'[]','OPEN',?,0,0,1)`, PAPER_ACCOUNT, instrument, qty, mark, mark * 0.999, mark * 0.999, Date.now()-1000);
+      VALUES ('held-exposure',? ,?,'crypto','LONG','trend_pullback',?,?,?,?,'[]','OPEN',?,0,0,1)`, PAPER_ACCOUNT, instrument, qty, mark * entryFraction, mark * stopFraction, mark * stopFraction, Date.now()-1000);
+    run(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,stop_price,status,purpose,position_id,created_at,updated_at)
+      VALUES ('held-stop','stop-held-exposure',?,?,?,'SELL',?,?,?,'ACTIVE','PROTECTIVE_STOP','held-exposure',?,?)`,
+      PAPER_ACCOUNT, VENUE, instrument, PAPER_STOP_TYPE, qty, mark * stopFraction, Date.now(), Date.now());
     return instrument;
   }
 
@@ -134,7 +138,7 @@ describe('Risk gate (Part 17)', () => {
     updateControl('owner', { pausedNewOrders: true }); expect(evaluateRisk(prop(id, last)).reasonCodes).toContain('NEW_ORDERS_PAUSED');
     updateControl('owner', { pausedNewOrders: false, emergency: true }); expect(evaluateRisk(prop(id, last)).reasonCodes).toContain('EMERGENCY_STOP_ACTIVE');
   });
-  it('excludes funding from PnL and retains a breached breaker after a partial top-up', () => {
+  it('excludes funding from PnL and retains a breached breaker across a large top-up', () => {
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' });
     const lease = acquireOrRenewLease('engine', 'risk-fixture', 60_000)!;
     checkpointPortfolioMarks(lease); // establishes the baseline while unfunded
@@ -143,8 +147,63 @@ describe('Risk gate (Part 17)', () => {
     ledger(PAPER_ACCOUNT, 'FEE', -300); // simulate a $300 loss
     expect(accountState().dailyPnlPct).toBeCloseTo(-3, 6);
     expect(evaluateRisk(prop(id, last)).reasonCodes.join()).toMatch(/DAILY_LOSS_BREAKER/);
-    ledger(PAPER_ACCOUNT, 'DEPOSIT', 5_000); // topping up does not reset the breaker
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 100_000); // topping up cannot dilute the historical loss
+    expect(accountState().dailyPnlPct).toBeCloseTo(-3, 6);
     expect(evaluateRisk(prop(id, last)).reasonCodes.join()).toMatch(/DAILY_LOSS_BREAKER/);
+    checkpointPortfolioMarks(lease);
+    expect(accountState().startOfDayEquity).toBe(10_000);
+    ledger(PAPER_ACCOUNT, 'WITHDRAW', -50_000);
+    expect(accountState().dailyPnlPct).toBeCloseTo(-3, 6);
+  });
+  it('clamps prospective trade loss to the remaining daily capacity', () => {
+    acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    const lease = acquireOrRenewLease('engine', 'risk-headroom', 60_000)!;
+    checkpointPortfolioMarks(lease);
+    ledger(PAPER_ACCOUNT, 'FEE', -190);
+    const r = evaluateRisk(prop(id, last));
+    expect(r.decision).toBe('ALLOW');
+    expect(r.evaluated.remainingLossBudgetUsd).toBeCloseTo(10);
+    expect(r.sizing!.riskBudget).toBeCloseTo(10);
+    expect(r.sizing!.qty * r.sizing!.perUnitLoss).toBeLessThanOrEqual(10 + 1e-8);
+    ledger(PAPER_ACCOUNT, 'FEE', -10);
+    const denied = evaluateRisk(prop(id, last));
+    expect(denied.decision).toBe('DENY');
+    expect(denied.reasonCodes).toContain('LOSS_BUDGET_EXHAUSTED');
+    expect(denied.sizing).toBeNull();
+  });
+  it('clamps prospective loss at the weekly and lifetime drawdown boundaries independently', () => {
+    acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
+    const monday = new Date(now); monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+    const week = monday.toISOString().slice(0, 10);
+    ledger(PAPER_ACCOUNT, 'FEE', -390);
+    setSetting('marks2:' + PAPER_ACCOUNT, { day, week, sodPerf: -390, sowPerf: 0, hwmPerf: 0,
+      sodEquity: 9610, sowEquity: 10000, hwmEquity: 10000 });
+    const weekly = evaluateRisk(prop(id, last), now);
+    expect(weekly.decision).toBe('ALLOW');
+    expect(weekly.evaluated.weeklyLossHeadroomUsd).toBeCloseTo(10);
+    expect(weekly.sizing!.riskBudget).toBeCloseTo(10);
+    ledger(PAPER_ACCOUNT, 'FEE', -400);
+    setSetting('marks2:' + PAPER_ACCOUNT, { day, week, sodPerf: -790, sowPerf: -790, hwmPerf: 0,
+      sodEquity: 9210, sowEquity: 9210, hwmEquity: 10000 });
+    const drawdown = evaluateRisk(prop(id, last), now);
+    expect(drawdown.decision).toBe('NEEDS_REVIEW');
+    expect(drawdown.evaluated.drawdownLossHeadroomUsd).toBeCloseTo(10);
+    expect(drawdown.sizing!.riskBudget).toBeCloseTo(10);
+  });
+  it('counts profitable open holdings’ incremental stop downside even when entry-basis risk is zero', () => {
+    acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    const lease = acquireOrRenewLease('engine', 'risk-stress', 60_000)!;
+    checkpointPortfolioMarks(lease);
+    heldExposure(3000, 0.90, 0.93); // position marked $300 above its cost
+    const r = evaluateRisk(prop(id, last));
+    expect(accountState().openRiskUsd).toBe(0);
+    expect(r.evaluated.openStressLossUsd).toBeGreaterThan(200);
+    expect(r.decision).toBe('DENY');
+    expect(r.reasonCodes).toContain('LOSS_BUDGET_EXHAUSTED');
   });
   it('uses persisted positions for cooldown and rolling entry limits', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, postExitCooldownMs: 10000, stopLossCooldownMs: 30000, entryFrequencyWindowMs: 60000, maxEntriesPerWindow: 1 });

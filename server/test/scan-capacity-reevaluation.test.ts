@@ -1,3 +1,4 @@
+import { PAPER_STOP_TYPE, VENUE } from '../src/exec/paperOrders.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RiskDecision } from '../src/risk/gate.js';
 
@@ -358,6 +359,9 @@ describe('capacity codes match what the real risk gate emits', () => {
     expect(evaluateRisk(prop).decision).toBe('ALLOW');
     run(`INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,planned_risk)
       VALUES ('open1',?,'crypto:binance:BTCUSDT','crypto','LONG','trend_pullback',0.0001,100,99.9,99.9,'[]','OPEN',1,0.01)`, PAPER_ACCOUNT);
+    run(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,stop_price,status,purpose,position_id,created_at,updated_at)
+      VALUES ('fixture-stop','stop-open1',?,?,'crypto:binance:BTCUSDT','SELL',?,0.0001,99.9,'ACTIVE','PROTECTIVE_STOP','open1',1,1)`,
+      PAPER_ACCOUNT, VENUE, PAPER_STOP_TYPE);
     const denied = evaluateRisk({ ...prop, idempotencyKey: 'k-cap-2' });
     expect(denied.decision).toBe('DENY');
     expect(denied.reasonCodes.some((c) => c.startsWith('MAX_CONCURRENT_POSITIONS'))).toBe(true);
