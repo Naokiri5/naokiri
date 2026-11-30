@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { closeDb, openDb, run } from '../src/db/db.js';
 import { buildApp } from '../src/index.js';
 import { telemetry } from '../src/core/telemetry.js';
+import { bus } from '../src/core/bus.js';
 import { sha256 } from '../src/core/util.js';
 
 describe('owner telemetry streams', () => {
@@ -84,6 +85,22 @@ describe('owner telemetry streams', () => {
     const frames = await readUntil(stream, 'replay-fixture');
     expect(frames).toContain(`id: ${order.id}\nevent: order`);
     expect(frames).not.toContain('filtered-out');
+    await stream.reader.cancel();
+  });
+
+  it('delivers cognitive invalidations only to an authenticated owner and reads authoritative state', async () => {
+    expect((await app.inject({ url: '/api/stream?topics=cognitive' })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/bot' })).statusCode).toBe(401);
+    const stream = await openStream('?topics=cognitive');
+    await readUntil(stream, 'event: hello');
+    const before = (await app.inject({ url: '/api/bot', headers: { cookie } })).json().status.internalProcesses;
+    expect(before).toMatchObject({ tradingAuthority: false, continuousLearning: { state: 'IDLE', observation: null } });
+    bus.publish('cognitive', { kind: 'INTERNAL_PROCESSES_CHANGED' });
+    const frames = await readUntil(stream, 'INTERNAL_PROCESSES_CHANGED');
+    expect(frames).toContain('event: cognitive');
+    const after = await app.inject({ url: '/api/bot', headers: { cookie } });
+    expect(after.headers['cache-control']).toBe('no-store');
+    expect(after.json().status.internalProcesses).toEqual(before);
     await stream.reader.cancel();
   });
 

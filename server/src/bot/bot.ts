@@ -15,7 +15,8 @@ import { currentPolicy } from '../risk/policy.js';
 import { notify } from '../notify/notify.js';
 import { journal } from '../journal/journal.js';
 import { refreshBrainSnapshot } from '../knowledge/brain.js';
-import { recordAutonomicObservation, recordLearningEvidence, resetInternalProcesses } from '../knowledge/cognitive/internalProcesses.js';
+import { beginLearningCycle, completeLearningCycle, deferLearningCycle, failLearningCycle,
+  internalProcessOverview, recordAutonomicObservation, resetInternalProcesses } from '../knowledge/cognitive/internalProcesses.js';
 import { recentInternalLearningEvidence, registerDirectionForecast } from '../ditas/service.js';
 import { verifyDueForecasts } from '../ditas/forecastVerifier.js';
 import { linkClosedTrades } from '../ditas/tradeOutcomes.js';
@@ -60,10 +61,44 @@ let activeLease: LeaseFence | null = null;
 let takeoverRefused = false;
 let lastScannedSettlementCursor = 0;
 
+// Coalesce evidence invalidations outside the protective call stack. The
+// authenticated existing stream carries no balances, positions or authority.
+let cognitiveTelemetryQueued = false;
+function queueCognitiveTelemetry() {
+  if (cognitiveTelemetryQueued) return;
+  cognitiveTelemetryQueued = true;
+  setImmediate(() => {
+    cognitiveTelemetryQueued = false;
+    try { bus.publish('cognitive', { kind: 'INTERNAL_PROCESSES_CHANGED' }); }
+    catch { console.error('Cognitive telemetry publication failed'); }
+  });
+}
+function clearCognitiveEvidence() {
+  resetInternalProcesses();
+  queueCognitiveTelemetry();
+}
+let lastProtectionSample = performance.eventLoopUtilization();
+let lastReflectionSample = performance.eventLoopUtilization();
+function observeProtection(failed = false, reflection = false) {
+  const sample = performance.eventLoopUtilization();
+  const busy = performance.eventLoopUtilization(sample, reflection ? lastReflectionSample : lastProtectionSample).utilization;
+  if (reflection) lastReflectionSample = sample;
+  else lastProtectionSample = sample;
+  const t0 = performance.now();
+  const observation = recordAutonomicObservation({
+    now: Date.now(), monitorAt: botStatus.lastMonitorAt,
+    monitorMaxAgeMs: staleAfter().monitorMs, monitorFailing: botStatus.monitorFailing || failed || lanes.protection.error !== null,
+    eventLoopUtilization: busy,
+  });
+  record('bot.cognitive.observation', performance.now() - t0);
+  queueCognitiveTelemetry();
+  return observation;
+}
+
 function setEngineRole(role: 'LEADER' | 'STANDBY') {
   if (isShuttingDown() || !botStatus.running || botStatus.role === role) return;
   const previous = botStatus.role;
-  resetInternalProcesses();
+  clearCognitiveEvidence();
   botStatus.role = role;
   try {
     journal('SYSTEM', role === 'LEADER' ? `Engine lease acquired by ${botStatus.instanceId}` : `Engine on standby: ${botStatus.instanceId}`);
@@ -80,6 +115,13 @@ function holdEngine(): LeaseFence | null {
       if (activeLease?.acquired_at !== lease.acquired_at || activeLease?.epoch !== lease.epoch) {
         if (!takeoverAllowed(lease)) return null;
         lastScannedSettlementCursor = 0;
+        // A new fencing epoch cannot inherit protection or learning evidence
+        // from a previous lease, even if the holder and role are unchanged.
+        botStatus.lastMonitorAt = 0;
+        botStatus.monitorFailing = false;
+        lastProtectionSample = performance.eventLoopUtilization();
+        lastReflectionSample = lastProtectionSample;
+        clearCognitiveEvidence();
       }
       activeLease = { name: lease.name, holder: lease.holder, acquired_at: lease.acquired_at, epoch: lease.epoch };
       setEngineRole('LEADER');
@@ -189,6 +231,10 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
   } finally {
     lane.inFlight = false;
     record(`bot.${name}`, performance.now() - started);
+    if (name === 'protection' && stillLeader(lease)) {
+      try { observeProtection(lane.error !== null); }
+      catch { console.error('Cognitive protection observation failed'); }
+    }
   }
 }
 
@@ -324,12 +370,13 @@ function researchLane() {
   const sample = performance.eventLoopUtilization();
   const busy = performance.eventLoopUtilization(sample, lastResearchSample).utilization;
   lastResearchSample = sample;
-  if (isShuttingDown() || !botStatus.running || botStatus.role !== 'LEADER') return;
+  if (isShuttingDown() || !botStatus.running || botStatus.role !== 'LEADER' || !activeEngineFence()) return;
   const autonomic = recordAutonomicObservation({
     now: Date.now(), monitorAt: botStatus.lastMonitorAt,
-    monitorMaxAgeMs: staleAfter().monitorMs, monitorFailing: botStatus.monitorFailing,
+    monitorMaxAgeMs: staleAfter().monitorMs, monitorFailing: botStatus.monitorFailing || lanes.protection.error !== null,
     eventLoopUtilization: busy,
   });
+  queueCognitiveTelemetry();
   if (!autonomic.researchAllowed) {
     lanes.research.deferredAt = Date.now();
     lanes.research.deferReason = autonomic.reason;
@@ -395,16 +442,33 @@ const backgroundLane = () => runLane('background', async (lease) => {
   try { refreshSupportDiscounts(Date.now(), lease); } catch (error) { botStatus.lastError = `worker-reliability: ${errorText(error).slice(0, 200)}`; }
   if (!stillLeader(lease)) return;
   const suspended = checkStrategyHealth(lease);
-  // Reuse the background lane and canonical memory; never delay protective exits.
+  // REFLECT uses the same bounded forecast verifier and background lane. It
+  // does not run until protection is current and capacity is available.
+  // An overdue attempt is diagnostic only; we never race a timeout and
+  // release the in-flight guard while the verifier could still be writing.
   if (stillLeader(lease)) {
-    try {
-      await verifyDueForecasts(lease);
-      if (!stillLeader(lease)) return;
-      recordLearningEvidence(recentInternalLearningEvidence());
+    if (!observeProtection(false, true).researchAllowed) {
+      deferLearningCycle(Date.now());
+      queueCognitiveTelemetry();
+    } else {
+      const token = beginLearningCycle(Date.now());
+      if (token) {
+        queueCognitiveTelemetry();
+        try {
+          const result = await verifyDueForecasts(lease);
+          if (!stillLeader(lease)) return;
+          if (result.deferred > 0) deferLearningCycle(Date.now(), token);
+          else completeLearningCycle(token, recentInternalLearningEvidence());
+        } catch (error) {
+          if (stillLeader(lease)) {
+            failLearningCycle(token, Date.now());
+            botStatus.lastError = `learning-evidence: ${errorText(error).slice(0, 200)}`;
+          }
+        } finally { queueCognitiveTelemetry(); }
+      }
     }
-    catch (error) { botStatus.lastError = `learning-evidence: ${errorText(error).slice(0, 200)}`; }
   }
-  if (suspended.length) notify('WARNING', 'Strategy auto-suspended', suspended.join(', '), 'strategy-health');
+  if (stillLeader(lease) && suspended.length) notify('WARNING', 'Strategy auto-suspended', suspended.join(', '), 'strategy-health');
 });
 
 /** Scheduled backup + restore check (leader only, from the background lane). Failures alert at most hourly. */
@@ -444,7 +508,7 @@ export function stopBot() {
   scanDirty = false;
   botStatus.running = false;
   botStatus.role = 'STOPPED';
-  resetInternalProcesses();
+  clearCognitiveEvidence();
 }
 /** Lanes currently executing (graceful drain waits for these before the lease is released and the DB closed). */
 export const lanesBusy = () => Object.values(lanes).some((lane) => lane.inFlight);
@@ -484,7 +548,9 @@ export function drainBot(timeoutMs = 20_000, beforeRelease?: () => Promise<void>
 export function botStatusView(acct = accountState()) {
   const ctl = getControl();
   return {
-    ...botStatus, lanes, display: displayMode(ctl), mode: ctl.mode, paused: ctl.pausedNewOrders, emergency: ctl.emergency,
+    ...botStatus, lanes,
+    internalProcesses: internalProcessOverview(Date.now(), Math.max(180_000, CAPABILITY_REFRESH_INTERVAL_MS * 3)),
+    display: displayMode(ctl), mode: ctl.mode, paused: ctl.pausedNewOrders, emergency: ctl.emergency,
     policyAccepted: !!currentPolicy(), funded: acct.deposits > 0, equity: acct.equity,
     state: ctl.emergency ? 'EMERGENCY' : ctl.pausedNewOrders ? 'PAUSED' : ctl.mode === 'OBSERVE' ? 'OBSERVING' : ctl.mode === 'PAPER' ? 'PAPER_TRADING' : ctl.mode === 'APPROVAL' ? 'AWAITING_APPROVAL' : 'BOUNDED_LIVE',
   };

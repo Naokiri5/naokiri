@@ -63,6 +63,10 @@ test('Central Command renders offline, paper reconciliation and research states 
   await expect(command.getByText('Awaiting first comparison', { exact: true })).toBeVisible();
   await expect(command.getByText('Awaiting samples', { exact: true })).toHaveCount(2);
   await expect(command.getByRole('link', { name: 'Release gates' })).toHaveAttribute('href', '/qa');
+  await expect(page.getByText('REFLEX · Protection observation', { exact: true })).toBeVisible();
+  await expect(page.getByText('No fresh protection evidence.', { exact: true })).toBeVisible();
+  await expect(page.getByText('REFLECT · Learning evidence', { exact: true })).toBeVisible();
+  await expect(page.getByText('Read-only observation. Neither process grants order authority or certifies trading readiness.', { exact: true })).toBeVisible();
 });
 
 test('FAST and DEEP inspect existing research without changing execution mode', async () => {

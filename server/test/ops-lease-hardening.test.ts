@@ -14,6 +14,9 @@ import { readiness, protectionIntervalMs, _resetWatchdog } from '../src/ops/read
 import { botStatus, botStatusView, startBot, stopBot, drainBot, ENGINE_LEASE, SETTLEMENT_RESCAN_MIN_MS, engineLeaseTtlMs, _test } from '../src/bot/bot.js';
 import * as lab from '../src/lab/lab.js';
 import * as oms from '../src/exec/oms.js';
+import * as forecastVerifier from '../src/ditas/forecastVerifier.js';
+import { internalProcessOverview, REFLECTION_STALL_AFTER_MS } from '../src/knowledge/cognitive/internalProcesses.js';
+import { performance } from 'node:perf_hooks';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 import { runtimeIntegrityStatus, storeIntegrityResult, RUNTIME_INTEGRITY_KEY } from '../src/ops/runtimeIntegrity.js';
@@ -38,6 +41,11 @@ vi.mock('../src/whales/prints.js', async (orig) => ({ ...(await orig<object>()),
 vi.mock('../src/news/news.js', async (orig) => ({ ...(await orig<object>()), refreshNews: async () => 0 }));
 vi.mock('../src/lab/lab.js', async (orig) => { const real = await orig<typeof import('../src/lab/lab.js')>(); return { ...real, checkStrategyHealth: vi.fn(real.checkStrategyHealth) }; });
 vi.mock('../src/exec/oms.js', async (orig) => { const real = await orig<typeof import('../src/exec/oms.js')>(); return { ...real, monitorPositions: vi.fn(real.monitorPositions), submitEntry: vi.fn(real.submitEntry) }; });
+
+vi.mock('../src/ditas/forecastVerifier.js', async (orig) => {
+  const real = await orig<typeof import('../src/ditas/forecastVerifier.js')>();
+  return { ...real, verifyDueForecasts: vi.fn(real.verifyDueForecasts) };
+});
 
 function report(id: string, last: number): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
@@ -64,7 +72,7 @@ describe('engine lease hardening (additive to holdEngine)', () => {
     hooks.tickers = async () => {};
     hooks.books = async () => {};
     hooks.deep = async () => {};
-    vi.mocked(oms.monitorPositions).mockClear(); vi.mocked(oms.submitEntry).mockClear(); vi.mocked(lab.checkStrategyHealth).mockClear(); _resetWatchdog();
+    vi.mocked(oms.monitorPositions).mockClear(); vi.mocked(oms.submitEntry).mockClear(); vi.mocked(lab.checkStrategyHealth).mockClear(); vi.mocked(forecastVerifier.verifyDueForecasts).mockClear(); _resetWatchdog();
   });
   afterEach(() => { stopBot(); setCrashHook(null); vi.useRealTimers(); _test.resetTakeoverRefusal(); (config as any).offline = wasOffline; });
 
@@ -375,6 +383,55 @@ describe('engine lease hardening (additive to holdEngine)', () => {
       releaseScan();
       await vi.advanceTimersByTimeAsync(0);
     }
+  });
+
+  it('protects and closes an open PAPER position while REFLECT awaits and then fails', async () => {
+    const utilization = vi.spyOn(performance, 'eventLoopUtilization')
+      .mockReturnValue({ idle: 1, active: 0, utilization: 0 });
+    let started!: () => void;
+    let fail!: (error: Error) => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const pending = new Promise<Awaited<ReturnType<typeof forecastVerifier.verifyDueForecasts>>>((_resolve, reject) => { fail = reject; });
+    let running: Promise<void> | undefined;
+    try {
+      await _test.protectionLane();
+      expect(oms.submitEntry(report(id, last), 'bot').ok).toBe(true);
+      vi.mocked(forecastVerifier.verifyDueForecasts).mockImplementationOnce(() => { started(); return pending; });
+      running = _test.backgroundLane();
+      await Promise.race([entered, running.then(() => { throw new Error('REFLECT did not start'); })]);
+      const view = () => internalProcessOverview(Date.now(), 180_000);
+      expect(view().continuousLearning.state).toBe('RUNNING');
+      expect(internalProcessOverview(Date.now() + REFLECTION_STALL_AFTER_MS, 180_000).continuousLearning.state).toBe('STALLED');
+      await _test.backgroundLane(); // no second attempt while the original is in flight
+      expect(forecastVerifier.verifyDueForecasts).toHaveBeenCalledTimes(1);
+      setBook(id, last * 0.96);
+      await _test.protectionLane();
+      expect(openPositions()).toHaveLength(0);
+      expect(reconcile().ok).toBe(true);
+      expect(view().autonomicProtection.observation?.researchAllowed).toBe(true);
+      fail(new Error('synthetic reflection failure'));
+      await running;
+      expect(view().continuousLearning).toMatchObject({ state: 'FAILED', observation: null });
+      expect(view().autonomicProtection.observation?.researchAllowed).toBe(true);
+    } finally {
+      // Do not leave an unresolved async operation on a failed assertion.
+      if (running) { fail(new Error('fixture cleanup')); await running; }
+      utilization.mockRestore();
+    }
+  });
+
+  it('invalidates protection evidence when the same leader acquires a new lease epoch', async () => {
+    await _test.protectionLane();
+    expect(botStatus.lastMonitorAt).toBeGreaterThan(0);
+    const prior = currentLease(ENGINE_LEASE)!;
+    expect(internalProcessOverview(Date.now(), 180_000).autonomicProtection.observation).not.toBeNull();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(prior.expires_at + 1);
+    expect(_test.holdEngine()).toBe(true);
+    expect(botStatus.role).toBe('LEADER');
+    expect(currentLease(ENGINE_LEASE)!.epoch).toBeGreaterThan(prior.epoch);
+    expect(botStatus.lastMonitorAt).toBe(0);
+    expect(internalProcessOverview(Date.now(), 180_000).autonomicProtection.observation).toBeNull();
   });
 
   it('freezes automated exposure while the monitor fails and resumes after a successful pass', async () => {

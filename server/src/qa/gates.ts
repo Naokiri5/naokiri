@@ -45,6 +45,20 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  ...[
+    'does not extend healthy protection beyond the monitor deadline',
+    'keeps stalled learning in flight and rejects stale attempt completion after reset',
+    'clears prior evidence on a new run, failure or deferral and never grants authority',
+  ].map(title => ({ file: 'server/test/brainos71-internal-processes.test.ts', fullName: `BrainOS 7.1 internal processes ${title}` })),
+  ...[
+    'recursively audits the production cognitive graph with no boundary violations',
+    'rejects cognitive HTTP, SQLite and environment access through direct or transitive imports',
+  ].map(title => ({ file: 'server/test/brainos7-authority.audit.test.ts', fullName: `BrainOS 7 research-only single-authority AST audit ${title}` })),
+  ...[
+    'protects and closes an open PAPER position while REFLECT awaits and then fails',
+    'invalidates protection evidence when the same leader acquires a new lease epoch',
+  ].map(title => ({ file: 'server/test/ops-lease-hardening.test.ts', fullName: `engine lease hardening (additive to holdEngine) ${title}` })),
+  { file: 'server/test/stream-shutdown.test.ts', fullName: 'owner telemetry streams delivers cognitive invalidations only to an authenticated owner and reads authoritative state' },
   { file: 'server/test/oms.test.ts', fullName: 'Paper OMS lifecycle (Parts 17/20/26/27) freezes new entries at the shutdown boundary but permits existing protective exits' },
   { file: 'server/test/oms.test.ts', fullName: 'Paper OMS lifecycle (Parts 17/20/26/27) detects a mismatched principal debit on an open position even when the ledger units and fees agree' },
   { file: 'server/test/oms-notional-backstop.test.ts', fullName: 'OMS notional backstop checks the independently rounded BUY and FEE debits against exact cash under the write lock' },

@@ -59,6 +59,28 @@ const COMMAND_LANES = [
   ['background', 'Maintenance', ''],
 ] as const;
 
+type InternalProcesses = {
+  autonomicProtection: { observation: { status: 'DEFERRED' | 'OBSERVED'; reason: string | null; observedAt: number } | null };
+  continuousLearning: { state: 'IDLE' | 'RUNNING' | 'STALLED' | 'FAILED' | 'DEFERRED' | 'COMPLETED' | 'STALE'; stateAt: number | null };
+};
+
+function InternalProcessStatus({ view }: { view?: InternalProcesses }) {
+  const protection = view?.autonomicProtection.observation;
+  const learning = view?.continuousLearning;
+  const state = learning?.state ?? 'IDLE';
+  return <Card title="Internal cognitive processes">
+    <div className="col">
+      <div className="row between"><strong>REFLEX · Protection observation</strong>
+        <Badge v={!protection ? 'Not observed' : protection.status === 'OBSERVED' ? 'Current' : 'Deferred'} tone={!protection || protection.status === 'DEFERRED' ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{protection ? (protection.reason ?? 'Protection monitor observed') + ' · ' + fmt.ago(protection.observedAt) : 'No fresh protection evidence.'}</p>
+      <div className="row between"><strong>REFLECT · Learning evidence</strong>
+        <Badge v={state} tone={['FAILED', 'STALLED', 'DEFERRED', 'STALE'].includes(state) ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{state === 'STALLED' ? 'Reflection is overdue; the original attempt remains guarded against overlap.' : 'Existing background lane · ' + fmt.ago(learning?.stateAt)}</p>
+      <p className="hint">Read-only observation. Neither process grants order authority or certifies trading readiness.</p>
+    </div>
+  </Card>;
+}
+
 function CentralCommand({ command, lanes, mode }: { command?: CommandStatus; lanes?: Record<string, CommandLane>; mode?: string }) {
   return <section className="col" aria-label="MIA Central Command">
     <Card title="MIA Central Command" right={<Link to="/qa">Release gates</Link>}>
@@ -187,7 +209,7 @@ function RiskSummary({ shell, command }: { shell: ShellState; command?: CommandS
 }
 
 export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellState }) {
-  const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health'], every: 20_000 });
+  const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
   const [pw, setPw] = useState('');
   const [mind, setMind] = useState<Mind>('FAST');
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
@@ -214,7 +236,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
     <details className="mia-advanced" open={legacy ? true : undefined}>
       <summary>Advanced Details</summary>
       {!legacy && <GroupTabs />}
-    {command && <div className="mia-dashboard-section"><CentralCommand command={command} lanes={s?.lanes} mode={s?.display} /></div>}
+    {command && <div className="mia-dashboard-section"><CentralCommand command={command} lanes={s?.lanes} mode={s?.display} /><InternalProcessStatus view={s?.internalProcesses} /></div>}
     <div className="grid g2" id="paper-controls" tabIndex={-1} aria-label="Paper settings">
       <Card title="Automation mode"><div className="col">
         {MODES.map(([mode, label, description]) => <div key={mode} className="mia-mode-option">

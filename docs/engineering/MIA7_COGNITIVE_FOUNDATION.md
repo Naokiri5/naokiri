@@ -64,3 +64,43 @@ not a second controller. This increment adds no user-facing Quant Academy or ext
 ## Acceptance principle
 
 More agents, skills and generated hypotheses do not inherently improve predictions or guarantee profits. Compare out-of-sample calibration, net post-cost expectancy, drawdown, opportunity abstention, reproducibility and reliability to a frozen baseline. The owner retains emergency stop, risk limits, account authorization, and release control.
+
+## 2026-11-30 — Consolidated cognitive-runtime increment (PR #140)
+
+The ten uploaded continuation briefs refer to older #135 and hypothetical
+`coordinator.ts` / `FeatureBusReader` components not present in the exact integrated
+tree. Continue in #140; do not merge the historical draft or recreate its proposed
+controller. This increment is functional inside the incumbent leader-owned
+PAPER runtime; it neither ports the runtime to a hosted worker nor certifies LIVE.
+
+| Brief(s) | Disposition in canonical implementation |
+| --- | --- |
+| Cognitive coordination and TypeScript benchmark | Benchmark actual `recordAutonomicObservation` and `internalProcessOverview` in `scripts/benchmark-internal-processes.mts`; report p50/p95/p99, loop delay and observed GC. No placeholder buildTickFrame or claim of end-to-end market latency. |
+| 8–9 stage profiler / coordinator refactor | Keep telemetry outside protective call stack via single coalesced invalidation; reuse canonical latency ring. No speculative shared buffer, extra worker or mutable cross-call tick object. |
+| 10–12 duplicate SSE and isolation drafts | Existing authenticated capped/replayable /api/stream publishes additive cognitive invalidations. /api/bot supplies read-only fresh observations; existing Autopilot Advanced Details subscribes through useApi. No new transport or mutation route. |
+| 13–15 AST/release artifact/runner/React | Extend exact named P0 assertions, Oxc recursive boundary audit, incumbent three-seed verification runner and existing React hook. Existing commit/report hash evidence remains; no separate release certificate, classic TypeScript API audit or duplicate CI workflow. |
+
+REFLEX evidence is sampled after the actual protective lane pass, expires at the
+canonical monitor deadline rather than the broader capability TTL, and is
+invalidated on every fencing epoch (including same-holder renew-after-expiry).
+Previous epoch monitor timestamps cannot authorize an entry in the new epoch.
+Actual stops and portfolio checkpoint behavior remain with the existing OMS
+and risk owner. A failed protection pass does not become healthy merely because
+a research sampler ran. The control and financial authority flags are unchanged.
+
+REFLECT is the existing background forecast-verification pass, not a new trading
+mind. Current protection/capacity is required to start it. Attempts expose
+RUNNING, STALLED, FAILED, DEFERRED, COMPLETED and STALE; old observation is cleared
+when a new attempt begins, and a stale attempt token cannot complete after reset.
+A 60-second overrun is a diagnostic, **not** a timeout that releases the in-flight
+guard; the noncancelable verifier must settle before a new attempt may begin.
+Protective lanes continue independently while the async verifier awaits or fails.
+A CPU-blocking task can still stall the process, and a hung REFLECT can delay
+other background maintenance; hosted isolation and provider deadline certification
+remain necessary. No strategy promotion or calibration proof is implied.
+
+Run the focused regression suites, full existing CI and the benchmark:
+`node --import tsx scripts/benchmark-internal-processes.mts`.
+Prospective market data, durable PostgreSQL OMS reservation, exact session loss
+attribution, hosting, independent review and 7–14-day PAPER soak are still release
+blockers. Keep #140 on HOLD and LIVE locked.
