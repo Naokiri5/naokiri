@@ -141,7 +141,11 @@ function IntelligenceNetwork() {
     <StoryTitle label="The intelligence network" title="One system, connected." />
     <div className="atelier-network-layout atelier-glass">
       <div className="atelier-network-map" role="group" aria-label="Intelligence engines">
-        <div className="atelier-network-ring" aria-hidden="true"><MiaMark size={53} /></div>
+        <div className="atelier-network-ring" aria-hidden="true">
+          <span className="atelier-sphere-pulse" />
+          <span className="atelier-sphere-orbit" />
+          <MiaMark size={54} />
+        </div>
         {engines.map(({ name, icon }, i) =>
           <button type="button" key={name} className={'atelier-network-node node-' + i} aria-pressed={active === i} onClick={() => setActive(i)}>
             <Icon name={icon} size={17} />{name}

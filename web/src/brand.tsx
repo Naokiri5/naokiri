@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useMiaTheme } from './theme';
 
 const icons = {
   arrow: <path d="M4 12h15m-6-6 6 6-6 6" />,
@@ -24,6 +25,7 @@ const icons = {
   refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.3 8a7.5 7.5 0 0 1 12.5-2L20 9m-16 6 2.2 3a7.5 7.5 0 0 0 12.5-2" /></>,
   settings: <><path d="M5 6h14M5 12h14M5 18h14" /><path d="M9 4v4m6 2v4m-5 2v4" strokeWidth="2.6" /></>,
   shield: <><path d="M12 3c2.4 2 5 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6c3 0 5.6-1 8-3Z" /><path d="m9 12 2 2 4-4" /></>,
+  sidebar: <><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9 4v16" /></>,
   spark: <><path d="M12 2.5 14.6 9.4 21.5 12l-6.9 2.6-2.6 6.9-2.6-6.9L2.5 12l6.9-2.6L12 2.5Z" /><path d="M5 3v4M3 5h4" /></>,
   sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5" /></>,
 } satisfies Record<string, ReactNode>;
@@ -37,18 +39,26 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   </svg>;
 }
 
-// V4 brand assets: approved silhouette and unchanged original custom wordmark artwork.
+// V4 brand assets: approved bear silhouette and unchanged original custom wordmark artwork.
 const brand = '/brand/v4';
-
-export function MiaMark({ size = 36 }: { size?: number }) {
-  return <img className="mia-mark mia-brand-v4" width={size} height={size}
-    src={`${brand}/emblem-white.svg`} alt="" aria-hidden="true" draggable={false} />;
+function useBrandVariant(): 'black' | 'white' {
+  const [theme] = useMiaTheme();
+  return theme === 'light' ? 'black' : 'white';
 }
 
-export function MiaWordmark({ primary = false }: { primary?: boolean }) {
-  if (primary) return <img className="mia-brand-v4 mia-primary-signature" src={`${brand}/logo-primary-white.svg`}
-    alt="MIA AI — Trading reimagined for the age of intelligence" width="158" height="59" draggable={false} />;
+export function MiaMark({ size = 36 }: { size?: number }) {
+  const variant = useBrandVariant();
+  return <img className="mia-mark mia-brand-v4" width={size} height={size}
+    src={`${brand}/emblem-${variant}.svg`} alt="" aria-hidden="true" draggable={false} />;
+}
+
+export function MiaWordmark({ primary = false, compact = false }: { primary?: boolean; compact?: boolean }) {
+  const variant = useBrandVariant();
+  if (primary) return <img className="mia-brand-v4 mia-primary-signature" src={`${brand}/logo-primary-${variant}.svg`}
+    alt="MIA AI — Trading reimagined for the age of intelligence" width="168" height="63" draggable={false} />;
+  if (compact) return <img className="mia-brand-v4 mia-compact-signature" src={`${brand}/logo-compact-${variant}.svg`}
+    alt="MIA AI" width="108" height="40" draggable={false} />;
   return <span className="mia-wordmark" role="img" aria-label="MIA AI">
-    <MiaMark /><span><img className="mia-brand-v4 mia-wordmark-art" src={`${brand}/wordmark-white.png`} alt="" width="80" height="16" draggable={false} /></span>
+    <MiaMark /><span><img className="mia-brand-v4 mia-wordmark-art" src={`${brand}/wordmark-${variant}.png`} alt="" width="82" height="16" draggable={false} /></span>
   </span>;
 }

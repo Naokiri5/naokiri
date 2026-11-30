@@ -4,15 +4,22 @@ import { Icon, type IconName } from './brand';
 
 const sectionIcons: Record<string, IconName> = { autopilot: 'compass', 'trader-joe': 'message', 'smart-portfolio': 'pie', settings: 'settings' };
 
-export function PrimaryNav() {
+export function PrimaryNav({ collapsed = false, onToggleCollapse }: { collapsed?: boolean; onToggleCollapse?: () => void }) {
   const current = groupForPath(useLocation().pathname);
   return <nav className="mia-primary-nav" aria-label="Main">
     {NAV_GROUPS.map((group) => <NavLink key={group.id} to={group.pages[0].to} end
+      title={collapsed ? group.label : undefined}
       className={current?.id === group.id ? 'active' : undefined}
       aria-current={current?.id === group.id ? 'page' : undefined}>
       <Icon name={sectionIcons[group.id] ?? 'compass'} size={17} />
-      <span>{group.label}</span>
+      <span className="mia-nav-label">{group.label}</span>
     </NavLink>)}
+    {onToggleCollapse && <button type="button" className="ghost mia-rail-toggle" onClick={onToggleCollapse}
+      aria-pressed={collapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+      <Icon name="sidebar" size={16} />
+      <span className="mia-nav-label">Collapse</span>
+    </button>}
   </nav>;
 }
 /**

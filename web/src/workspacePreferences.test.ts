@@ -5,12 +5,12 @@ import { currentSection } from './components/SectionIndex';
 describe('V22 display preferences', () => {
   it('validates only local presentation preferences', () => {
     expect(parseDisplayPreferences(JSON.stringify({
-      equityRange: '7D', researchTimeframe: '4h', reduceMotion: true,
+      equityRange: '7D', researchTimeframe: '4h', reduceMotion: true, sidebarCollapsed: true,
       mode: 'BOUNDED_LIVE', session: { active: true }, token: 'not-retained', tradeAuthority: true,
-    }))).toEqual({ equityRange: '7D', researchTimeframe: '4h', reduceMotion: true });
+    }))).toEqual({ equityRange: '7D', researchTimeframe: '4h', reduceMotion: true, sidebarCollapsed: true });
   });
-  it.each([null, '{', 'null', '[]', '{"equityRange":"1Y","researchTimeframe":"5m","reduceMotion":"true"}'])('uses safe defaults for invalid preference %s', raw => {
-    expect(parseDisplayPreferences(raw)).toEqual({ equityRange: 'ALL', researchTimeframe: '1h', reduceMotion: false });
+  it.each([null, '{', 'null', '[]', '{"equityRange":"1Y","researchTimeframe":"5m","reduceMotion":"true","sidebarCollapsed":"yes"}'])('uses safe defaults for invalid preference %s', raw => {
+    expect(parseDisplayPreferences(raw)).toEqual({ equityRange: 'ALL', researchTimeframe: '1h', reduceMotion: false, sidebarCollapsed: false });
   });
   it('filters recorded equity without manufacturing samples or modifying original data', () => {
     const day = 86_400_000;

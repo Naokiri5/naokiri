@@ -200,8 +200,13 @@
 
 .atelier-network-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: center; margin-top: 22px; padding: 24px; }
 .atelier-network-map { position: relative; min-height: 300px; display: grid; place-items: center; }
-.atelier-network-ring { display: grid; place-items: center; width: min(235px, 55%); aspect-ratio: 1; color: var(--mia-lavender); border-radius: 50%; border: 1px dashed color-mix(in srgb, var(--mia-lavender) 55%, transparent); background: radial-gradient(circle, color-mix(in srgb, var(--mia-lavender) 19%, transparent), transparent 67%); }
-.atelier-network-ring::after { content: ''; position: absolute; width: min(150px, 35%); aspect-ratio: 1; border: 1px solid var(--mia-edge); border-radius: 50%; }
+.atelier-network-ring { position: relative; isolation: isolate; display: grid; place-items: center; width: min(235px, 55%); aspect-ratio: 1; color: var(--mia-lavender); border-radius: 50%; border: 1px dashed color-mix(in srgb, var(--mia-lavender) 55%, transparent); background: radial-gradient(circle, color-mix(in srgb, var(--mia-lavender) 22%, transparent), color-mix(in srgb, var(--mia-azure) 8%, transparent) 46%, transparent 70%); }
+.atelier-network-ring::after { content: ''; position: absolute; width: 64%; aspect-ratio: 1; border: 1px solid var(--mia-edge); border-radius: 50%; z-index: -1; }
+.atelier-sphere-pulse { position: absolute; width: 48%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--mia-lavender) 32%, transparent), transparent 72%); animation: atelier-sphere-breathe 4.4s ease-in-out infinite; z-index: -1; }
+.atelier-sphere-orbit { position: absolute; inset: 12%; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--mia-azure) 36%, transparent); animation: atelier-sphere-spin 18s linear infinite; z-index: -1; }
+.atelier-sphere-orbit::before, .atelier-sphere-orbit::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--mia-lavender); box-shadow: 0 0 10px var(--mia-lavender); }
+.atelier-sphere-orbit::before { top: -3.5px; left: 50%; transform: translateX(-50%); }
+.atelier-sphere-orbit::after { bottom: -3.5px; left: 50%; transform: translateX(-50%); background: var(--mia-azure); box-shadow: 0 0 10px var(--mia-azure); }
 .atelier .atelier-network-node { position: absolute; display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding-inline: 11px; border-radius: 10px; border-color: var(--mia-edge); background: var(--mia-panel); font-size: 13px; font-weight: 750; white-space: nowrap; }
 .atelier .atelier-network-node[aria-pressed='true'] { border-color: var(--mia-lavender); color: var(--mia-lavender); background: var(--mia-elevated); }
 .atelier-network-node.node-0 { top: 3%; left: 50%; transform: translateX(-50%); }
@@ -274,6 +279,8 @@
   to { transform: translateY(0) rotate(0); opacity: 1; }
 }
 @keyframes atelier-sweep { from { transform: rotate(-160deg); } to { transform: rotate(55deg); } }
+@keyframes atelier-sphere-breathe { 0%, 100% { transform: scale(.92); opacity: .68; } 50% { transform: scale(1.08); opacity: 1; } }
+@keyframes atelier-sphere-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 @media (max-width: 1100px) {
   .atelier-hero { min-height: 0; }

@@ -5,8 +5,8 @@ export const EQUITY_RANGES = ['24H', '7D', '30D', 'ALL'] as const;
 export const RESEARCH_TIMEFRAMES = ['15m', '1h', '4h'] as const;
 export type EquityRange = typeof EQUITY_RANGES[number];
 export type ResearchTimeframe = typeof RESEARCH_TIMEFRAMES[number];
-export type DisplayPreferences = { equityRange: EquityRange; researchTimeframe: ResearchTimeframe; reduceMotion: boolean };
-const defaults: DisplayPreferences = { equityRange: 'ALL', researchTimeframe: '1h', reduceMotion: false };
+export type DisplayPreferences = { equityRange: EquityRange; researchTimeframe: ResearchTimeframe; reduceMotion: boolean; sidebarCollapsed: boolean };
+const defaults: DisplayPreferences = { equityRange: 'ALL', researchTimeframe: '1h', reduceMotion: false, sidebarCollapsed: false };
 
 /** Allowlist presentation values; never retain account, authentication or execution state. */
 export function parseDisplayPreferences(raw: string | null): DisplayPreferences {
@@ -17,6 +17,7 @@ export function parseDisplayPreferences(raw: string | null): DisplayPreferences 
       equityRange: EQUITY_RANGES.includes(v.equityRange) ? v.equityRange : defaults.equityRange,
       researchTimeframe: RESEARCH_TIMEFRAMES.includes(v.researchTimeframe) ? v.researchTimeframe : defaults.researchTimeframe,
       reduceMotion: v.reduceMotion === true,
+      sidebarCollapsed: v.sidebarCollapsed === true,
     };
   } catch { return { ...defaults }; }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePrivy } from '@privy-io/react-auth';
 import { PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { requirePrivyLogout, completePrivyLogout } from './privy/browserSession';
@@ -15,6 +15,7 @@ import { GroupTabs, PrimaryNav } from './Navigation';
 import { Icon, MiaWordmark } from './brand';
 import { AccessScreen } from './AccessScreen';
 import { useMiaTheme } from './theme';
+import { useWorkspacePreferences } from './workspacePreferences';
 import './cockpit.css';
 
 type AuthReply = { mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig; stepUp?: string };
@@ -97,9 +98,11 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const shell = useApi<ShellDto>('/api/shell', { topics: ['mode', 'bot', 'notification', 'position', 'health'], every: 15_000 });
   const [palette, setPalette] = useState(false);
-  useEffect(() => { const h = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); } }; window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h); }, []);
+  useLayoutEffect(() => { const h = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); } }; window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h); }, []);
   const [joe, setJoe] = useState(false);
   const [theme, toggleTheme] = useMiaTheme();
+  const { preferences, update } = useWorkspacePreferences();
+  const collapsed = preferences.sidebarCollapsed;
   const loc = useLocation();
   const s = shell.data; const nav = useNavigate();
   // /app is the protected entry, while original deep links stay valid for backwards compatibility.
@@ -108,7 +111,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
     : loc;
   const cockpit = routeLocation.pathname === '/' || routeLocation.pathname === '/autopilot';
   const joePage = ['/joe', '/trader-joe'].includes(routeLocation.pathname);
-  return <div className="shell mia-operator-shell">
+  return <div className={'shell mia-operator-shell' + (collapsed ? ' collapsed' : '')}>
     <a className="mia-skip-link" href="#mia-main-content">Skip to main content</a>
     <header className="top">
       <Link className="brand" to="/app" aria-label="MIA Autopilot"><MiaWordmark /></Link>
@@ -122,7 +125,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
         <button className="ghost mia-sign-out" onClick={async () => { setSignOutError(null); try { await api('/api/auth/logout', { body: {} }); await onLogout(); } catch (e) { setSignOutError(e instanceof Error ? e.message : 'Sign out failed'); } }}>Sign out</button>
       </div>
     </header>
-    <PrimaryNav />
+    <PrimaryNav collapsed={collapsed} onToggleCollapse={() => update('sidebarCollapsed', !collapsed)} />
     <main id="mia-main-content" tabIndex={-1}>
       <div className="mia-notices" aria-label="Workspace notices">
         <StaleBanner shell={shell} />
