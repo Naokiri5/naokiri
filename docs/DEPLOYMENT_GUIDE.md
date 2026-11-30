@@ -263,3 +263,18 @@ and transaction firewall (Part 24), a live venue adapter, the Independent Releas
 authorization.
 
 For signal handling, lease-safe drain, and three-pass offline P0 evidence, see [BrainOS shutdown and release runbook](operations/BRAINOS_SHUTDOWN_AND_RELEASE.md).
+
+### Optional preview-only ignored build utility
+
+`scripts/vercel-ignore-build.sh` is an offline-tested utility, not an active
+Vercel setting. It returns **1 (build)** for production, unknown environments,
+manual/redeploy ambiguity, missing/mismatched commit identities, shallow or
+diverged history and any non-documentation change. It returns **0 (skip)** only
+for a nonempty, verified preview diff consisting solely of README.md or
+Markdown files under docs/. The existing infrastructure verification exercises
+multi-commit histories, renames, force-build overrides and uncertainty.
+
+Leave the canonical production project's Ignored Build Step on its normal
+build behavior. The helper cannot solve plan eligibility, serverless financial
+transactions, queue cadence or the runtime lock. No production settings were
+changed by this addition.

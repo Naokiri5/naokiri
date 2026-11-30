@@ -219,3 +219,46 @@ coherence; fee-aware breakeven parity with Lab; durable shared PostgreSQL financ
 writer/reservations; certified FAST and DEEP data/execution adapters, prospective
 PAPER soak and independent security/risk certification. A unit/integration pass is
 not a hosted validation or LIVE release readiness. Keep LIVE unavailable.
+
+## 2026-11-30 — CP production-blocker increment (PR #140)
+
+Baseline: `7686bb8`. The attached sprint, CP02–CP16 and deployment briefs are
+requirements and illustrative code, not drop-in migrations. The incumbent
+schema is v18, the canonical writer is the existing SQLite transaction layer,
+and the isolated PostgreSQL rehearsal is **not** a second production ledger.
+Keep ADR-INFRA-001 (one Vercel application target) and all LIVE locks. The
+suggested legacy-host split and the proposed second SQLite/PG dispatcher,
+account lock tables, independent risk engine and duplicated CI are rejected
+as incompatible with the approved architecture.
+
+| Requirement / work item | Delivered in this increment | Evidence / residual gap |
+|---|---|---|
+| CP02 exact debit / ledger integrity | OMS compares independently rounded BUY + FEE units to the exact cash units under its current write lock, reuses that debit for bundle caps and receipts; shared fill reconciliation verifies principal, fees, price, direction and position linkage for open as well as closed orders. The durable PAPER preflight, entry boundary and final drain include the shared fill verdict. | `oms-notional-backstop.test.ts`, `oms.test.ts`, `trading-mandate.test.ts`, `brainos-paper-flow.test.ts`; exact fill-by-fill session-era loss/carry-in attribution and full position-quantity conservation remain open. |
+| CP03 / thinking in lives | Preserve existing deposit-neutral daily/weekly/HWM risk limits, stressed open risk and per-trade risk clamp. | No new risk authority; genuine loss-budget debit and durable session-specific lives still need the canonical transaction port. |
+| CP04 / allocation idempotency | Existing authenticated allocation endpoint returns its canonical committed or replayed ledger receipt alongside the unchanged account projection. Tab-scoped session storage preserves only the simulated amount, direction and UUID before send; same intent on retry/reload, no conflicting action until receipt or explicit domain denial. | `paperAllocation.test.ts`, `api.test.ts`, browser lost-ACK regression in `e2e/app.spec.ts`. Closing the browser tab may lose its pending client intent; this is not a general-purpose distributed client outbox. Durable order approval/reservation and shared PostgreSQL OMS writes remain open. |
+| CP05 / REFLEX | Existing readiness rejects malformed or future-dated lane timestamps and invalid startup grace; no change to exit authority. | `ops-readiness.test.ts`; hosted worker transport, measured cadence, fee-adjusted breakeven parity across Lab and OMS remain open. |
+| CP06 / market perception | Preserve current feature, trade-bar, volume and FLIN evidence producers. | Streaming, continuity and complete market evidence remain open; no pretend 97-slot producer or feed data. |
+| CP07 / worker evidence | Existing signed QCI packet validator rejects future/expired analysis timestamps before replay registration. Consensus and persisted expiry cannot outlive the earliest accepted packet. | `qci.test.ts`; source freshness remains separately governed by market quality. Bounded thread pool and specialized latency certification remain open. |
+| CP08 / CP09 / CP10 | Preserve FAST/DEEP research, shared bundle and strategy qualification, and shadow Choice Management. | No certified FAST/DEEP execution, qualified real-data strategy passport, integrated CPCV or autonomous promotion. |
+| CP11 / CP12 / CP13 | Preserve capital policy, DITAS immutable evidence, evaluation and reflection in existing owners. | Adaptive allocation and independently validated learning/promotion remain open; no authority for model or advisory workers. |
+| CP14 / CP15 / CP16 | Preserve deterministic replay, durable lane contracts and independent release checks. | Real market tapes, production-equivalent hosting, genuinely elapsed PAPER soak, cryptographic release review and independent certification remain open. LIVE stays locked. |
+| Build guard | `scripts/vercel-ignore-build.sh` uses a positive docs-only preview allowlist, exact head/previous ancestry and NUL-safe diff; every production, unknown, shallow or ambiguous case builds. Tested in the existing infrastructure CI step. | Dormant utility, not configured on the hosting project. No plan, domain, billing or production changes. |
+
+The canonical client API uses `requestId`, not the alternate field names in the
+illustrative PDFs. Do not rotate an ambiguous request key or interpret a
+generic success response as settlement. The API verifies the matching
+ledger row and audit chain on a keyed replay.
+
+The existing three-seed P0 evidence runner now requires the new cash,
+allocation, reconciliation, REFLEX timestamp and QCI freshness regressions
+alongside the existing shutdown, lease and WAL tests.
+
+**HOLD:** This is a real implementation increment, not a completion of
+CP02–CP16. In particular, shared transactional PostgreSQL OMS and reservation
+lifecycle, exact session losses, hosted independent REFLEX completion/heartbeat,
+provider and strategy qualification, migration verification, Privy/Cloudflare
+readiness and 7–14 days of unattended prospective PAPER are still prerequisites.
+The requested 72-hour soak is an intermediate certification gate, not a
+replacement for the stricter existing requirement. No direct LIVE exposure,
+wallet signing authority, production release, plan upgrade or retired-host
+changes.

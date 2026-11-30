@@ -7,6 +7,7 @@ import { GroupTabs } from '../Navigation';
 import { useRibbon, type ShellState } from '../StatusRibbon';
 import { AutopilotActivity, AutopilotSession, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
+import { PaperAllocationControls } from '../components/PaperAllocationControls';
 
 export const StepUp = ({ value, onChange }: { value: string; onChange: (v: string) => void }) =>
   authInfo.mode === 'privy'
@@ -187,7 +188,7 @@ function RiskSummary({ shell, command }: { shell: ShellState; command?: CommandS
 
 export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellState }) {
   const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health'], every: 20_000 });
-  const [pw, setPw] = useState(''); const [amt, setAmt] = useState('10000');
+  const [pw, setPw] = useState('');
   const [mind, setMind] = useState<Mind>('FAST');
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
   const command: CommandStatus | undefined = error ? undefined : data?.command;
@@ -235,9 +236,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
       </div></Card>
       <Card title="Paper allocation"><div className="col">
         <div className="hint">Funding the paper bot is a simulated deposit into the isolated paper account. It does not authorize trading — the mode does.</div>
-        <div className="row"><input type="number" min="1" value={amt} onChange={(e) => setAmt(e.target.value)} style={{ width: 140 }} aria-label="Amount" />
-          <Action className="primary" label="Allocate" run={async () => { await api('/api/bot/allocation', { body: { amount: Number(amt), direction: 'DEPOSIT' } }); reload(); }} />
-          <Action label="Remove" run={async () => { await api('/api/bot/allocation', { body: { amount: Number(amt), direction: 'WITHDRAW' } }); reload(); }} /></div>
+        <PaperAllocationControls reload={reload} />
         <div className="tablewrap" style={{ maxHeight: 180 }}><table><tbody>{(data?.ledger ?? []).slice(0, 30).map((l: any) => <tr key={l.id}><td className="faint">{fmt.ago(l.ts)}</td><td><Badge v={l.kind} /></td><td className="num">{fmt.usd(l.amount)}</td><td className="muted">{l.note}</td></tr>)}</tbody></table></div>
       </div></Card>
     </div>

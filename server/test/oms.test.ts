@@ -221,6 +221,15 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(fillEvidenceMismatches()).toBe(1);
     expect(g05()).toMatchObject({ status: 'FAIL', evidence: expect.stringContaining('1 filled order(s) without matching fill') });
   });
+  it('detects a mismatched principal debit on an open position even when the ledger units and fees agree', () => {
+    const entry = submitEntry(report(id, last), 'bot');
+    expect(entry.ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(0);
+    // Keep REAL and integer cash columns consistent; there is no closed position yet.
+    run("UPDATE ledger_entries SET amount=amount-1, amount_units=amount_units-100000000 WHERE ref=? AND kind='BUY'", entry.orderId!);
+    expect(reconcile().ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(1);
+  });
   it('flags an unlinked trade fee, while deposits stay unlinked by design', () => {
     expect(reconcile().ok).toBe(true); // the 10,000 deposit has no order link
     ledger(PAPER_ACCOUNT, 'FEE', -0.5, 'missing-order');

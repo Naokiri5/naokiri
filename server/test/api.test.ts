@@ -80,8 +80,12 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     const body = { direction:'DEPOSIT', amount:12.34, requestId:'a0000000-0000-4000-8000-000000000020' };
     const request = () => app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:body });
     const before = (await app.inject({ url:'/api/bot', headers:H() })).json().account.cash;
-    expect((await request()).statusCode).toBe(200);
-    expect((await request()).json().cash).toBeCloseTo(before + 12.34, 8);
+    const first = await request();
+    expect(first.statusCode).toBe(200);
+    expect(first.json().allocationReceipt).toEqual({ ledgerId: 'allocation_' + body.requestId, replayed: false });
+    const retry = (await request()).json();
+    expect(retry.cash).toBeCloseTo(before + 12.34, 8);
+    expect(retry.allocationReceipt).toEqual({ ledgerId: 'allocation_' + body.requestId, replayed: true });
     expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ ...body, amount:13 } })).statusCode).toBe(409);
     expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ amount:12.34, direction:'WITHDRAW' } })).json().cash).toBeCloseTo(before, 8);
   });

@@ -29,10 +29,14 @@ export const staleAfter = () => ({ tickerMs: config.tickerIntervalMs * 3, scanMs
 const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
 
 function laneCheck(name: string, lastAt: number, limitMs: number, e: EngineView, nowTs: number): Check {
+  if (!Number.isSafeInteger(nowTs) || nowTs <= 0 || !Number.isSafeInteger(lastAt) ||
+      lastAt < 0 || lastAt > nowTs) return { name, status: 'fail', detail: 'invalid lane timestamp' };
   if (lastAt > 0) {
     const age = nowTs - lastAt;
     return age <= limitMs ? { name, status: 'pass', detail: `last run ${secs(age)} ago` } : { name, status: 'fail', detail: `stale: last run ${secs(age)} ago (limit ${secs(limitMs)})` };
   }
+  if (!Number.isSafeInteger(e.startedAt) || e.startedAt <= 0 || e.startedAt > nowTs)
+    return { name, status: 'fail', detail: 'invalid startup timestamp' };
   return nowTs - e.startedAt <= limitMs ? { name, status: 'pass', detail: 'starting (within grace period)' } : { name, status: 'fail', detail: `no run since start ${secs(nowTs - e.startedAt)} ago` };
 }
 

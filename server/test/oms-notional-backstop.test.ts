@@ -25,6 +25,8 @@ const { ledger, PAPER_ACCOUNT, accountState, openPositions } = await import('../
 const { submitEntry } = await import('../src/exec/oms.js');
 const { market } = await import('../src/market/store.js');
 const { all } = await import('../src/db/db.js');
+const riskGate = await import('../src/risk/gate.js');
+const { toUnits, fromUnits } = await import('../src/portfolio/money.js');
 
 function report(id: string, last: number) {
   return { id: 'dec_backstop', createdAt: new Date().toISOString(), candidateId: 'cand_backstop', traceId: 'tr', asset: id.split(':')[2],
@@ -53,6 +55,35 @@ describe('OMS notional backstop', () => {
     expect(all('SELECT id FROM fills')).toHaveLength(0);
     expect(all("SELECT id FROM ledger_entries WHERE kind != 'DEPOSIT'")).toHaveLength(0);
     expect(accountState().cash).toBe(10_000);
+  });
+
+  it('checks the independently rounded BUY and FEE debits against exact cash under the write lock', () => {
+    // This is a final-defense test: freeze the upstream sizing, as if it were stale.
+    // The real gate usually leaves cash headroom. The book and canonical settlement still run.
+    const ask = market.price(id)!.ask!;
+    const desiredNotional = 100.000005005001;
+    const qty = desiredNotional / ask;
+    const notional = ask * qty;
+    const fee = notional * DEFAULT_POLICY.feeRate;
+    const cashUnits = toUnits(notional + fee);
+    const debitUnits = toUnits(notional) + toUnits(fee);
+    expect(debitUnits).toBe(cashUnits + 1);
+    expect(notional + fee).toBeLessThanOrEqual(fromUnits(cashUnits) + 1e-9);
+    ledger(PAPER_ACCOUNT, 'WITHDRAW', fromUnits(cashUnits) - 10_000);
+    const original = riskGate.evaluateRisk({ instrumentId: id, strategyId: 'trend_pullback',
+      strategyVersion: '1.0.0', side: 'buy', entryPrice: last, stopPrice: last * 0.97,
+      idempotencyKey: 'entry-cand_backstop', traceId: 'tr' }, Date.now());
+    const spy = vi.spyOn(riskGate, 'evaluateRisk').mockReturnValue({ ...original, decision: 'ALLOW', sizing: {
+      ...original.sizing!, qty, limitPrice: ask * 1.002, maxCost: 120, maxNotional: 120,
+      conservativeStopFill: last * 0.96, riskBudget: 100, remainingOpenRisk: 100,
+    } });
+    try {
+      const result = submitEntry(report(id, last), 'bot');
+      expect(result).toMatchObject({ ok: false, reason: expect.stringMatching(/^INSUFFICIENT_CASH/) });
+      expect(all('SELECT id FROM fills')).toHaveLength(0);
+      expect(openPositions()).toHaveLength(0);
+      expect(accountState().cash).toBe(fromUnits(cashUnits));
+    } finally { spy.mockRestore(); }
   });
 
   it('accepts the same capped entry without the seam', () => {

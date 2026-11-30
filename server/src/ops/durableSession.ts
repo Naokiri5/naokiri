@@ -6,7 +6,7 @@ import { paperSpotSessionPreflight, sessionPreflight, type SessionMind } from '.
 import type { EngineView } from './readiness.js';
 import { UNFILLED_APPROVAL, VENUE } from '../exec/paperOrders.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
-import { reconcile } from '../portfolio/calendar.js';
+import { fillEvidenceMismatches, reconcile } from '../portfolio/calendar.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import {
   BRAINOS_SESSION_ID, durableSessionStatus, sessionBoundToLease,
@@ -228,7 +228,7 @@ export function finishDurableClose(at?: number, fence?: LeaseFence) {
     )?.count ?? 0;
     const pending = get(`SELECT 1 FROM orders WHERE account=? AND venue=? AND side='BUY' AND purpose='ENTRY'
       AND status='PENDING_APPROVAL' LIMIT 1`, PAPER_ACCOUNT, VENUE);
-    if (positions || pending || unreconciledPaperOrders() || !reconcile().ok)
+    if (positions || pending || unreconciledPaperOrders() || !reconcile().ok || fillEvidenceMismatches())
       throw new Error('SESSION_DRAIN_RECONCILIATION_INCOMPLETE');
     return persist(old, 'CLOSED', 'DRAIN_COMPLETE', now,
       { suspend_reason: 'NONE', closed_at: now, lease_holder: null, lease_acquired_at: null, lease_epoch: null });
@@ -254,7 +254,7 @@ export function durableEntryPermission(engine: EngineView, fence: LeaseFence | n
   const mandate = mandateEntryDenial(state, at);
   if (mandate) return no(mandate);
   if (getControl().emergency || getControl().pausedNewOrders) return no('OWNER_ENTRY_HALT');
-  if (!reconcile().ok || unreconciledPaperOrders()) return no('EXECUTION_NOT_RECONCILED');
+  if (!reconcile().ok || unreconciledPaperOrders() || fillEvidenceMismatches()) return no('EXECUTION_NOT_RECONCILED');
   if (!sessionPreflight(engine, state.mind, 'PAPER', at).canRun) return no('LANE_PREFLIGHT_NOT_CERTIFIED');
   return { allowFastNewEntries: state.mind === 'FAST', allowDeepNewEntries: state.mind === 'DEEP',
     allowContinuousResearch: true, exitSupervisorMustContinue: true,

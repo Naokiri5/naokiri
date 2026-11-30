@@ -24,7 +24,8 @@ function sumUnits(where: string, account: string): number {
   if (checkedUnits(r.missing) !== 0) throw new Error('LEDGER_UNITS_MISSING: ledger rows without amount_units');
   return checkedUnits(r.s);
 }
-export const cashBalance = (account = PAPER_ACCOUNT) => fromUnits(sumUnits('', account));
+export const cashBalanceUnits = (account = PAPER_ACCOUNT) => sumUnits('', account);
+export const cashBalance = (account = PAPER_ACCOUNT) => fromUnits(cashBalanceUnits(account));
 export const totalDeposits = (account = PAPER_ACCOUNT) => fromUnits(sumUnits(" AND kind IN ('DEPOSIT','WITHDRAW')", account));
 
 export interface PositionRow { id: string; account: string; instrument: string; market: string; direction: string; strategy: string; qty: number; entry_price: number; stop_price: number; initial_stop: number; targets: string; status: string; opened_at: number; closed_at: number | null; exit_price: number | null; realized_pnl: number; fees: number; max_hold_ms: number | null; decision_id: string | null; exit_reason: string | null; planned_risk: number; mfe: number; mae: number }

@@ -42,7 +42,7 @@ function reconcileSnapshot(account: string) {
     mismatchedClosedPositions: mismatched, orphanPrincipalEntries: orphanPrincipal });
 }
 
-/** G05: filled orders must match their recorded quantities, fees and ledger debits.
+/** G05: filled orders must match their linked positions, quantities, prices, fees and principal ledger movements.
  * Non-filled orders must have no execution evidence. */
 export function fillEvidenceMismatches(account = PAPER_ACCOUNT): number {
   return get<{ n: number }>(reconcileSql.fillEvidence, account, account)!.n;

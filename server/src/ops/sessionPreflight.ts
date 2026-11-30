@@ -1,10 +1,11 @@
 import { FAST_RESEARCH_MAX_AGE_MS } from '../choice/dualResearch.js';
 import { DEEP_RESEARCH_MAX_AGE_MS, dualResearchStatus } from '../choice/dualRuntime.js';
 import { config } from '../config.js';
+import { readSnapshot } from '../db/db.js';
 import { getControl } from '../core/mode.js';
 import { protectPositions } from '../exec/oms.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
-import { reconcile } from '../portfolio/calendar.js';
+import { fillEvidenceMismatches, reconcile } from '../portfolio/calendar.js';
 import { provider } from '../providers/http.js';
 import { recentReleaseGateEvidence } from '../qa/gates.js';
 import { currentPolicy } from '../risk/policy.js';
@@ -79,18 +80,20 @@ function researchChecks(mind: SessionMind, at: number): PreflightCheck[] {
 }
 
 function paperChecks(engine: EngineView, at: number): PreflightCheck[] {
-  const ledger = reconcile();
+  const { ledger, unresolved, fillGaps } = readSnapshot(() => ({
+    ledger: reconcile(), unresolved: unreconciledPaperOrders(), fillGaps: fillEvidenceMismatches(),
+  }));
   const funded = Number.isFinite(ledger.cash) && ledger.cash > 0;
-  const unresolved = unreconciledPaperOrders();
   const monitorFresh = engine.lastMonitorAt > 0 && engine.lastMonitorAt <= at && at - engine.lastMonitorAt <= staleAfter().monitorMs;
   const monitoring = !config.offline && engine.running && engine.role === 'LEADER' && !engine.monitorFailing && monitorFresh;
   const unprotected = monitoring ? protectPositions().positions.filter((position) => !position.protected).length : null;
   return [
     { id: 'paper-account', label: 'Paper account', status: funded ? 'PASS' : 'BLOCKED',
       detail: funded ? 'The paper ledger has simulated cash available.' : 'Allocate simulated cash in Paper Account before trading.' },
-    { id: 'paper-recovery', label: 'Paper reconciliation', status: !ledger.ok || unresolved ? 'BLOCKED' : 'PASS',
+    { id: 'paper-recovery', label: 'Paper reconciliation', status: !ledger.ok || unresolved || fillGaps ? 'BLOCKED' : 'PASS',
       detail: !ledger.ok ? 'The paper ledger and closed positions disagree.'
         : unresolved ? `${unresolved} paper ${unresolved === 1 ? 'order requires' : 'orders require'} reconciliation.`
+          : fillGaps ? `${fillGaps} paper order(s) have inconsistent fill or principal evidence.`
           : 'Closed positions reconcile with the ledger and all submitted paper orders are settled.' },
     { id: 'position-protection', label: 'Paper position protection', status: unprotected === null ? 'UNVERIFIED' : unprotected > 0 ? 'BLOCKED' : 'PASS',
       detail: engine.role === 'STANDBY' ? 'This server is on standby. Current protection must be confirmed on the active engine.'

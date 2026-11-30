@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { get } from '../db/db.js';
 import { getControl } from '../core/mode.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
-import { reconcile } from '../portfolio/calendar.js';
+import { fillEvidenceMismatches, reconcile } from '../portfolio/calendar.js';
 import { currentPolicy } from '../risk/policy.js';
 import { ownsLease, type LeaseFence } from './lease.js';
 import { mandateCapitalDenial, mandateEntryDenial, type EntryScope } from './tradingMandate.js';
@@ -43,7 +43,7 @@ export function paperSpotEntryDenial(fence: LeaseFence | null, at: number, entry
     return 'ENTRY_EVIDENCE_OUTSIDE_SESSION';
   }
   const ledger = reconcile();
-  if (!ledger.ok || unreconciledPaperOrders()) return 'EXECUTION_NOT_RECONCILED';
+  if (!ledger.ok || unreconciledPaperOrders() || fillEvidenceMismatches()) return 'EXECUTION_NOT_RECONCILED';
   if (!currentPolicy() || !Number.isFinite(ledger.cash) || ledger.cash <= 0) return 'SESSION_RISK_POLICY_OR_FUNDS_UNAVAILABLE';
   return null;
 }

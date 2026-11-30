@@ -163,6 +163,11 @@ describe('BrainOS spot paper evidence flow', () => {
     setBook(asset.inst.id, asset.last * 0.94);
     monitorPositions(undefined, fence);
     expect(openPositions()).toHaveLength(0);
+    // Cash and closed PnL still reconcile, but incomplete fill evidence cannot certify a drain.
+    run('UPDATE fills SET fee=fee+1 WHERE order_id=?', entry.orderId!);
+    expect(reconcile().ok).toBe(true);
+    expect(() => finishDurableClose(undefined, fence)).toThrow('SESSION_DRAIN_RECONCILIATION_INCOMPLETE');
+    run('UPDATE fills SET fee=fee-1 WHERE order_id=?', entry.orderId!);
     expect(finishDurableClose(undefined, fence)).toMatchObject({ state: 'CLOSED', closed_at: start + 3_000 });
     expect(get('SELECT status FROM orders WHERE position_id=? AND purpose=?', position.id, 'PROTECTIVE_STOP'))
       .toEqual({ status: 'CANCELLED' });
@@ -369,6 +374,12 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
       expect(linked).toEqual(result.receipt.legs.map(l => ({ orderId: l.orderId, positionId: l.positionId })));
       const reconciliation = new PostgresPaperReconciliation(new PostgresRehearsalSession(query, schema));
       expect(await reconciliation.check()).toEqual({ ok: true, ledger: reconcile(), fillEvidenceMismatches: fillEvidenceMismatches() });
+      await query(`UPDATE ${schema}.ledger_entries SET amount=amount-1,amount_units=amount_units-100000000
+        WHERE ref=$1 AND kind='BUY'`, [result.receipt.legs[0].orderId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, fillEvidenceMismatches:1 });
+      await query(`UPDATE ${schema}.ledger_entries SET amount=amount+1,amount_units=amount_units+100000000
+        WHERE ref=$1 AND kind='BUY'`, [result.receipt.legs[0].orderId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:true, fillEvidenceMismatches:0 });
       await query(`UPDATE ${schema}.fills SET fee=fee+1 WHERE order_id=$1`, [result.receipt.legs[0].orderId]);
       expect(await reconciliation.check()).toMatchObject({ ok: false, fillEvidenceMismatches: 1 });
       await query(`UPDATE ${schema}.ledger_entries SET amount_units=amount_units+100 WHERE ref=$1 AND kind='BUY'`, [result.receipt.legs[0].orderId]);

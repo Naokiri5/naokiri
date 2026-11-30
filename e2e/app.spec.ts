@@ -218,8 +218,37 @@ test('server readiness explains the disabled session controls and the Live lock'
 test('accept risk policy (step-up) → fund → PAPER mode', async () => {
   await page.goto('/risk'); await page.getByPlaceholder('Owner passphrase (step-up)').last().fill(PW);
   await page.getByRole('button', { name: 'Accept policy' }).click(); await expect(page.getByText(/Risk policy v1/)).toBeVisible();
-  await page.goto('/bot'); await page.getByRole('button', { name: 'Allocate' }).click();
+  await page.goto('/bot');
+  // Settle the first request against the real offline server, then lose its acknowledgement.
+  // Reload must retain the exact UUID and prevent a different amount or direction.
+  const beforeErrors = errors.length;
+  let firstRequestId = '';
+  await page.route('**/api/bot/allocation', async route => {
+    firstRequestId = route.request().postDataJSON().requestId;
+    const settled = await route.fetch();
+    expect(settled.ok()).toBe(true);
+    expect((await settled.json()).allocationReceipt).toMatchObject({ ledgerId: 'allocation_' + firstRequestId, replayed: false });
+    await route.abort('failed');
+  });
+  await page.getByRole('button', { name: 'Allocate', exact: true }).click();
+  await expect(page.getByText(/Awaiting confirmed receipt/)).toBeVisible();
+  await page.unroute('**/api/bot/allocation');
+  expect(firstRequestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
+  await page.reload();
+  await expect(page.getByRole('spinbutton', { name: 'Amount', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+  const retry = page.waitForResponse(r => r.url().endsWith('/api/bot/allocation') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Retry allocation', exact: true }).click();
+  const response = await retry;
+  expect(response.request().postDataJSON().requestId).toBe(firstRequestId);
+  expect((await response.json()).allocationReceipt).toMatchObject({ ledgerId: 'allocation_' + firstRequestId, replayed: true });
+  await expect(page.getByText(/Awaiting confirmed receipt/)).toHaveCount(0);
+  expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
   await expect(page.getByText('$10,000.00').first()).toBeVisible();
+  // Only the deliberately dropped acknowledgement may have produced a browser transport error.
+  const expectedErrors = errors.splice(beforeErrors);
+  expect(expectedErrors.every(e => /net::ERR_FAILED/.test(e)), expectedErrors.join('\n')).toBe(true);
   await page.getByPlaceholder('Owner passphrase (step-up)').fill(PW);
   await page.getByRole('button', { name: 'Switch to Paper', exact: true }).click();
   await expect(page.locator('.mode')).toHaveText('PAPER');

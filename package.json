@@ -18,7 +18,7 @@
     "test:e2e": "npm run build -w web && playwright test -c e2e/playwright.config.ts",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
     "scan:secrets": "node scripts/secret-scan.mjs",
-    "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs && node scripts/check-infrastructure-policy.mjs"
+    "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs scripts/vercel-ignore-build.test.mjs && node scripts/check-infrastructure-policy.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

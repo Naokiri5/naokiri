@@ -25,15 +25,29 @@ export function reconciliationQueries(dialect: 'sqlite' | 'postgres') {
       LEFT JOIN positions p ON p.id=o.position_id AND p.account=l.account
       WHERE l.account=${p} AND l.kind IN ('BUY','SELL','FEE') AND (o.id IS NULL OR p.id IS NULL)`,
     fillEvidence: `SELECT COUNT(*) n FROM orders o
-      LEFT JOIN (SELECT order_id, SUM(qty) q, SUM(fee) f, COUNT(*) c FROM fills GROUP BY order_id) fl ON fl.order_id=o.id
-      LEFT JOIN (SELECT ref, SUM(amount) a FROM ledger_entries WHERE account=${p} AND kind='FEE' GROUP BY ref) le ON le.ref=o.id
+      LEFT JOIN positions pos ON pos.id=o.position_id AND pos.account=o.account AND pos.instrument=o.instrument
+      LEFT JOIN (SELECT order_id, SUM(qty) q, SUM(fee) f, SUM(qty*price) principal, COUNT(*) c,
+        COUNT(CASE WHEN qty<=0 OR price<=0 OR fee<0 THEN 1 END) invalid FROM fills GROUP BY order_id) fl ON fl.order_id=o.id
+      LEFT JOIN (SELECT ref, SUM(CASE WHEN kind='FEE' THEN amount ELSE 0 END) fees,
+        SUM(CASE WHEN kind='BUY' THEN amount ELSE 0 END) buys,
+        SUM(CASE WHEN kind='SELL' THEN amount ELSE 0 END) sells,
+        COUNT(CASE WHEN kind='BUY' THEN 1 END) buy_count,
+        COUNT(CASE WHEN kind='SELL' THEN 1 END) sell_count,
+        COUNT(CASE WHEN (kind IN ('BUY','FEE') AND amount>0) OR (kind='SELL' AND amount<=0) THEN 1 END) invalid
+        FROM ledger_entries WHERE account=${p} AND kind IN ('BUY','SELL','FEE') GROUP BY ref) le ON le.ref=o.id
       WHERE o.account=${q} AND (
         (o.status='FILLED' AND (
-          fl.c IS NULL
+          fl.c IS NULL OR le.ref IS NULL OR pos.id IS NULL
+          OR fl.invalid<>0 OR le.invalid<>0
+          OR o.filled_qty<=0 OR o.avg_price IS NULL OR o.avg_price<=0
           OR ABS(fl.q - o.filled_qty) > 0.000000001 * ${max}(1, o.filled_qty)
+          OR ABS(fl.principal - o.avg_price*o.filled_qty) > ${MONEY_TOLERANCE}
           OR ABS(fl.f - COALESCE(o.fees, 0)) > ${MONEY_TOLERANCE}
-          OR ABS(COALESCE(le.a, 0) + fl.f) > ${MONEY_TOLERANCE}))
-        OR (o.status<>'FILLED' AND (fl.c IS NOT NULL OR o.filled_qty<>0 OR le.a IS NOT NULL)))`,
+          OR ABS(le.fees + fl.f) > ${MONEY_TOLERANCE}
+          OR (o.side='BUY' AND (le.buy_count=0 OR le.sell_count<>0 OR ABS(le.buys+fl.principal) > ${MONEY_TOLERANCE}))
+          OR (o.side='SELL' AND (le.sell_count=0 OR le.buy_count<>0 OR ABS(le.sells-fl.principal) > ${MONEY_TOLERANCE}))
+          OR o.side NOT IN ('BUY','SELL')))
+        OR (o.status<>'FILLED' AND (fl.c IS NOT NULL OR o.filled_qty<>0 OR le.ref IS NOT NULL)))`,
   };
 }
 

@@ -5,7 +5,7 @@ import { bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../mar
 import { evaluateRisk } from '../risk/gate.js';
 import { currentPolicy, DEFAULT_POLICY, RiskPolicy } from '../risk/policy.js';
 import { entryExecutionDenial, issueEntryAuthorization } from './authorization.js';
-import { ledger, cashBalance, openPositions, PAPER_ACCOUNT, type PositionRow } from '../portfolio/ledger.js';
+import { ledger, cashBalance, cashBalanceUnits, openPositions, PAPER_ACCOUNT, type PositionRow } from '../portfolio/ledger.js';
 import { journal } from '../journal/journal.js';
 import { notify } from '../notify/notify.js';
 import { bus } from '../core/bus.js';
@@ -23,7 +23,7 @@ import { canonicalActiveStop, unreconciledPaperOrders } from './recovery.js';
 import { isShuttingDown } from '../ops/shutdown.js';
 import { recordPaperFill } from './fillEvents.js';
 import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
-import { fromUnits, toUnits } from '../portfolio/money.js';
+import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
 import { PAPER_STOP_TYPE, UNFILLED_APPROVAL, VENUE } from './paperOrders.js';
 export { VENUE };
@@ -239,13 +239,24 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
         return { reason: 'EXECUTED_AGGREGATE_RISK_LIMIT: depth-walk fill exceeds the account risk budget' };
       }
       const fee = notional * pol.feeRate;
+      // Match the two separate canonical ledger writes exactly; rounding their
+      // combined floating-point value can understate the debit by a cash unit.
+      let costUnits: number, availableUnits: number;
+      try {
+        costUnits = checkedUnits(toUnits(notional) + toUnits(fee));
+        availableUnits = cashBalanceUnits(PAPER_ACCOUNT);
+      } catch {
+        return { reason: 'CASH_UNITS_UNVERIFIED' };
+      }
+      if (costUnits <= 0 || availableUnits < costUnits)
+        return { reason: 'INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units' };
       if (bundle) {
         // No bundle entry unless this entire quantity has fresh executable exit depth now.
         const book = market.deep.get(s.instrumentId)?.book;
         if (!bookFreshForExecution(book, nowTs) || !walkBook(book, 'sell', qty)?.filledFully)
           return { reason: 'BUNDLE_EXIT_DEPTH_UNVERIFIED' };
         // Sum the exact amounts that the canonical ledger will debit, not rounded UI sizing.
-        if (toUnits(notional) + toUnits(fee) > bundle.costUnits || lossUnits(actualPlannedMaxLoss) > bundle.riskUnits)
+        if (costUnits > bundle.costUnits || lossUnits(actualPlannedMaxLoss) > bundle.riskUnits)
           return { reason: 'BUNDLE_ALLOCATION_EXCEEDED' };
       }
       const unauthorized = entryExecutionDenial(authorization, { account: PAPER_ACCOUNT, instrumentId: s.instrumentId, side: 'buy',
@@ -258,7 +269,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       const strat = s.strategy.id;
       const maxHoldMs = (strat === 'range_reversion' ? 24 : strat === 'trend_pullback' ? 48 : 72) * 3600_000;
       const trailAfterR = strat === 'trend_pullback' ? 1 : strat === 'donchian_breakout' ? 1.5 : null;
-      const cash = cashBalance(PAPER_ACCOUNT);
+      const cash = fromUnits(availableUnits);
       const total = notional + fee;
       if (!Number.isFinite(total) || !Number.isFinite(cash) || total > cash + 1e-9) {
         return { reason: `INSUFFICIENT_CASH: need ${total.toFixed(2)}, have ${cash.toFixed(2)}` };
@@ -286,7 +297,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
         netPnlAfterFill: -fee, policyVersion: fresh.policyVersion, report });
       crashpoint('entry.precommit');
       assertWriteFence(fence);
-      return { orderId: oid, posId, qty, fill, fee, fresh, strat, plannedMaxLoss: actualPlannedMaxLoss };
+      return { orderId: oid, posId, qty, fill, fee, fresh, strat, costUnits, plannedMaxLoss: actualPlannedMaxLoss };
     }); } catch (e: any) {
       if (e instanceof EntryStateChanged) return { conflict: 'ORDER_STATE_CHANGED: entry order changed before submission' };
       // UNIQUE(client_order_id) is the last line of defence against a concurrent duplicate submission.
@@ -296,7 +307,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
   })();
   if ('conflict' in outcome) return { ok: false, reason: outcome.conflict };
   if (outcome.reason !== undefined) return bundle ? { ok: false, reason: outcome.reason } : reject(outcome.reason);
-  const { orderId, posId, qty, fill, fee, fresh, strat, plannedMaxLoss } = outcome;
+  const { orderId, posId, qty, fill, fee, fresh, strat, costUnits, plannedMaxLoss } = outcome;
   const afterCommit = () => {
     crashpoint('entry.committed');
     record('oms.submit', performance.now() - t0);
@@ -306,7 +317,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
   };
   if (bundle) {
     bundle.receipts.push({ decisionId: s.id, orderId, positionId: posId,
-      costUnits: toUnits(fill.price * qty) + toUnits(fee), plannedLossUnits: lossUnits(plannedMaxLoss) });
+      costUnits, plannedLossUnits: lossUnits(plannedMaxLoss) });
     bundle.effects.push(afterCommit);
   } else afterCommit();
   return { ok: true, orderId, positionId: posId };

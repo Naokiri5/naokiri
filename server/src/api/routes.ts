@@ -526,8 +526,8 @@ export async function routes(app: FastifyInstance) {
   });
   app.post('/api/bot/allocation', async (req) => {
     const b = PaperAllocationRequest.partial({ requestId: true }).parse(req.body);
-    changePaperAllocation(b);
-    return accountState();
+    const allocationReceipt = changePaperAllocation(b);
+    return { ...accountState(), allocationReceipt };
   });
   app.get('/api/portfolio', async () => {
     const acct = accountState(); const pos = oms.listPositions();
