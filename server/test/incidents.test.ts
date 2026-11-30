@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,9 +7,11 @@ import { closeDb, openDb, get, run } from '../src/db/db.js';
 import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
-import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
+import { cashBalance, ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
 import { submitEntry, monitorPositions, executeExit, closeAllPositions } from '../src/exec/oms.js';
 import { setCrashHook } from '../src/exec/crashpoint.js';
+import { paperSettlementCursor } from '../src/exec/fillEvents.js';
+import { acquireOrRenewLease, LeaseLostError } from '../src/ops/lease.js';
 import { evaluateRisk } from '../src/risk/gate.js';
 import { seedStrategies } from '../src/lab/lab.js';
 import { listIncidents, acknowledgeIncident, reportUnprotected, REALERT_MS } from '../src/exec/incidents.js';
@@ -42,6 +44,23 @@ describe('protection incidents', () => {
     expect(inc[0]).toMatchObject({ status: 'OPEN', occurrences: 3 }); expect(inc[0].reason).toMatch(/stale|future-dated|missing/);
     expect(notifications()).toBe(1); // de-duplicated
     expect(riskFor(id, last).reasonCodes.join(' ')).toMatch(/PROTECTION_INCIDENT_OPEN/);
+  });
+
+  it('blocks entries across the account until the open position incident recovers', () => {
+    const next = seedInstrument('SOLUSDT', { seed: 3 });
+    expect(riskFor(next.inst.id, next.last).decision).toBe('ALLOW');
+    const incident = reportUnprotected(openPositions()[0], 'previous protective exit did not execute');
+
+    const denied = riskFor(next.inst.id, next.last);
+    expect(denied.decision).toBe('DENY');
+    expect(denied.reasonCodes).toContain(`PROTECTION_INCIDENT_OPEN:${incident}`);
+    expect(submitEntry(report(next.inst.id, next.last), 'bot')).toMatchObject({ ok: false,
+      reason: expect.stringContaining(`PROTECTION_INCIDENT_OPEN:${incident}`) });
+    expect(openPositions()).toHaveLength(1);
+
+    monitorPositions();
+    expect(listIncidents()[0]).toMatchObject({ id: incident, status: 'RECOVERED' });
+    expect(riskFor(next.inst.id, next.last).decision).toBe('ALLOW');
   });
 
   it('re-alerts only after the re-alert interval', () => {
@@ -78,6 +97,47 @@ describe('protection incidents', () => {
     const future = Date.now() + 10 * 60_000; market.tickers.get(id)!.receivedAt = future; market.tickers.get(id)!.providerTs = future;
     monitorPositions();
     expect(listIncidents()[0]?.status).toBe('OPEN');
+  });
+
+  it.each(['{malformed', '{"qtyInit":1,"targets":[{"price":0,"fraction":0.5,"done":false}]}'])
+    ('isolates malformed exit evidence and still protects the next position (%s)', (targets) => {
+      const checkAt = 1_900_000_000_000;
+      const first = openPositions()[0];
+      const second = seedInstrument('SOLUSDT', { seed: 4 });
+      const secondEntry = submitEntry(report(second.inst.id, second.last), 'bot');
+      expect(secondEntry.ok).toBe(true);
+      run('UPDATE positions SET targets=?, opened_at=1 WHERE id=?', targets, first.id);
+      setBook(id, last * 0.96, checkAt);
+      setBook(second.inst.id, second.last * 0.96, checkAt);
+
+      monitorPositions(checkAt);
+
+      expect(listIncidents()).toMatchObject([{ position_id: first.id, status: 'OPEN' }]);
+      expect(openPositions()).toMatchObject([{ id: first.id, targets, qty: first.qty }]);
+      expect(get('SELECT status, exit_reason FROM positions WHERE id=?', secondEntry.positionId)).toEqual({ status: 'CLOSED', exit_reason: 'STOP' });
+    });
+
+  it('rolls back a protective exit when the lease expires at the commit boundary', () => {
+    const checkAt = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(checkAt);
+    const counts = () => get('SELECT (SELECT COUNT(*) FROM orders) AS orders, (SELECT COUNT(*) FROM fills) AS fills, (SELECT COUNT(*) FROM ledger_entries) AS ledgerRows');
+    const before = { positions: openPositions(), counts: counts(), cash: cashBalance(PAPER_ACCOUNT), cursor: paperSettlementCursor() };
+    try {
+      const fence = acquireOrRenewLease('engine', 'protection-test', 1000)!;
+      setBook(id, last * 0.96, checkAt);
+      setCrashHook((point) => { if (point === 'monitor.precommit') clock.mockReturnValue(checkAt + 1001); });
+
+      expect(() => monitorPositions(checkAt, fence)).toThrow(LeaseLostError);
+
+      expect(openPositions()).toEqual(before.positions);
+      expect(counts()).toEqual(before.counts);
+      expect(cashBalance(PAPER_ACCOUNT)).toBe(before.cash);
+      expect(paperSettlementCursor()).toBe(before.cursor);
+      expect(listIncidents()).toEqual([]);
+    } finally {
+      setCrashHook(null);
+      clock.mockRestore();
+    }
   });
 
   it('recovery: fresh data moves it to RECOVERED, lifts the entry block, and the owner must acknowledge with a note', () => {

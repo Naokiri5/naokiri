@@ -97,5 +97,25 @@ export function readSnapshot<T>(fn: () => T): T {
   d.exec('BEGIN DEFERRED'); txDepth = 1; txKind = 'read';
   try { const r = fn(); d.exec('COMMIT'); return r; } catch (e) { d.exec('ROLLBACK'); throw e; } finally { txDepth = 0; txKind = null; }
 }
+/**
+ * Synchronous, query-only snapshot for unprivileged application readers. Unlike readSnapshot,
+ * SQLite itself rejects table writes, including direct prepared statements that bypass run().
+ * Never await inside this scope: the connection is shared by the incumbent engine.
+ */
+export function readOnlySnapshot<T>(fn: () => T): T {
+  if (inTransaction()) throw new Error('READ_ONLY_SNAPSHOT_INSIDE_WRITE_TRANSACTION');
+  const d = getDb();
+  const alreadyReadOnly = d.prepare('PRAGMA query_only').get()?.query_only === 1;
+  if (!alreadyReadOnly) d.exec('PRAGMA query_only=ON');
+  try {
+    return readSnapshot(() => {
+      const result = fn();
+      if (result && typeof (result as { then?: unknown }).then === 'function') throw new Error('READ_ONLY_SNAPSHOT_REQUIRES_SYNC_CALLBACK');
+      return result;
+    });
+  } finally {
+    if (!alreadyReadOnly) d.exec('PRAGMA query_only=OFF');
+  }
+}
 export const J = (v: unknown) => JSON.stringify(v);
 export const P = <T = any>(s: string | null | undefined, d: T = null as T): T => (s ? JSON.parse(s) : d);

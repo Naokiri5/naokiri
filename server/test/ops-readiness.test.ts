@@ -26,6 +26,15 @@ describe('readiness probe', () => {
     expect(readiness(engine({ lastTickerAt: T - staleAfter().tickerMs - 1 }), T).ready).toBe(false);
     expect(readiness(engine({ running: false, role: 'STOPPED' }), T).ready).toBe(false);
   });
+  it('fails closed on future or malformed protection timestamps and invalid startup grace', () => {
+    for (const lastMonitorAt of [T + 1, -1, Number.NaN, Infinity, T - 0.5]) {
+      expect(byName(readiness(engine({ lastMonitorAt }), T), 'monitor')!.status).toBe('fail');
+    }
+    for (const startedAt of [T + 1, 0, Number.NaN, Infinity]) {
+      expect(byName(readiness(engine({ startedAt, lastMonitorAt: 0 }), T), 'monitor')!.status).toBe('fail');
+    }
+    expect(byName(readiness(engine(), Number.NaN), 'monitor')!.status).toBe('fail');
+  });
   it('gives a fresh engine a grace period, then fails if nothing ran', () => {
     expect(readiness(engine({ startedAt: T - 1_000, lastTickerAt: 0, lastScanAt: 0 }), T).ready).toBe(true);
     expect(readiness(engine({ startedAt: T - staleAfter().scanMs - 1, lastTickerAt: 0, lastScanAt: 0 }), T).ready).toBe(false);

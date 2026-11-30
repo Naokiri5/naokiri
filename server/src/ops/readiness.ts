@@ -8,6 +8,7 @@ import { notify } from '../notify/notify.js';
 import { journal } from '../journal/journal.js';
 import { config } from '../config.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
+import { openPositionIncidentForAccount } from '../exec/incidents.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { isShuttingDown } from './shutdown.js';
 
@@ -28,10 +29,14 @@ export const staleAfter = () => ({ tickerMs: config.tickerIntervalMs * 3, scanMs
 const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
 
 function laneCheck(name: string, lastAt: number, limitMs: number, e: EngineView, nowTs: number): Check {
+  if (!Number.isSafeInteger(nowTs) || nowTs <= 0 || !Number.isSafeInteger(lastAt) ||
+      lastAt < 0 || lastAt > nowTs) return { name, status: 'fail', detail: 'invalid lane timestamp' };
   if (lastAt > 0) {
     const age = nowTs - lastAt;
     return age <= limitMs ? { name, status: 'pass', detail: `last run ${secs(age)} ago` } : { name, status: 'fail', detail: `stale: last run ${secs(age)} ago (limit ${secs(limitMs)})` };
   }
+  if (!Number.isSafeInteger(e.startedAt) || e.startedAt <= 0 || e.startedAt > nowTs)
+    return { name, status: 'fail', detail: 'invalid startup timestamp' };
   return nowTs - e.startedAt <= limitMs ? { name, status: 'pass', detail: 'starting (within grace period)' } : { name, status: 'fail', detail: `no run since start ${secs(nowTs - e.startedAt)} ago` };
 }
 
@@ -50,7 +55,7 @@ export function readiness(e: EngineView, nowTs = Date.now()) {
     checks.push(unreconciledPaperOrders()
       ? { name: 'paper recovery', status: 'fail', detail: 'paper orders require reconciliation' }
       : { name: 'paper recovery', status: 'pass', detail: 'no unresolved paper orders' });
-    if (get("SELECT 1 FROM protection_incidents i JOIN positions p ON p.id=i.position_id WHERE i.status='OPEN' AND p.status='OPEN' AND p.account=? LIMIT 1", PAPER_ACCOUNT)) {
+    if (openPositionIncidentForAccount(PAPER_ACCOUNT)) {
       checks.push({ name: 'position protection', status: 'fail', detail: 'open paper positions have unverified protection' });
     }
   } catch { checks.push({ name: 'paper recovery', status: 'fail', detail: 'paper recovery state unavailable' }); }

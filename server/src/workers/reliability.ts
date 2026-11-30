@@ -7,7 +7,7 @@
  * order (qci/retention.ts), so nothing here needs new storage.
  *
  * Evidence, with one owner-approved effect (26 Nov 2026): a worker version whose SUPPORT win rate is measured as
- * significantly below the base win rate is stored as a support discount, which QCI applies (qci/supportDiscount.ts).
+ * significantly below the base win rate is stored as a support discount (optional workers only), which QCI applies (qci/supportDiscount.ts).
  * Nothing else changes a worker, a weight, a QCI threshold or a strategy; below the minimum sample a worker is
  * NEEDS_EVIDENCE. Only hash-intact outcome records and votes cast by the worker's current version are counted. Constant-rule workers are reported as policy confirmations, never as predictive evidence,
  * and dependency groups are reported as the independent units they are.
@@ -69,7 +69,7 @@ export function workerReliability() {
       /** Win rate of trades this worker supported, to compare with the base win rate of all evaluated trades. */
       winRateWhenSupporting,
       /** Its SUPPORT is scored as ABSTAIN by QCI: enough supports, and the win-rate interval lies wholly below the base. */
-      supportDiscounted: !!(winRateWhenSupporting && baseWinRate && supports.length >= min && winRateWhenSupporting.upper < baseWinRate.lower),
+      supportDiscounted: !w.mandatory && !!(winRateWhenSupporting && baseWinRate && supports.length >= min && winRateWhenSupporting.upper < baseWinRate.lower),
     };
   });
 
@@ -100,7 +100,7 @@ export function workerReliability() {
       policyConfirmations: workers.filter((w) => w.role === 'POLICY_CONFIRMATION').length,
       providerBlocked: workers.filter((w) => w.role === 'PROVIDER_BLOCKED').length,
     },
-    supportDiscountRule: 'SUPPORT is scored as ABSTAIN when at least the minimum sample of supports has a 95% win-rate upper bound below the base win-rate lower bound. OPPOSE and vetoes are never discounted.',
+    supportDiscountRule: 'Optional SUPPORT is scored as ABSTAIN when at least the minimum sample of supports has a 95% win-rate upper bound below the base win-rate lower bound. Mandatory workers, OPPOSE and vetoes are never discounted.',
     automaticWeightChange: false as const, tradingAuthority: false as const,
     limitations: [
       'Only trades that were executed are evaluated, so every vote comes from decisions QCI allowed; accuracy on rejected opportunities is not measured.',

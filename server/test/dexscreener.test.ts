@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config.js';
 import { latestTokenPairs, search } from '../src/providers/dexscreener.js';
+import { assessDexPair } from '../src/safety/safety.js';
 
 const mint = 'So11111111111111111111111111111111111111112';
 const quote = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -80,5 +81,28 @@ describe('DEX Screener canonical pair discovery', () => {
     expect(pairs).toHaveLength(1);
     expect(pairs[0]).toMatchObject({ baseAddress: mint, quoteSymbol: 'SOL' });
     expect(pairs[0]).not.toHaveProperty('quoteAddress');
+  });
+
+  it('keeps missing, malformed and observed zero metrics distinct in DEX safety', async () => {
+    fetchDex.mockResolvedValueOnce(Response.json({ pairs: [
+      dexPair({ priceUsd: '', liquidity: { usd: 'not available' }, volume: { h24: -1, h1: '1e-999' },
+        txns: { h24: { buys: 50 }, h1: { buys: 1.5, sells: true } }, priceChange: { h1: '-12.5', h24: null } }),
+      dexPair({ liquidity: { usd: 0 }, txns: { h24: { buys: 50, sells: 0 }, h1: { buys: '0', sells: 0 } } }),
+    ] }));
+
+    const [unknown, zero] = await search('SOL');
+    expect(unknown).toMatchObject({ priceUsd: null, liquidityUsd: null, fdv: null, marketCap: null, volume24h: null,
+      volume1h: null, buys24h: 50, sells24h: null, buys1h: null, sells1h: null, change1h: -12.5, change24h: null });
+    const safety = assessDexPair(unknown);
+    expect(safety.eligibleForAutomation).toBe(false);
+    expect(safety.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'pool liquidity', result: 'NOT_AVAILABLE' }),
+      expect.objectContaining({ name: 'sell activity', result: 'NOT_AVAILABLE' }),
+    ]));
+    expect(zero).toMatchObject({ liquidityUsd: 0, sells24h: 0, buys1h: 0, sells1h: 0 });
+    expect(assessDexPair(zero).checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'pool liquidity', result: 'FAIL' }),
+      expect.objectContaining({ name: 'sell activity', result: 'FAIL' }),
+    ]));
   });
 });

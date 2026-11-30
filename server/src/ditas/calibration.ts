@@ -12,6 +12,9 @@ export interface ReliabilityBin {
 export interface CalibrationReport {
   sample: number; status: 'UNCALIBRATED' | 'EVALUATED';
   brierScore: number | null; logLoss: number | null; ece: number | null;
+  /** Descriptive binary reference using the cohort's observed event prevalence, not an out-of-sample forecast. */
+  referenceBrierScore: number | null;
+  brierSkillScore: number | null;
   bins: ReliabilityBin[]; minSamples: number; minBinSamples: number;
   uncertainty: string[]; note: string;
 }
@@ -41,10 +44,10 @@ export function calibrationReport(rows: readonly CalibrationRow[], options: Cali
   const epsilon = options.epsilon ?? 1e-15;
   if (!Number.isFinite(epsilon) || epsilon < Number.EPSILON || epsilon >= 0.5) throw new Error('epsilon must be finite, at least machine epsilon and below 0.5');
   const totals = Array.from({ length: binCount }, () => ({ count: 0, probability: 0, successes: 0 }));
-  let squaredError = 0, crossEntropy = 0;
+  let squaredError = 0, crossEntropy = 0, positives = 0;
   for (const row of rows) {
     if (!row || !Number.isFinite(row.probability) || row.probability < 0 || row.probability > 1 || (row.outcome !== 0 && row.outcome !== 1)) throw new Error('calibration rows require a finite probability in [0,1] and binary outcome');
-    const p = row.probability, y = row.outcome;
+    const p = row.probability, y = row.outcome; positives += y;
     squaredError += (p - y) ** 2;
     const clipped = Math.max(epsilon, Math.min(1 - epsilon, p));
     crossEntropy -= y ? Math.log(clipped) : Math.log1p(-clipped);
@@ -59,17 +62,25 @@ export function calibrationReport(rows: readonly CalibrationRow[], options: Cali
     status: !bin.count ? 'EMPTY' : bin.count < minBinSamples ? 'INSUFFICIENT' : 'EVALUATED',
   }));
   const sample = rows.length, uncertainty: string[] = [];
+  const brierScore = sample ? squaredError / sample : null;
+  // Constant-probability reference equals observed prevalence. It is in-sample
+  // climatology, not independent trading evidence; homogeneous cohorts have no
+  // reference variance and cannot honestly produce a finite skill score.
+  const referenceBrierScore = sample ? (positives / sample) * ((sample - positives) / sample) : null;
+  const brierSkillScore = referenceBrierScore !== null && referenceBrierScore > 0 && brierScore !== null
+    ? 1 - brierScore / referenceBrierScore : null;
+  if (sample && referenceBrierScore === 0) uncertainty.push('Brier skill is undefined when the cohort has no outcome variation.');
   if (sample < minSamples) uncertainty.push(`Only ${sample} settled forecasts; minimum ${minSamples} required for cohort evaluation.`);
   const sparse = bins.filter(bin => bin.status === 'INSUFFICIENT').length;
   if (sparse) uncertainty.push(`${sparse} populated reliability bins have fewer than ${minBinSamples} observations.`);
   uncertainty.push('Wilson intervals assume independent binary observations; overlapping trades and regime changes can reduce effective sample size.');
   return {
     sample, status: sample < minSamples ? 'UNCALIBRATED' : 'EVALUATED',
-    brierScore: sample ? squaredError / sample : null,
+    brierScore, referenceBrierScore, brierSkillScore,
     logLoss: sample ? crossEntropy / sample : null,
     ece: sample ? bins.reduce((sum, bin) => sum + (bin.count ? Math.abs(bin.prediction! - bin.observed!) * bin.count / sample : 0), 0) : null,
     bins, minSamples, minBinSamples, uncertainty,
-    note: 'EVALUATED means metrics were computed on a sample-qualified cohort, not proof of calibration or future profit. Forecast provenance and target definitions must be checked separately; evidence scores are never converted to probabilities.',
+    note: 'EVALUATED means metrics were computed on a sample-qualified cohort, not proof of calibration or future profit. Brier skill compares against the observed prevalence as a descriptive cohort baseline, not an out-of-sample reference. Forecast provenance and target definitions must be checked separately; evidence scores are never converted to probabilities.',
   };
 }
 

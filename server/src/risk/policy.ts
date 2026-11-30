@@ -22,6 +22,9 @@ export const RiskPolicy = z.object({
   adaptiveDrawdownSizing: z.boolean().optional(),
   maxConcurrentPositions: z.number().int().min(1).max(20),
   maxPositionNotionalPct: z.number().min(1).max(50),
+  // Additional account-wide exposure caps; absent fields preserve an already accepted legacy policy.
+  maxAggregateNotionalPct: z.number().min(1).max(100).optional(),
+  maxCorrelatedNotionalPct: z.number().min(1).max(100).optional(),
   // Optional logical cash reserves. Existing accepted policies keep their prior behavior.
   // Both are disjoint portions of the same PAPER cash balance, not separate wallets.
   minUnallocatedReservePct: z.number().min(0).max(100).optional(),
@@ -38,11 +41,27 @@ export const RiskPolicy = z.object({
   minOpportunityScore: z.number().min(40).max(95),
   approvedMarkets: z.array(z.enum(['crypto'])).min(1),
   approvedVenues: z.array(z.enum(['binance-paper'])).min(1),
+}).superRefine((policy, context) => {
+  if (policy.drawdownHaltPct < policy.drawdownWarnPct) {
+    context.addIssue({ code: 'custom', path: ['drawdownHaltPct'], message: 'drawdownHaltPct must be ≥ drawdownWarnPct' });
+  }
+  if (policy.weeklyLossPct < policy.dailyLossPct) {
+    context.addIssue({ code: 'custom', path: ['weeklyLossPct'], message: 'weeklyLossPct must be ≥ dailyLossPct' });
+  }
+  if ((policy.minUnallocatedReservePct ?? 0) + (policy.minSettlementReservePct ?? 0) > 100) {
+    context.addIssue({ code: 'custom', path: ['minSettlementReservePct'], message: 'combined cash reserve percentages must not exceed 100' });
+  }
+  if (policy.maxOpenRiskPct < policy.riskPerTradePct) {
+    context.addIssue({ code: 'custom', path: ['maxOpenRiskPct'], message: 'maxOpenRiskPct must be ≥ riskPerTradePct' });
+  }
+  if ((policy.entryFrequencyWindowMs === undefined) !== (policy.maxEntriesPerWindow === undefined)) {
+    context.addIssue({ code: 'custom', path: ['entryFrequencyWindowMs'], message: 'entry frequency window and cap must be configured together' });
+  }
 });
 export type RiskPolicy = z.infer<typeof RiskPolicy>;
 export const DEFAULT_POLICY: RiskPolicy = {
   riskPerTradePct: 0.5, maxOpenRiskPct: 2, dailyLossPct: 2, weeklyLossPct: 4, drawdownWarnPct: 5, drawdownHaltPct: 8,
-  maxConsecutiveLosses: 3, cooldownMinutesAfterLossStreak: 240, maxConcurrentPositions: 4, maxPositionNotionalPct: 25,
+  maxConsecutiveLosses: 3, cooldownMinutesAfterLossStreak: 240, maxConcurrentPositions: 4, maxPositionNotionalPct: 25, maxAggregateNotionalPct: 80, maxCorrelatedNotionalPct: 40,
   maxSpreadBps: 15, maxSlippageBps: 20, maxCostR: 0.25, maxPriceDeviationPct: 0.5, stopFillBufferPct: 0.5, feeRate: 0.001,
   maxCorrelatedPositions: 2, correlationThreshold: 0.8, leverage: 1, minOpportunityScore: 60, approvedMarkets: ['crypto'], approvedVenues: ['binance-paper'],
 };
@@ -56,11 +75,6 @@ export function currentPolicy(): PolicyVersion | null {
 export function acceptPolicy(actor: string, input: unknown): PolicyVersion {
   if (actor !== 'owner') throw new Error('only the authenticated owner may change risk limits');
   const policy = RiskPolicy.parse(input);
-  if (policy.drawdownHaltPct < policy.drawdownWarnPct) throw new Error('drawdownHaltPct must be ≥ drawdownWarnPct');
-  if (policy.weeklyLossPct < policy.dailyLossPct) throw new Error('weeklyLossPct must be ≥ dailyLossPct');
-  if ((policy.minUnallocatedReservePct ?? 0) + (policy.minSettlementReservePct ?? 0) > 100) throw new Error('combined cash reserve percentages must not exceed 100');
-  if (policy.maxOpenRiskPct < policy.riskPerTradePct) throw new Error('maxOpenRiskPct must be ≥ riskPerTradePct');
-  if ((policy.entryFrequencyWindowMs === undefined) !== (policy.maxEntriesPerWindow === undefined)) throw new Error('entry frequency window and cap must be configured together');
   return tx(() => {
     const cur = currentPolicy(); const version = (cur?.version ?? 0) + 1;
     run('INSERT INTO risk_policy_versions(version, policy, created_at, accepted_by) VALUES (?,?,?,?)', version, J(policy), Date.now(), actor);

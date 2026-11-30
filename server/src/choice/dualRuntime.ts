@@ -124,7 +124,8 @@ async function observeSwaps(query: Parameters<typeof fetchFinalizedPumpSwapSampl
 function collectFastObservations(prepared: FlinPreparation, mints: ReadonlyMap<string, MintObservation>,
   readers: FastReaders, now: () => number): Promise<FlinPreparationEvidence> | undefined {
   const eligibleRoute = prepared.candidates.find(({ pair, safety, knownQuote }) =>
-    knownQuote && !safety.hardLaunchRisk && mints.get(pair.baseAddress)?.status === 'MINT_CHECKS_PASSED');
+    knownQuote && safety.requiredDexEvidenceComplete && !safety.hardLaunchRisk &&
+    mints.get(pair.baseAddress)?.status === 'MINT_CHECKS_PASSED');
   const pumpPool = prepared.candidates.find(({ pair }) => pair.dexId === 'pumpfun' && pair.quoteAddress === WRAPPED_SOL_MINT);
   if (!eligibleRoute && !pumpPool) return;
   return Promise.all([
@@ -161,7 +162,8 @@ export async function runDualResearchPass(
       if (!fast || fast.sourceAsOf !== sourceAsOf || now < fastCheckedAt ||
           (fast.reason === 'DEX_SOURCE_STALE_OR_MISSING') !== sourceStale) {
         let prepared = prepareFlinDexSnapshot(market.dex, sourceAsOf, now);
-        const batch = [...new Set(prepared.candidates.filter((row) => row.knownQuote && !row.safety.hardLaunchRisk)
+        const batch = [...new Set(prepared.candidates.filter(({ knownQuote, safety }) =>
+          knownQuote && safety.requiredDexEvidenceComplete && !safety.hardLaunchRisk)
           .map((row) => row.pair.baseAddress))].slice(0, MAX_FAST_MINTS_PER_PASS);
         let mintSourceStatus: FastResearchResult['mintSourceStatus'] = 'NOT_CHECKED';
         const mints = new Map<string, MintObservation>();

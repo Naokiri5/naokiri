@@ -63,6 +63,10 @@ test('Central Command renders offline, paper reconciliation and research states 
   await expect(command.getByText('Awaiting first comparison', { exact: true })).toBeVisible();
   await expect(command.getByText('Awaiting samples', { exact: true })).toHaveCount(2);
   await expect(command.getByRole('link', { name: 'Release gates' })).toHaveAttribute('href', '/qa');
+  await expect(page.getByText('REFLEX · Protection observation', { exact: true })).toBeVisible();
+  await expect(page.getByText('No fresh protection evidence.', { exact: true })).toBeVisible();
+  await expect(page.getByText('REFLECT · Learning evidence', { exact: true })).toBeVisible();
+  await expect(page.getByText('Read-only observation. Neither process grants order authority or certifies trading readiness.', { exact: true })).toBeVisible();
 });
 
 test('FAST and DEEP inspect existing research without changing execution mode', async () => {
@@ -218,8 +222,37 @@ test('server readiness explains the disabled session controls and the Live lock'
 test('accept risk policy (step-up) → fund → PAPER mode', async () => {
   await page.goto('/risk'); await page.getByPlaceholder('Owner passphrase (step-up)').last().fill(PW);
   await page.getByRole('button', { name: 'Accept policy' }).click(); await expect(page.getByText(/Risk policy v1/)).toBeVisible();
-  await page.goto('/bot'); await page.getByRole('button', { name: 'Allocate' }).click();
+  await page.goto('/bot');
+  // Settle the first request against the real offline server, then lose its acknowledgement.
+  // Reload must retain the exact UUID and prevent a different amount or direction.
+  const beforeErrors = errors.length;
+  let firstRequestId = '';
+  await page.route('**/api/bot/allocation', async route => {
+    firstRequestId = route.request().postDataJSON().requestId;
+    const settled = await route.fetch();
+    expect(settled.ok()).toBe(true);
+    expect((await settled.json()).allocationReceipt).toMatchObject({ ledgerId: 'allocation_' + firstRequestId, replayed: false });
+    await route.abort('failed');
+  });
+  await page.getByRole('button', { name: 'Allocate', exact: true }).click();
+  await expect(page.getByText(/Awaiting confirmed receipt/)).toBeVisible();
+  await page.unroute('**/api/bot/allocation');
+  expect(firstRequestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
+  await page.reload();
+  await expect(page.getByRole('spinbutton', { name: 'Amount', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+  const retry = page.waitForResponse(r => r.url().endsWith('/api/bot/allocation') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Retry allocation', exact: true }).click();
+  const response = await retry;
+  expect(response.request().postDataJSON().requestId).toBe(firstRequestId);
+  expect((await response.json()).allocationReceipt).toMatchObject({ ledgerId: 'allocation_' + firstRequestId, replayed: true });
+  await expect(page.getByText(/Awaiting confirmed receipt/)).toHaveCount(0);
+  expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
   await expect(page.getByText('$10,000.00').first()).toBeVisible();
+  // Only the deliberately dropped acknowledgement may have produced a browser transport error.
+  const expectedErrors = errors.splice(beforeErrors);
+  expect(expectedErrors.every(e => /net::ERR_FAILED/.test(e)), expectedErrors.join('\n')).toBe(true);
   await page.getByPlaceholder('Owner passphrase (step-up)').fill(PW);
   await page.getByRole('button', { name: 'Switch to Paper', exact: true }).click();
   await expect(page.locator('.mode')).toHaveText('PAPER');
@@ -319,9 +352,17 @@ test('Trader Joe studio reports the real offline state and keeps accessible moni
   // Offline server: market data is stale, so Joe must not look busy or connected.
   await expect(studio.getByRole('status')).toContainText('Data disconnected');
   await expect(studio).toHaveAttribute('data-state', 'DISCONNECTED');
+  // Two-core or save-data environments start on static artwork until the owner requests 3D.
+  const show3d = studio.getByRole('button', { name: 'Show 3D studio' });
+  const toggled = await show3d.isVisible();
+  if (toggled) {
+    await expect(studio.getByRole('img', { name: 'Trader Joe at his workstation' })).toBeVisible();
+    await show3d.click();
+  }
   // The lazy 3D chunk loads, or the scene reports that WebGL is unavailable; either way the page stays usable.
   await expect(studio.locator('.mia-joe-canvas').or(studio.getByText('3D view unavailable on this device.'))).toBeVisible();
   if (process.env.MIA_E2E_SCREENSHOTS) await studio.screenshot({ path: process.env.MIA_E2E_SCREENSHOTS + '/joe-studio.png' });
+  if (toggled) await page.evaluate(() => localStorage.removeItem('mia-joe-3d'));
   for (const name of ['Decision records', 'Market terminal', 'Portfolio']) await expect(studio.getByRole('link', { name })).toBeVisible();
   await studio.getByRole('link', { name: 'Market terminal' }).click();
   await expect(page).toHaveURL(/\/terminal$/);

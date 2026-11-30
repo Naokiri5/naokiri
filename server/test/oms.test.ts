@@ -5,14 +5,15 @@ import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.
 import { strategyConfigVersion } from '../src/ops/tradingMandate.js';
 import { updateControl, getControl } from '../src/core/mode.js';
 import { setSetting } from '../src/core/settings.js';
-import { ledger, PAPER_ACCOUNT, accountState, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, monitorPositions, emergencyStop, cancelPendingEntries, closeAllPositions, closePosition, executeExit, queueForApproval, decideApproval, expireApprovals, listOrders } from '../src/exec/oms.js';
+import { ledger, PAPER_ACCOUNT, accountState, checkpointPortfolioMarks, openPositions } from '../src/portfolio/ledger.js';
+import { submitEntry, monitorPositions, emergencyStop, cancelPendingEntries, closeAllPositions, closePosition, executeExit, protectPositions, queueForApproval, decideApproval, expireApprovals, listOrders } from '../src/exec/oms.js';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import * as lifecycle from '../src/ops/shutdown.js';
 import { paperFillEvents } from '../src/exec/fillEvents.js';
 import { paperChoiceOutcomes } from '../src/ditas/execution.js';
 import { reconcile, calendar, fillEvidenceMismatches } from '../src/portfolio/calendar.js';
 import { releaseGates } from '../src/qa/gates.js';
+import { PAPER_STOP_TYPE, VENUE } from '../src/exec/paperOrders.js';
 import { unreconciledPaperOrders } from '../src/exec/recovery.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { run, all, get, J, closeDb, openDb, readSnapshot } from '../src/db/db.js';
@@ -48,6 +49,20 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   beforeEach(() => {
     freshDb(); market.reset(); seedInstrument('BTCUSDT'); ({ inst: { id }, last } = seedInstrument('ETHUSDT', { seed: 2 }) as any);
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+  });
+  it('keeps filled gross exposure below the cap after walking discounted liquidation bids', () => {
+    acceptPolicy('owner', { ...DEFAULT_POLICY, riskPerTradePct: 2, maxAggregateNotionalPct: 20, maxCorrelatedNotionalPct: undefined });
+    const book = market.deep.get(id)!.book!;
+    const best = book.bids[0][0];
+    book.bids = [[best, 0.001], [best * 0.8, 50]];
+
+    const submitted = submitEntry(report(id, last), 'bot');
+    expect(submitted.ok).toBe(true);
+    const [filled] = openPositions();
+    expect(filled.qty).toBeGreaterThan(0.001);
+    const markedGross = filled.qty * last;
+    expect(markedGross).toBeLessThanOrEqual(accountState().equity * 0.2 + 1e-8);
+    expect(reconcile().ok).toBe(true);
   });
   it('enters with book-walk fill, attaches OMS-monitored stop, exits on stop, reconciles', () => {
     const entry = report(id, last);
@@ -112,6 +127,41 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(accountState().cash).toBe(10_000);
     expect(paperFillEvents(0, 5).events).toHaveLength(0);
   });
+  it('revalidates loss capacity inside the OMS write boundary before any fill', () => {
+    const lease = acquireOrRenewLease('engine', 'loss-budget-fixture', 60_000)!;
+    checkpointPortfolioMarks(lease);
+    setCrashHook(point => {
+      if (point === 'entry.preTx') ledger(PAPER_ACCOUNT, 'FEE', -200, 'loss-before-entry');
+    });
+    try {
+      const denied = submitEntry(report(id, last), 'bot');
+      expect(denied.ok).toBe(false);
+      expect(denied.reason).toContain('LOSS_BUDGET_EXHAUSTED');
+    } finally { setCrashHook(null); }
+    expect(openPositions()).toHaveLength(0);
+    expect(paperFillEvents(0, 5).events).toHaveLength(0);
+    expect(accountState().cash).toBe(9800);
+  });
+  it('re-evaluates aggregate and correlated notional headroom at the OMS write boundary', () => {
+    acceptPolicy('owner', { ...DEFAULT_POLICY, maxAggregateNotionalPct: 10, maxCorrelatedNotionalPct: 10 });
+    const second = seedInstrument('SOLUSDT', { seed: 2 });
+    const first = submitEntry(report(id,last), 'bot');
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const before = accountState();
+    expect(before.positionsValue / before.equity).toBeLessThanOrEqual(0.1);
+    const cash = before.cash;
+    const denied = submitEntry(report(second.inst.id,second.last), 'bot');
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain('AGGREGATE_NOTIONAL_CAPACITY');
+    expect(openPositions()).toHaveLength(1);
+    expect(accountState().cash).toBe(cash);
+    expect(reconcile().ok).toBe(true);
+    // Protective exits still proceed independently of the new entry-only exposure cap.
+    setBook(id,last*0.96); monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    expect(reconcile().ok).toBe(true);
+  });
+
   it('keeps the post-stop cooldown and filled-entry frequency cap across a WAL reopen', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mia-antichurn-'));
     const file = join(dir, 'paper.sqlite');
@@ -170,6 +220,15 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(reconcile().ok).toBe(true); // ledger and positions alone cannot see it
     expect(fillEvidenceMismatches()).toBe(1);
     expect(g05()).toMatchObject({ status: 'FAIL', evidence: expect.stringContaining('1 filled order(s) without matching fill') });
+  });
+  it('detects a mismatched principal debit on an open position even when the ledger units and fees agree', () => {
+    const entry = submitEntry(report(id, last), 'bot');
+    expect(entry.ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(0);
+    // Keep REAL and integer cash columns consistent; there is no closed position yet.
+    run("UPDATE ledger_entries SET amount=amount-1, amount_units=amount_units-100000000 WHERE ref=? AND kind='BUY'", entry.orderId!);
+    expect(reconcile().ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(1);
   });
   it('flags an unlinked trade fee, while deposits stay unlinked by design', () => {
     expect(reconcile().ok).toBe(true); // the 10,000 deposit has no order link
@@ -274,7 +333,87 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     const now = Date.now();
     run("INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,stop_price,status,purpose,position_id,filled_qty,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       'fake-stop', 'fake-stop', PAPER_ACCOUNT, 'other', p.instrument, 'SELL', 'MARKET', p.qty, p.stop_price, 'ACTIVE', 'PROTECTIVE_STOP', p.id, 0, now, now);
+    expect(unreconciledPaperOrders()).toBe(2); // the duplicate invalidates both active stop claims
+    expect(protectPositions().state).toBe('PARTIALLY_COMPLETED');
+    monitorPositions();
+    expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toMatchObject({ status: 'OPEN' });
+    run("DELETE FROM orders WHERE id='fake-stop'");
+    monitorPositions();
+    expect(protectPositions().state).toBe('CONFIRMED');
+    expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toMatchObject({ status: 'RECOVERED' });
+  });
+  it('does not clear an incident using fresh data when the canonical stop identity is corrupt', () => {
+    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    const p = openPositions()[0];
+    run("UPDATE orders SET venue='foreign-venue' WHERE client_order_id=?", `stop-${p.id}`);
+    expect(protectPositions().positions[0].protected).toBe(false);
     expect(unreconciledPaperOrders()).toBe(1);
+    monitorPositions();
+    expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toMatchObject({ status: 'OPEN' });
+    monitorPositions();
+    expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toMatchObject({ status: 'OPEN' });
+    // Entry quarantine must not prevent a real risk-reducing exit.
+    setBook(id, last * 0.96);
+    monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+  });
+  it('cannot execute a foreign-account position against the PAPER ledger', () => {
+    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    const p = openPositions()[0];
+    run("UPDATE positions SET account='another-account' WHERE id=?", p.id);
+    const before = get('SELECT COUNT(*) n FROM ledger_entries');
+    const orderCount = get('SELECT COUNT(*) n FROM orders');
+    expect(executeExit(p.id, Infinity, 'MANUAL_CLOSE')).toBeNull();
+    expect(() => closePosition('owner', p.id)).toThrow(/position not open/);
+    expect(get('SELECT COUNT(*) n FROM ledger_entries')).toEqual(before);
+    expect(get('SELECT COUNT(*) n FROM orders')).toEqual(orderCount);
+    expect(get('SELECT account,status,qty FROM positions WHERE id=?', p.id)).toMatchObject({ account: 'another-account', status: 'OPEN', qty: p.qty });
+    expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toBeUndefined();
+  });
+  it('denies new exposure immediately when a stop is missing, before an incident is written', () => {
+    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    const p = openPositions()[0];
+    run("DELETE FROM orders WHERE client_order_id=?", `stop-${p.id}`);
+    const other = seedInstrument('SOLUSDT', { seed: 3 });
+    const denied = evaluateRisk({ instrumentId: other.inst.id, strategyId: 'trend_pullback', side: 'buy',
+      entryPrice: other.last, stopPrice: other.last * 0.97, idempotencyKey: 'missing-stop', traceId: 't' });
+    expect(denied.decision).toBe('DENY');
+    expect(denied.reasonCodes).toContain(`POSITION_PROTECTION_INVALID:${p.id}`);
+    expect(get('SELECT id FROM protection_incidents WHERE position_id=?', p.id)).toBeUndefined();
+    setBook(id, last * 0.96);
+    monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+  });
+  it('never sells an unsupported SHORT row as a PAPER spot position', () => {
+    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    const p = openPositions()[0];
+    run("UPDATE positions SET direction='SHORT' WHERE id=?", p.id);
+    const cash = accountState().cash;
+    const count = get('SELECT COUNT(*) n FROM orders');
+    expect(executeExit(p.id, Infinity, 'MANUAL_CLOSE')).toBeNull();
+    monitorPositions();
+    expect(get('SELECT direction,qty,status FROM positions WHERE id=?', p.id)).toMatchObject({ direction: 'SHORT', qty: p.qty, status: 'OPEN' });
+    expect(accountState().cash).toBe(cash);
+    expect(get('SELECT COUNT(*) n FROM orders')).toEqual(count);
+  });
+  it.each(['monitor', 'close all'] as const)('does not reuse the same executable bid depth across positions in %s', action => {
+    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    const p = openPositions()[0];
+    // A persisted duplicate may predate the current entry guard. Do not manufacture enough depth to close both.
+    run(`INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,planned_risk)
+      SELECT 'legacy-duplicate',account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at+1,planned_risk FROM positions WHERE id=?`, p.id);
+    ledger(PAPER_ACCOUNT, 'BUY', -p.qty * p.entry_price, 'legacy-duplicate');
+    run(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,stop_price,status,purpose,position_id,created_at,updated_at)
+      VALUES ('legacy-stop','stop-legacy-duplicate',?,?,?,'SELL',?,?,?,'ACTIVE','PROTECTIVE_STOP','legacy-duplicate',?,?)`,
+      PAPER_ACCOUNT, VENUE, p.instrument, PAPER_STOP_TYPE, p.qty, p.stop_price, Date.now(), Date.now());
+    setBook(id, last * 0.96);
+    const book = market.deep.get(id)!.book!;
+    book.bids = [[book.bids[0][0], p.qty * 1.2]];
+    expect(protectPositions().positions.every(x => !x.protected)).toBe(true);
+    if (action === 'monitor') monitorPositions(); else expect(closeAllPositions('owner', 'CLOSE ALL').state).toBe('PARTIALLY_COMPLETED');
+    expect(openPositions()).toMatchObject([{ id: 'legacy-duplicate', qty: p.qty }]);
+    expect(all("SELECT id FROM orders WHERE side='SELL' AND status='FILLED'")).toHaveLength(1);
+    expect(get('SELECT status FROM protection_incidents WHERE position_id=?', 'legacy-duplicate')).toMatchObject({ status: 'OPEN' });
   });
   it('rolls back a fill envelope with the failed OMS transaction', () => {
     const entry = report(id, last);

@@ -1,13 +1,13 @@
 import { fetchProvider, ProviderError, registerProvider, setRateLimit } from './http.js';
-import { isSolanaAddress, WRAPPED_SOL_MINT } from './solanaAddress.js';
+import { isSolanaAddress, isSolanaAtomicAmount, WRAPPED_SOL_MINT } from './solanaAddress.js';
+import { FAST_ROUTE_QUOTE_MAX_AGE_MS, type FastQuoteLeg } from './solanaQuoteEvidence.js';
+export { FAST_ROUTE_QUOTE_MAX_AGE_MS, type FastQuoteLeg };
 
 const PROVIDER = 'raydium-quote';
 const ENDPOINT = 'https://transaction-v1.raydium.io/compute/swap-base-in';
 const MAX_QUOTE_RESPONSE_BYTES = 65_536;
 const MAX_ROUTE_HOPS = 8;
-const MAX_U64 = 18_446_744_073_709_551_615n;
 export const FAST_ROUTE_QUOTE_INPUT_LAMPORTS = '1000000';
-export const FAST_ROUTE_QUOTE_MAX_AGE_MS = 30_000;
 export const FAST_ROUTE_QUOTE_SLIPPAGE_BPS = 50;
 
 registerProvider({
@@ -17,15 +17,6 @@ registerProvider({
   note: 'Indicative round-trip research quotes from the public compute endpoint.',
 });
 setRateLimit(PROVIDER, 12);
-
-export interface FastQuoteLeg {
-  inputMint: string;
-  outputMint: string;
-  inputAmount: string;
-  outputAmount: string;
-  minimumOutputAmount: string;
-  poolIds: string[];
-}
 
 /** An indicative two-leg provider quote for FAST research. */
 export interface FastRoundTripQuote {
@@ -39,8 +30,6 @@ export interface FastRoundTripQuote {
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-const positiveAtomic = (value: unknown): value is string =>
-  typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= MAX_U64;
 const invalidQuote = () => new ProviderError(PROVIDER, 'invalid exact-input quote response');
 const quoteFloor = (amount: string) => BigInt(amount) * BigInt(10_000 - FAST_ROUTE_QUOTE_SLIPPAGE_BPS) / 10_000n;
 
@@ -75,8 +64,8 @@ async function fetchQuoteLeg(inputMint: string, outputMint: string, amount: stri
       data.outputMint !== outputMint || data.inputAmount !== amount ||
       (data.actualInputAmount !== undefined && data.actualInputAmount !== amount) ||
       (data.referrerAmount !== undefined && data.referrerAmount !== '0') ||
-      data.slippageBps !== FAST_ROUTE_QUOTE_SLIPPAGE_BPS || !positiveAtomic(data.outputAmount) ||
-      !positiveAtomic(data.otherAmountThreshold) || BigInt(data.otherAmountThreshold) !== quoteFloor(data.outputAmount)) {
+      data.slippageBps !== FAST_ROUTE_QUOTE_SLIPPAGE_BPS || !isSolanaAtomicAmount(data.outputAmount) ||
+      !isSolanaAtomicAmount(data.otherAmountThreshold) || BigInt(data.otherAmountThreshold) !== quoteFloor(data.outputAmount)) {
     throw invalidQuote();
   }
   return {

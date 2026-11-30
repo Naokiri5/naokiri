@@ -11,8 +11,10 @@ export interface DexPair {
   chainId: string; dexId: string; pairAddress: string; url: string; baseSymbol: string; baseName: string; baseAddress: string; quoteSymbol: string;
   /** Provider-reported quote address, present only when its shape is valid for the chain. */
   quoteAddress?: string;
-  priceUsd: number; liquidityUsd: number; fdv: number; marketCap: number; volume24h: number; volume1h: number;
-  buys24h: number; sells24h: number; buys1h: number; sells1h: number; change1h: number; change24h: number; pairCreatedAt: number | null;
+  priceUsd: number | null; liquidityUsd: number | null; fdv: number | null; marketCap: number | null;
+  volume24h: number | null; volume1h: number | null;
+  buys24h: number | null; sells24h: number | null; buys1h: number | null; sells1h: number | null;
+  change1h: number | null; change24h: number | null; pairCreatedAt: number | null;
   hasSocials: boolean; hasWebsite: boolean;
 }
 const CHAIN_ID = /^[a-z0-9-]{1,32}$/;
@@ -32,7 +34,23 @@ interface RawPair {
   txns?: { h24?: { buys?: unknown; sells?: unknown }; h1?: { buys?: unknown; sells?: unknown } };
   pairCreatedAt?: number; info?: { socials?: unknown[]; websites?: unknown[] };
 }
-const metric = (value: unknown) => Number(value ?? 0);
+const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const ZERO_DECIMAL = /^[+-]?(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?\d+)?$/;
+
+/** Null denotes an unavailable observation. Zero must be supplied by the provider. */
+function metric(value: unknown, signed = false): number | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !DECIMAL.test(value))) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || (!signed && number < 0)) return null;
+  if (number === 0 && typeof value === 'string' && !ZERO_DECIMAL.test(value)) return null;
+  return number === 0 ? 0 : number;
+}
+
+function transactionCount(value: unknown): number | null {
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return null;
+  const number = metric(value);
+  return number !== null && Number.isSafeInteger(number) ? number : null;
+}
 
 function preferPair(pair: DexPair, previous: DexPair | undefined): boolean {
   if (!previous) return true;
@@ -40,7 +58,7 @@ function preferPair(pair: DexPair, previous: DexPair | undefined): boolean {
     const known = isKnownSolanaQuote(pair.quoteAddress);
     if (known !== isKnownSolanaQuote(previous.quoteAddress)) return known;
   }
-  return pair.liquidityUsd > previous.liquidityUsd;
+  return (pair.liquidityUsd ?? -1) > (previous.liquidityUsd ?? -1);
 }
 
 function mapPair(raw: unknown): DexPair | null {
@@ -53,8 +71,9 @@ function mapPair(raw: unknown): DexPair | null {
     ...(isAddress(p.chainId, quoteAddress) ? { quoteAddress } : {}),
     priceUsd: metric(p.priceUsd), liquidityUsd: metric(p.liquidity?.usd),
     fdv: metric(p.fdv), marketCap: metric(p.marketCap), volume24h: metric(p.volume?.h24), volume1h: metric(p.volume?.h1),
-    buys24h: metric(p.txns?.h24?.buys), sells24h: metric(p.txns?.h24?.sells), buys1h: metric(p.txns?.h1?.buys), sells1h: metric(p.txns?.h1?.sells),
-    change1h: metric(p.priceChange?.h1), change24h: metric(p.priceChange?.h24), pairCreatedAt: p.pairCreatedAt ?? null,
+    buys24h: transactionCount(p.txns?.h24?.buys), sells24h: transactionCount(p.txns?.h24?.sells),
+    buys1h: transactionCount(p.txns?.h1?.buys), sells1h: transactionCount(p.txns?.h1?.sells),
+    change1h: metric(p.priceChange?.h1, true), change24h: metric(p.priceChange?.h24, true), pairCreatedAt: p.pairCreatedAt ?? null,
     hasSocials: !!p.info?.socials?.length, hasWebsite: !!p.info?.websites?.length,
   };
 }

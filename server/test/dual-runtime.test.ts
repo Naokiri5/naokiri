@@ -129,7 +129,9 @@ describe('running dual-intelligence background research', () => {
       ]);
       const rows = all<{ state: string; evidence_json: string }>('SELECT state,evidence_json FROM flin_launch_candidates ORDER BY mint_address');
       expect(rows.map((row) => ({ state: row.state, ...JSON.parse(row.evidence_json) }))).toEqual(expect.arrayContaining([
-        expect.objectContaining({ state: 'QUARANTINED', route: expect.objectContaining({ status: 'OBSERVED' }), swaps: null }),
+        expect.objectContaining({ state: 'QUARANTINED', route: expect.objectContaining({ status: 'OBSERVED' }), swaps: null,
+          routeCost: { inputLamports: '1000000', minimumQuotedReturnLamports: '994005', routeCostLamports: '5995',
+            evidence: 'INDICATIVE_ONLY', allInCostKnown: false, tradingAuthority: false } }),
         expect.objectContaining({ state: 'QUARANTINED', route: null, swaps: expect.objectContaining({ status: 'INCOMPLETE' }) }),
       ]));
       const expired = await runDualResearchPass(reader, NOW + 30_000, () => true, mintReader, { route, swaps });
@@ -138,6 +140,34 @@ describe('running dual-intelligence background research', () => {
       expect(swaps).toHaveBeenCalledTimes(1);
       expect(all('SELECT id FROM orders')).toHaveLength(0);
     } finally { vi.useRealTimers(); closeDb(); }
+  });
+
+  it('keeps candidates with missing liquidity or sell counts visible without qualifying them for route research', async () => {
+    freshDb(false);
+    try {
+      const withMissingSells = { ...pair, quoteAddress: WRAPPED_SOL_MINT, sells24h: null };
+      const withMissingLiquidity = { ...withMissingSells, liquidityUsd: null, sells24h: 30,
+        baseAddress: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' };
+      market.dex = [withMissingSells, withMissingLiquidity];
+      const mintReader = vi.fn(async (): Promise<MintObservation[]> => []);
+      const route = vi.fn(async () => null);
+      const reader = async (symbol: FuturesResearchSymbol) => snapshot(symbol);
+      const status = await runDualResearchPass(reader, NOW, () => true, mintReader, { route });
+      expect(mintReader).not.toHaveBeenCalled();
+      expect(route).not.toHaveBeenCalled();
+      const candidates = status.fast.result?.candidates;
+      expect(candidates).toHaveLength(2);
+      expect(candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ liquidityUsd: null, routeObservation: null, eligibleForAutomation: false,
+          reasons: expect.arrayContaining(['pool liquidity: Liquidity observation unavailable']) }),
+        expect.objectContaining({ routeObservation: null, eligibleForAutomation: false,
+          reasons: expect.arrayContaining(['sell activity: 24h buy or sell count unavailable']) }),
+      ]));
+      expect(all('SELECT state,reason FROM flin_launch_candidates')).toEqual(Array(2).fill({
+        state: 'QUARANTINED', reason: 'DEX_REQUIRED_OBSERVATIONS_UNAVAILABLE',
+      }));
+      expect(all('SELECT id FROM orders')).toHaveLength(0);
+    } finally { closeDb(); }
   });
 
   it('drops completed FAST observations after its leader loses authority', async () => {

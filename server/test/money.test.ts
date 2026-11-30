@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MONEY_TOLERANCE, MONEY_TOLERANCE_UNITS, USDT_SCALE, checkedUnits, fromUnits, toUnits } from '../src/portfolio/money.js';
+import { MONEY_TOLERANCE, MONEY_TOLERANCE_UNITS, USDT_SCALE, parseDecimal, formatDecimal, mulDecimal, ledgerUnitsToDecimal, checkedUnits, fromUnits, toUnits } from '../src/portfolio/money.js';
 
 describe('exact USDT units', () => {
   it('names the scale and tolerance', () => {
@@ -52,5 +52,32 @@ describe('exact USDT units', () => {
     expect(checkedUnits(5)).toBe(5);
     expect(checkedUnits(-7n)).toBe(-7);
     for (const v of [1.5, '5', null, undefined, NaN, Number.MAX_SAFE_INTEGER + 1, BigInt(Number.MAX_SAFE_INTEGER) + 1n]) expect(() => checkedUnits(v)).toThrow();
+  });
+});
+
+describe('exact PostgreSQL decimal boundary', () => {
+  it('preserves full NUMERIC(38,18) precision, negative amounts and integer ledger units', () => {
+    const max = '99999999999999999999.999999999999999999';
+    expect(formatDecimal(parseDecimal(max))).toBe(max);
+    expect(formatDecimal(parseDecimal('-0.000000000000000001'))).toBe('-0.000000000000000001');
+    expect(formatDecimal(parseDecimal('-0.000000000000000000'))).toBe('0');
+    expect(formatDecimal(ledgerUnitsToDecimal(9007199254740993n))).toBe('90071992.54740993');
+  });
+  it('rejects excess precision, notation, non-numeric input and overflow rather than rounding', () => {
+    for (const value of ['1e2', '1.0000000000000000001', '100000000000000000000', 'NaN', ' 1', '1.', '.5', ''])
+      expect(() => parseDecimal(value)).toThrow();
+    expect(() => formatDecimal(10n ** 38n)).toThrow();
+    expect(() => mulDecimal(parseDecimal('99999999999999999999'), parseDecimal('2'), 'ceiling')).toThrow();
+  });
+  it('requires an intentional rounding direction and handles signed ties exactly', () => {
+    const unit = parseDecimal('0.000000000000000001'), half = parseDecimal('0.5');
+    expect(mulDecimal(unit, half, 'ceiling')).toBe(1n);
+    expect(mulDecimal(unit, half, 'floor')).toBe(0n);
+    expect(mulDecimal(-unit, half, 'floor')).toBe(-1n);
+    expect(mulDecimal(-unit, half, 'ceiling')).toBe(0n);
+    expect(mulDecimal(unit, half, 'half-even')).toBe(0n);
+    expect(mulDecimal(3n, half, 'half-even')).toBe(2n);
+    expect(mulDecimal(-3n, half, 'half-even')).toBe(-2n);
+    expect(mulDecimal(parseDecimal('0.1'), parseDecimal('0.2'), 'toward-zero')).toBe(parseDecimal('0.02'));
   });
 });

@@ -2,6 +2,7 @@ import { validateCandles } from '../chart/analysis.js';
 import { market } from './store.js';
 import { INTERVAL_MS, type Interval } from './types.js';
 import type { Book } from '../providers/binance.js';
+import { providerCircuitState } from '../providers/http.js';
 
 /** Part 32.2 data-quality gate. Fail-closed: missing data ⇒ FAIL. */
 export interface DataQuality {
@@ -10,7 +11,11 @@ export interface DataQuality {
   sources: string[]; independentSources: number; maxDeviationPct: number | null;
   issues: string[];
 }
-const envMs = (name: string, fallback: number) => { const n = Number(process.env[name]); return Number.isFinite(n) && n > 0 ? n : fallback; };
+const MAX_EXEC_BOOK_AGE_MS = 60_000;
+const configuredExecBookAgeMs = Number(process.env.MIA_MAX_EXEC_BOOK_AGE_MS);
+// Configuration may tighten the hard limit. A malformed value keeps the default and lets protection run.
+const maxExecBookAgeMs = Number.isSafeInteger(configuredExecBookAgeMs) && configuredExecBookAgeMs > 0
+  ? Math.min(configuredExecBookAgeMs, MAX_EXEC_BOOK_AGE_MS) : MAX_EXEC_BOOK_AGE_MS;
 /**
  * maxBookAgeMs is the ANALYSIS limit; maxExecBookAgeMs is the stricter EXECUTION limit (risk gate + paper OMS refuse to
  * size or fill an entry against an older book, and exits stop walking it). maxExecQuoteAgeMs bounds any fill's anchor
@@ -19,7 +24,7 @@ const envMs = (name: string, fallback: number) => { const n = Number(process.env
 export const QUALITY_LIMITS = {
   maxQuoteAgeMs: 60_000, maxBookAgeMs: 180_000, maxCrossAgeMs: 300_000,
   clockSkewMs: 5_000, warnDeviationPct: 0.5, failDeviationPct: 1.5,
-  maxExecBookAgeMs: envMs('MIA_MAX_EXEC_BOOK_AGE_MS', 60_000), maxExecQuoteAgeMs: 120_000,
+  maxExecBookAgeMs, maxExecQuoteAgeMs: 120_000,
 };
 const positive = (x: number) => Number.isFinite(x) && x > 0;
 const timestamp = (x: number) => Number.isFinite(x) && x >= 0;
@@ -64,6 +69,12 @@ export function assessQuality(instrumentId: string, interval: Interval = '1h', n
   else {
     if (t.instrumentId !== instrumentId || (inst && (t.symbol !== inst.symbol || t.base !== inst.base || t.quote !== inst.quote))) badQuote('quote instrument mismatch');
     if (!t.source?.trim() || (inst && t.source !== inst.venue)) badQuote('quote source mismatch');
+    // Instrument venue and ticker source use the same canonical provider ID (market/fabric.ts).
+    // This is an entry/analysis gate only; existing protective depth checks remain independent.
+    if (inst) {
+      const circuit = providerCircuitState(inst.venue);
+      if (circuit !== 'CLOSED') badQuote(`primary provider ${inst.venue} circuit is ${circuit}`);
+    }
     if (![t.last, t.bid, t.ask, t.high, t.low, t.open].every(positive) || t.bid > t.ask || t.low > t.high || !Number.isFinite(t.changePct) || !Number.isFinite(t.quoteVolume) || t.quoteVolume < 0 || !Number.isFinite(t.trades) || t.trades < 0) badQuote('invalid quote prices or volume');
     if (!timestamp(t.receivedAt) || !timestamp(t.providerTs)) badQuote('invalid quote timestamps');
     else {
@@ -96,7 +107,11 @@ export function assessQuality(instrumentId: string, interval: Interval = '1h', n
     if (!quote.venue || quote.venue !== venue || ![quote.price, quote.bid, quote.ask].every(positive) || quote.bid > quote.ask || !timestamp(quote.ts)) { bad(`${venue} quote invalid`); continue; }
     if (quote.ts > nowTs + QUALITY_LIMITS.clockSkewMs) { bad(`${venue} quote timestamp in future`); continue; }
     if (nowTs - quote.ts > QUALITY_LIMITS.maxCrossAgeMs) { warn(`${venue} quote stale`); continue; }
-    if (validNow) activeSources.add(quote.venue);
+    const circuit = providerCircuitState(venue);
+    if (circuit !== 'CLOSED') warn(`${venue} provider circuit is ${circuit}`);
+    else if (validNow) activeSources.add(quote.venue);
+    // A fresh but unavailable corroborator cannot increase confidence; retain adverse
+    // price-deviation evidence rather than masking a known disagreement during an outage.
     if (primaryValid && t && positive(t.last)) {
       const dev = Math.abs(quote.price / t.last - 1) * 100;
       maxDev = Math.max(maxDev ?? 0, dev);

@@ -4,7 +4,7 @@ import { calibrationReport, type CalibrationOptions, type CalibrationRow } from 
 describe('DITAS independent forecast calibration', () => {
   it('leaves empty cohorts uncalibrated without fabricated zero-error metrics', () => {
     const r = calibrationReport([]);
-    expect(r).toMatchObject({ status: 'UNCALIBRATED', sample: 0, brierScore: null, logLoss: null, ece: null, minSamples: 100, minBinSamples: 20 });
+    expect(r).toMatchObject({ status: 'UNCALIBRATED', sample: 0, brierScore: null, referenceBrierScore: null, brierSkillScore: null, logLoss: null, ece: null, minSamples: 100, minBinSamples: 20 });
     expect(r.bins).toHaveLength(10);
     expect(r.bins.every(b => b.count === 0 && b.status === 'EMPTY' && b.prediction === null && b.observed === null && b.wilson95 === null)).toBe(true);
   });
@@ -18,6 +18,21 @@ describe('DITAS independent forecast calibration', () => {
     expect(r.bins[0]).toMatchObject({ count: 2, prediction: 0.25, observed: 0, status: 'INSUFFICIENT' });
     expect(r.bins[1]).toMatchObject({ count: 2, prediction: 0.75, observed: 1, status: 'INSUFFICIENT' });
     expect(r.status).toBe('UNCALIBRATED');
+  });
+
+  it('compares the exact binary cohort against its observed climatology without claiming out-of-sample skill', () => {
+    const rows: CalibrationRow[] = Array.from({length:20},(_,i)=>({ probability:0.8, outcome:i<16?1:0 }));
+    const r = calibrationReport(rows);
+    expect(r.brierScore).toBeCloseTo(0.16,12);
+    expect(r.ece).toBeCloseTo(0,12);
+    expect(r.referenceBrierScore).toBeCloseTo(0.16,12);
+    expect(r.brierSkillScore).toBeCloseTo(0,12);
+    expect(r.note).toContain('descriptive cohort baseline');
+    const degenerate = calibrationReport([{probability:.5,outcome:1},{probability:.5,outcome:1}]);
+    expect(degenerate.referenceBrierScore).toBe(0);
+    expect(degenerate.brierSkillScore).toBeNull();
+    const perfect = calibrationReport([{probability:0,outcome:0},{probability:1,outcome:1}]);
+    expect(perfect.brierSkillScore).toBe(1);
   });
 
   it('weights ECE by observation counts rather than treating bins equally', () => {

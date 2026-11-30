@@ -28,7 +28,7 @@ export async function uploadFile<T = any>(path: string, file: File): Promise<T> 
 type Handler = (topic: string, payload: any) => void;
 const handlers = new Set<Handler>(); let es: EventSource | null = null;
 export const streamState = { connected: false, lastEventAt: 0 };
-const TOPICS = ['ticker', 'candle', 'scan', 'consensus', 'decision', 'order', 'position', 'risk', 'alert', 'news', 'whale', 'bot', 'health', 'mode', 'notification', 'knowledge'];
+const TOPICS = ['ticker', 'candle', 'scan', 'consensus', 'decision', 'order', 'position', 'risk', 'alert', 'news', 'whale', 'bot', 'health', 'mode', 'notification', 'knowledge', 'cognitive'];
 export function connectStream() {
   if (es) return; es = new EventSource('/api/stream');
   es.onopen = () => { streamState.connected = true; };

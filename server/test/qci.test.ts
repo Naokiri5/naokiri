@@ -1,12 +1,13 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { freshDb, seedInstrument } from './helpers.js';
 import { buildContext } from '../src/market/scanner.js';
-import { runConsensus, validatePacket, aggregate } from '../src/qci/coordinator.js';
-import { dispatch } from '../src/workers/runtime.js';
+import { runConsensus, validatePacket, aggregate, QCI_POLICY } from '../src/qci/coordinator.js';
+import { dispatch, POOL, quarantined, releaseQuarantine } from '../src/workers/runtime.js';
 import { WORKERS } from '../src/workers/registry.js';
 import { EvidencePacket } from '../src/qci/schemas.js';
 import { sign } from '../src/core/signing.js';
 import { market } from '../src/market/store.js';
+import { get } from '../src/db/db.js';
 import { decide } from '../src/decision/engine.js';
 import type { Candidate } from '../src/workers/types.js';
 
@@ -24,6 +25,60 @@ describe('QCI (Part 29)', () => {
     expect(eligible).toBe(94); // 6 on-chain workers not applicable to CEX spot
     for (const r of results) { expect('failed' in r).toBe(false); expect(EvidencePacket.safeParse((r as any).packet).success).toBe(true); }
   });
+  it('runs mandatory workers even if a stale quarantine entry exists, but not quarantined optional workers', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory)!;
+    const optional = WORKERS.find(w => !w.mandatory && w.domain !== 'onchain')!;
+    quarantined.add(mandatory.id); quarantined.add(optional.id);
+    try {
+      const result = await dispatch(buildContext(candidate(inst.id, last)));
+      const evaluated = result.results.map(r => 'failed' in r ? r.worker_id : r.packet.worker_id);
+      expect(evaluated).toContain(mandatory.id);
+      expect(evaluated).not.toContain(optional.id);
+      expect(result.quarantined).toBe(1);
+      expect(quarantined.has(mandatory.id)).toBe(false);
+    } finally {
+      releaseQuarantine('owner', mandatory.id); releaseQuarantine('owner', optional.id);
+    }
+  });
+
+  it('blocks every cycle if an applicable mandatory evaluator fails, and never quarantines it', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory && w.canVeto)!;
+    const spy = vi.spyOn(mandatory, 'evaluate').mockImplementation(() => { throw new Error('synthetic failure'); });
+    try {
+      for (let i = 0; i <= POOL.quarantineAfterFailures; i++) {
+        const c = candidate(inst.id, last), ctx = buildContext(c);
+        const rec = await runConsensus(ctx);
+        expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+        expect(rec.missing_inputs).toContain(`mandatory worker without decisive evidence: ${mandatory.id}`);
+        expect(decide(c, ctx, rec, null, 0).finalDecision).not.toBe('ENTER');
+        expect(quarantined.has(mandatory.id)).toBe(false);
+      }
+      expect(spy).toHaveBeenCalledTimes(POOL.quarantineAfterFailures + 1);
+    } finally { spy.mockRestore(); releaseQuarantine('owner', mandatory.id); }
+  });
+
+  it('denies actionable consensus on an abstaining or schema-invalid mandatory worker', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory && w.canVeto)!;
+    const spy = vi.spyOn(mandatory, 'evaluate');
+    try {
+      for (const result of [
+        { stance: 'ABSTAIN', features: {}, reasons: ['required feed missing'] },
+        { stance: 'INVALID', features: {}, reasons: ['invalid result'] },
+        { stance: 'SUPPORT', reasons: ['malformed result without features'] },
+      ]) {
+        spy.mockReturnValue(result as ReturnType<typeof mandatory.evaluate>);
+        const c = candidate(inst.id, last), ctx = buildContext(c);
+        const rec = await runConsensus(ctx);
+        expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+        expect(rec.missing_inputs).toContain(`mandatory worker without decisive evidence: ${mandatory.id}`);
+        expect(decide(c, ctx, rec, null, 0).finalDecision).not.toBe('ENTER');
+      }
+    } finally { spy.mockRestore(); }
+  });
+
   it('rejects forged, replayed, and out-of-scope packets', async () => {
     const { inst, last } = seedInstrument('SOLUSDT', { seed: 5 });
     const c = candidate(inst.id, last); const { results } = await dispatch(buildContext(c));
@@ -36,6 +91,27 @@ describe('QCI (Part 29)', () => {
     expect(validatePacket(other, 'cand_different')).toBe('SCOPE_MISMATCH');
     expect(validatePacket({ packet: { foo: 1 }, sig: 'x' }, c.id)).toBe('SCHEMA_INVALID');
   });
+  it('rejects signed stale and future-dated evidence before marking it replayed', async () => {
+    const { inst, last } = seedInstrument('SOLUSDT', { seed: 5 });
+    const c = candidate(inst.id, last);
+    const { results } = await dispatch(buildContext(c));
+    const good = results.find(r => !('failed' in r));
+    if (!good || 'failed' in good) throw new Error('missing signed fixture');
+    const now = Date.parse(good.packet.analysis_timestamp);
+    const signedAt = (at: number, packetId: string) => {
+      const packet = { ...good.packet, packet_id: packetId, analysis_timestamp: new Date(at).toISOString() };
+      return { packet, sig: sign(packet) };
+    };
+    const future = signedAt(now + 1, 'ev_future_test');
+    const expired = signedAt(now - QCI_POLICY.validityMs, 'ev_expired_test');
+    const fresh = signedAt(now - QCI_POLICY.validityMs + 1, 'ev_fresh_test');
+    expect(validatePacket(future, c.id, now)).toBe('EVIDENCE_FUTURE');
+    expect(validatePacket(expired, c.id, now)).toBe('EVIDENCE_EXPIRED');
+    expect(validatePacket(fresh, c.id, Number.NaN)).toBe('EVIDENCE_CLOCK_INVALID');
+    expect(typeof validatePacket(fresh, c.id, now)).toBe('object');
+    expect(typeof validatePacket(future, c.id, now + 1)).toBe('object');
+  });
+
   it('dependency groups are not independent votes', () => {
     const base: any = { evidence_domain: 'trend', stance: 'SUPPORT' };
     const ten = Array.from({ length: 10 }, () => ({ ...base, dependency_group: 'same' }));
@@ -49,6 +125,11 @@ describe('QCI (Part 29)', () => {
     expect(['STRONG_CONSENSUS', 'MIXED_CONSENSUS', 'NO_QUORUM', 'VETOED']).toContain(rec.state);
     expect(rec.method.calibration).toBe('NOT_CALIBRATED');
     expect(Date.parse(rec.expires_at)).toBeGreaterThan(Date.parse(rec.created_at));
+    const stored = get<{ record: string; expires_at: number }>('SELECT record,expires_at FROM consensus_records WHERE id=?', rec.consensus_id)!;
+    const packets = JSON.parse(stored.record).packets as { analysis_timestamp: string }[];
+    expect(packets.length).toBeGreaterThan(0);
+    expect(Date.parse(rec.expires_at)).toBe(Math.min(...packets.map(p => Date.parse(p.analysis_timestamp) + QCI_POLICY.validityMs)));
+    expect(stored.expires_at).toBe(Date.parse(rec.expires_at));
     expect(rec.challenge.map((c) => c.reviewer).sort()).toEqual(['BEAR', 'BULL', 'CONTRARIAN', 'DATA_AUDITOR', 'EXECUTION']);
   });
   it('asset-safety failure vetoes regardless of bullish evidence', async () => {

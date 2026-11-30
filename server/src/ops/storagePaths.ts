@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, type Stats } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
 
 const owner = process.geteuid?.();
 // A user namespace can map the system directory owner to a different visible UID.
@@ -109,4 +110,21 @@ export function readPrivateStorageBytes(file: string): Buffer {
 
 export function readPrivateStorageFile(file: string): string {
   return readPrivateStorageBytes(file).toString('utf8');
+}
+
+/** Hash large private storage files through the same verified descriptor, without loading them into RAM. */
+export function hashPrivateStorageFile(file: string): string {
+  const before = lstatSync(file);
+  validateFile(file, before);
+  const handle = openVerifiedRead(file, before);
+  try {
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    let bytes: number;
+    while ((bytes = readSync(handle, chunk, 0, chunk.length, null)) > 0) hash.update(chunk.subarray(0, bytes));
+    const after = fstatSync(handle);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs)
+      throw unsafe(file, 'file changed during hashing');
+    return hash.digest('hex');
+  } finally { closeSync(handle); }
 }

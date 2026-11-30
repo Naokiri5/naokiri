@@ -3,13 +3,16 @@
  * significantly worse than the base win rate (workers/reliability.ts) has those votes scored as ABSTAIN.
  *
  * Invariants:
- *  - only SUPPORT is discounted; OPPOSE votes, vetoes and the challenge panel always see the original packets;
+ *  - only optional SUPPORT is discounted; mandatory workers, OPPOSE votes, vetoes and the challenge panel always see the original packets;
  *  - signed packets are never changed: the coordinator scores a copy and records which votes it discounted;
  *  - a discount binds to the exact worker version it was measured on; a new version starts undiscounted;
  *  - a missing or malformed stored list means no discount (it can only lower support, never raise it).
  */
 import { getSetting } from '../core/settings.js';
 import type { EvidencePacket } from './schemas.js';
+import { WORKERS } from '../workers/registry.js';
+
+const mandatoryWorkerIds = new Set(WORKERS.filter(w => w.mandatory).map(w => w.id));
 
 export const SUPPORT_DISCOUNT_KEY = 'qci.discountedSupport';
 
@@ -34,7 +37,7 @@ export function discountSupport(packets: readonly EvidencePacket[], stored: Stor
   const keys = new Set((stored?.workers ?? []).map((w) => `${w.workerId}@${w.workerVersion}`));
   const discounted: { worker_id: string; worker_version: string }[] = [];
   const scored = packets.map((p) => {
-    if (p.stance !== 'SUPPORT' || !keys.has(`${p.worker_id}@${p.worker_version}`)) return p;
+    if (p.stance !== 'SUPPORT' || mandatoryWorkerIds.has(p.worker_id) || !keys.has(`${p.worker_id}@${p.worker_version}`)) return p;
     discounted.push({ worker_id: p.worker_id, worker_version: p.worker_version });
     return { ...p, stance: 'ABSTAIN' as const };
   });

@@ -189,6 +189,19 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
     expect(openPositions()).toHaveLength(0);
   });
 
+  it('blocks new exposure on inconsistent open-position principal without disabling protective exits', () => {
+    seedSession(engine, { ceiling: 10_000 });
+    const first = submitEntry(report(id, last), 'bot', undefined, engine);
+    expect(first.ok).toBe(true);
+    run("UPDATE ledger_entries SET amount=amount-1, amount_units=amount_units-100000000 WHERE ref=? AND kind='BUY'", first.orderId!);
+    const next = submitEntry(report(otherId, otherLast), 'bot', undefined, engine);
+    expect(next).toMatchObject({ ok: false, reason: 'EXECUTION_NOT_RECONCILED' });
+    expect(openPositions()).toHaveLength(1);
+    setBook(id, last * 0.96);
+    monitorPositions(undefined, engine);
+    expect(openPositions()).toHaveLength(0);
+  });
+
   it('applies the capital ceiling to owner-approved entries', () => {
     seedSession(engine, { ceiling: 50 });
     const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });

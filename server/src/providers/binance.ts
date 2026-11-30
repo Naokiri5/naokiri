@@ -59,8 +59,12 @@ export async function klines(symbol: string, interval: string, limit = 300): Pro
 export interface Book { bids: [number, number][]; asks: [number, number][]; ts: number; lastUpdateId?: number }
 
 const DEPTH_DECIMAL = /^\d+(?:\.\d+)?$/;
-function parseDepthSide(rows: unknown): Book['bids'] {
-  if (!Array.isArray(rows)) return [];
+const MAX_DEPTH_LIMIT = 5_000;
+// Room for the snapshot envelope and two decimal strings per level, including JSON syntax.
+const DEPTH_ENVELOPE_BYTES = 1_024;
+const DEPTH_LEVEL_BYTES = 128;
+function parseDepthSide(rows: unknown, limit: number): Book['bids'] {
+  if (!Array.isArray(rows) || rows.length > limit) return [];
   const levels: Book['bids'] = [];
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== 2 ||
@@ -73,16 +77,21 @@ function parseDepthSide(rows: unknown): Book['bids'] {
 }
 
 export async function depth(symbol: string, limit = 100): Promise<Book> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_DEPTH_LIMIT) {
+    throw new ProviderError('binance', 'invalid depth request limit');
+  }
   const ts = Date.now();
   const raw: { bids?: unknown; asks?: unknown; lastUpdateId?: unknown } | null =
-    await fetchProvider('binance', `${BASE}/depth?symbol=${encodeURIComponent(symbol)}&limit=${limit}`);
+    await fetchProvider('binance', `${BASE}/depth?symbol=${encodeURIComponent(symbol)}&limit=${limit}`, {
+      maxJsonBytes: DEPTH_ENVELOPE_BYTES + 2 * limit * DEPTH_LEVEL_BYTES,
+    });
   const lastUpdateId = raw?.lastUpdateId;
   if (typeof lastUpdateId !== 'number' || !Number.isSafeInteger(lastUpdateId) || lastUpdateId < 0) {
     throw new ProviderError('binance', 'invalid depth snapshot sequence');
   }
   // An empty side makes the entire snapshot non-executable. Keep the snapshot's ordering metadata so a
   // malformed response cannot create an executable partial book or be replaced by an older in-flight response.
-  return { bids: parseDepthSide(raw?.bids), asks: parseDepthSide(raw?.asks), ts, lastUpdateId };
+  return { bids: parseDepthSide(raw?.bids, limit), asks: parseDepthSide(raw?.asks, limit), ts, lastUpdateId };
 }
 export interface AggTrade { id: number; price: number; qty: number; ts: number; buyerIsMaker: boolean }
 export async function aggTrades(symbol: string, limit = 500): Promise<AggTrade[]> {

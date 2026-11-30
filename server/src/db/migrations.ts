@@ -196,6 +196,53 @@ const MIGRATIONS: string[] = [
     CASE WHEN json_valid(detail) THEN json_extract(detail,'$.payload.side')='SELL'
       AND json_type(detail,'$.payload.closed')='true' ELSE 0 END;
   `,
+  /* 16 — Bounded canonical lane checkpoints. No new execution or financial authority. */ `
+  CREATE TABLE brainos_lane_checkpoints (
+    lane TEXT PRIMARY KEY CHECK(lane IN ('protection','positionBooks','ticker','scan','background','research')),
+    attempt INTEGER NOT NULL CHECK(attempt > 0),
+    lease_holder TEXT NOT NULL, lease_acquired_at INTEGER NOT NULL, lease_epoch INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('RUNNING','COMPLETED','FAILED')),
+    started_at INTEGER NOT NULL, finished_at INTEGER,
+    interrupted_attempts INTEGER NOT NULL DEFAULT 0 CHECK(interrupted_attempts >= 0),
+    CHECK((state='RUNNING' AND finished_at IS NULL) OR (state!='RUNNING' AND finished_at IS NOT NULL))
+  );
+  `,
+
+  /* 17 — Durable bounded dispatch transport for the canonical lane checkpoints. */
+  `
+  CREATE TABLE brainos_lane_dispatches (
+    lane TEXT PRIMARY KEY CHECK(lane IN ('protection','positionBooks','ticker','scan','background','research')),
+    attempt INTEGER NOT NULL CHECK(attempt > 0),
+    lease_holder TEXT NOT NULL, lease_acquired_at INTEGER NOT NULL, lease_epoch INTEGER NOT NULL,
+    queued_at INTEGER NOT NULL
+  );
+  `,
+
+  /* 18 — Atomic PAPER bundle receipts and canonical order links. No additional balance or execution authority. */
+  `
+  CREATE TABLE paper_bundle_receipts (
+    bundle_id TEXT PRIMARY KEY NOT NULL, thesis_id TEXT NOT NULL, intent_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL, intent_json TEXT NOT NULL,
+    capital_units INTEGER NOT NULL CHECK(capital_units > 0),
+    risk_units INTEGER NOT NULL CHECK(risk_units > 0),
+    cost_units INTEGER NOT NULL CHECK(cost_units > 0 AND cost_units <= capital_units),
+    planned_loss_units INTEGER NOT NULL CHECK(planned_loss_units > 0 AND planned_loss_units <= risk_units)
+  );
+  CREATE TABLE paper_bundle_legs (
+    bundle_id TEXT NOT NULL REFERENCES paper_bundle_receipts(bundle_id),
+    ordinal INTEGER NOT NULL CHECK(ordinal >= 0 AND ordinal < 5),
+    decision_id TEXT NOT NULL UNIQUE REFERENCES decisions(id),
+    order_id TEXT NOT NULL UNIQUE REFERENCES orders(id),
+    position_id TEXT NOT NULL UNIQUE REFERENCES positions(id),
+    cost_units INTEGER NOT NULL CHECK(cost_units > 0),
+    planned_loss_units INTEGER NOT NULL CHECK(planned_loss_units > 0),
+    PRIMARY KEY(bundle_id, ordinal)
+  );
+  CREATE TRIGGER paper_bundle_receipts_no_update BEFORE UPDATE ON paper_bundle_receipts BEGIN SELECT RAISE(ABORT, 'PAPER bundle receipts are immutable'); END;
+  CREATE TRIGGER paper_bundle_receipts_no_delete BEFORE DELETE ON paper_bundle_receipts BEGIN SELECT RAISE(ABORT, 'PAPER bundle receipts are immutable'); END;
+  CREATE TRIGGER paper_bundle_legs_no_update BEFORE UPDATE ON paper_bundle_legs BEGIN SELECT RAISE(ABORT, 'PAPER bundle legs are immutable'); END;
+  CREATE TRIGGER paper_bundle_legs_no_delete BEFORE DELETE ON paper_bundle_legs BEGIN SELECT RAISE(ABORT, 'PAPER bundle legs are immutable'); END;
+  `,
 ];
 
 /** `target` lets upgrade tests stop at an older schema version; production always migrates to the latest. */

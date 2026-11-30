@@ -58,7 +58,10 @@ fi
     step "p0-$seed" node ../node_modules/vitest/vitest.mjs run \
       --sequence.shuffle --sequence.seed="$seed" \
       --reporter=default --reporter=json --outputFile.json="$WORK/logs/p0-$seed.json" \
-      test/runtime-shutdown.test.ts test/brainos-wal-audit.test.ts test/oms.test.ts test/ops-lease-hardening.test.ts
+      test/runtime-shutdown.test.ts test/brainos-wal-audit.test.ts test/oms.test.ts test/ops-lease-hardening.test.ts \
+      test/oms-notional-backstop.test.ts test/paper-allocation.test.ts test/trading-mandate.test.ts \
+      test/ops-readiness.test.ts test/qci.test.ts \
+      test/brainos71-internal-processes.test.ts test/brainos7-authority.audit.test.ts test/stream-shutdown.test.ts
   done
 )
 step p0-evidence node --import tsx server/src/qa/verify-p0-evidence.ts record "$WORK/logs" "$HEAD_SHA"

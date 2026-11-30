@@ -157,3 +157,108 @@ no blockers; its test-coverage findings were addressed in the follow-up commit.
 5. **Session capital-aware sizing**: today the capital limit denies an entry that does not fit; sizing it down to the
    remaining headroom would belong in `risk/gate.ts` and needs its own risk review.
 6. **LIVE**: remains locked behind G01–G14, a certified venue adapter and signer, and explicit owner authorization.
+
+
+## 7. Release 1–6 attachment reconciliation (2026-11-29, PR #140)
+
+These drafts supplement the canonical stack; they are not directly executable replacements for its schema.
+Eleven substantive PDFs describe Releases 1–6; one attached PDF is blank. The proposed UUID re-key, second
+capital account, alternate OMS, duplicate worker registry, and independent execution authority are explicitly
+not imported. Preserve source identity, canonical PAPER_ACCOUNT, the owner-bound session and risk policy,
+and a hard-locked LIVE path. See [deployment guide](../DEPLOYMENT_GUIDE.md) for the shared-storage rehearsal.
+
+| Release | Existing authority / implemented increment | Remaining or blocked |
+|---|---|---|
+| R1 foundation, migration and recovery | Existing encrypted restore/inventory; exact verified PostgreSQL import and rollback-only dry run; append-only migration 17; same lease epoch, database-clock acquire/renew/release, durable bounded pending dispatch, duplicate rejection and uncertain-outcome latch; NUMERIC(38,18) string/BigInt helpers (current 8-place ledger remains authoritative). | Actual authenticated source backup + approved hosted destination; asynchronous domain repositories/financial transactions, database roles, independent position protection on shared storage, Vercel scheduler transport. |
+| R2 Foundation of Truth | Canonical fabric, freshness and provenance validation, deterministic fixed-point trade bars; new consecutive-failure circuit breaker and single half-open probe, automatic denial of new entries on primary provider outage even with a fresh cache; fresh-book protection still independent. | Durable provider state, sequence-validated streaming, gap recovery and finalized Solana backfill on real feeds; end-to-end latency certification. |
+| R3 certified PAPER loop | Existing SENSE–THINK–DEFEND–EXECUTE–MONITOR–REFLECT flow and canonical OMS transaction; additional owner-configurable account-wide/correlated notional headroom against conservative execution bounds and fresh position marks. | Full shared PostgreSQL financial authority, cross-market exposure/replay actual multi-venue execution, and real strategy qualification. |
+| R4 FAST and DEEP | Existing Solana research and futures research adapters; canonical PAPER spot scanner persists the exact settlement cursor and candle expiry in automated decision evidence; restart resumes capacity waiting without replaying a decision absent new settled capacity. | No executable FAST/Solana or leveraged DEEP adapter until independently verified sellability, streams, contract/margin/funding/liquidation and same canonical settlement/ledger integration; no new venue authority. |
+| R5 intelligence | Existing 100-worker registry, deterministic budget pool, signed evidence and calibration; mandatory workers cannot be quarantined/discounted, and missing/invalid/abstaining required evidence blocks actionable consensus; nullable Brier skill versus the observed-cohort reference is descriptive evidence only. | Shared DB evidence/certificate permission boundary, verified real-data cohorts, model improvement evidence and performance/strategy qualification. |
+| R6 security and release gates | Trader Joe LLM tools read only inside query-only SQLite snapshots; advisory account marks no longer write; stored evidence explicitly historical; owner manual analysis and standalone pause separate. G10 shows historical duration/day evidence without declaring LIVE ready. | Approved independent security review, least-privilege PostgreSQL roles, trusted isolated signer, venue certification, prospective PAPER soak, owner-approved bounded LIVE; present build remains PAPER-only. |
+
+No cutover, real funds authorization or infrastructure retirement is established by local or CI fixture tests.
+
+## 8. Foundation of Trust V3 increment
+
+The V3 document lists 100 recommendations and six planned releases. This increment targets the capital integrity and protective execution gaps in the existing PAPER foundation of PR #140.
+
+| V3 item | Canonical change | Regression evidence |
+|---|---|---|
+| 2, 6 | Execution uses a hard 60-second order-book age ceiling. A valid positive integer override can tighten it. The Binance spot depth endpoint also enforces a bounded response body and requested per-side row count. | `quality.test.ts`, `binance-depth.test.ts` |
+| 11 | DEX Screener preserves missing or malformed observations. FLIN keeps affected candidates visible in quarantine, and required liquidity and 24-hour activity evidence must exist before mint and route checks. | `dexscreener.test.ts`, `dual-runtime.test.ts` |
+| 41, 42 | Portfolio equity uses available executable bid depth aggregated by instrument. Unknown depth prevents entry sizing. Account reads project values without writing. The leader checkpoints complete valuations after OMS protection and drain under the existing engine lease. Gross and correlated exposure retain their verified marks and account for the worst supported loss of equity from the new fill. | `portfolio-capital-integrity.test.ts`, `risk.test.ts`, `api.test.ts`, `ops-lease-hardening.test.ts`, `oms.test.ts` |
+| 43, 45, 50 | One risk policy schema validates cross-field relationships for stored policies and owner edits. A price decline toward or through an open stop no longer reduces the reported capital at risk. An unresolved protection incident or a crossed stop blocks additional exposure across the account. | `risk-policy-trust.test.ts`, `risk.test.ts`, `portfolio-capital-integrity.test.ts`, `incidents.test.ts` |
+| 53, 54 | The OMS records a protection incident for unreadable exit metadata and continues monitoring other positions. It checks the exact engine fence again immediately before committing the exit. | `incidents.test.ts`, `oms.test.ts` |
+
+The response limits in item 6 cover the execution depth endpoint. Item 45 still needs stressed liquidation fees and gap exposure. Deposit-neutral loss-breaker episodes (44), quote/book coherence (10, 52), approval bounds (51), partial protective exits (56), and per-fill reconciliation (58, 59) remain open. The V3 document's hosting recommendation is superseded by ADR-INFRA-001. Shared financial transactions, deployed durable protection, verified recovery and prospective PAPER qualification remain necessary for the Vercel cutover. See the [deployment guide](../DEPLOYMENT_GUIDE.md).
+
+## Capital protection foundation increment (2026-11-30, PR #140)
+
+Audited against head `46bfc1f`. Extend the incumbent PAPER financial authority; no
+second risk engine, portfolio ledger, OMS, worker, or strategy runtime is introduced.
+
+| Roadmap responsibility | Implemented in this increment | Evidence |
+|---|---|---|
+| CP01 — canonical ownership | Existing risk gate, engine-fenced checkpoints and OMS remain the only execution owners | Architecture and independent read-only reviews |
+| CP03 — capital budget / drawdown | Persist positive daily, weekly and HWM equity references separately from deposit-neutral PnL. Top-ups cannot dilute a recorded loss; legacy checkpoints without references conservatively use the smallest positive historical funded baseline. | `risk.test.ts`, `portfolio-capital-integrity.test.ts` |
+| CP03 — thinking in lives | Clamp per-trade size by remaining daily, weekly and drawdown headroom, less the mark-to-buffered-stop downside and anticipated exit fee of existing positions. Period profits do not extend the original allocation. Expose evaluated headroom, open stress and whole risk units remaining. | `risk.test.ts`, `oms.test.ts` (write-boundary reevaluation) |
+| CP04 — execution isolation | Direct exits accept only canonical PAPER LONG positions; stop mutations are scoped to the exact OMS order identity. | `oms.test.ts` |
+| CP05 — protection | The same structural stop check is used by recovery, entry risk and reconciliation. Missing, duplicate or corrupt stops deny new exposure without disabling a genuine risk-reducing exit. Monitoring does not clear incidents solely on fresh quotes; age and cumulative executable depth also matter. Batch exits cannot consume the same simulated bid quantity twice within a pass. | `oms.test.ts`, `scan-capacity-reevaluation.test.ts` |
+
+The budget is a **conservative model**, not a guaranteed loss bound: stops can gap,
+liquidity can disappear, and fees/slippage can exceed assumptions. Legacy reference
+reconstruction is intentionally restrictive rather than a claim of an exact historical
+high-water denominator. Recovery from an exhausted budget requires fresh decisions;
+the existing settlement-capacity retry path is not broadened. No changes to strategy
+qualification, live authorization, wallet permissions, deployment configuration, or
+PAPER ledger schema.
+
+**Still open / HOLD:** exact session-era loss attribution (including carry-in positions
+and fee/principal reconciliation); owner-approved immutable order ceilings; quote/book
+coherence; fee-aware breakeven parity with Lab; durable shared PostgreSQL financial
+writer/reservations; certified FAST and DEEP data/execution adapters, prospective
+PAPER soak and independent security/risk certification. A unit/integration pass is
+not a hosted validation or LIVE release readiness. Keep LIVE unavailable.
+
+## 2026-11-30 — CP production-blocker increment (PR #140)
+
+Baseline: `7686bb8`. The attached sprint, CP02–CP16 and deployment briefs are
+requirements and illustrative code, not drop-in migrations. The incumbent
+schema is v18, the canonical writer is the existing SQLite transaction layer,
+and the isolated PostgreSQL rehearsal is **not** a second production ledger.
+Keep ADR-INFRA-001 (one Vercel application target) and all LIVE locks. The
+suggested legacy-host split and the proposed second SQLite/PG dispatcher,
+account lock tables, independent risk engine and duplicated CI are rejected
+as incompatible with the approved architecture.
+
+| Requirement / work item | Delivered in this increment | Evidence / residual gap |
+|---|---|---|
+| CP02 exact debit / ledger integrity | OMS compares independently rounded BUY + FEE units to the exact cash units under its current write lock, reuses that debit for bundle caps and receipts; shared fill reconciliation verifies principal, fees, price, direction and position linkage for open as well as closed orders. The durable PAPER preflight, entry boundary and final drain include the shared fill verdict. | `oms-notional-backstop.test.ts`, `oms.test.ts`, `trading-mandate.test.ts`, `brainos-paper-flow.test.ts`; exact fill-by-fill session-era loss/carry-in attribution and full position-quantity conservation remain open. |
+| CP03 / thinking in lives | Preserve existing deposit-neutral daily/weekly/HWM risk limits, stressed open risk and per-trade risk clamp. | No new risk authority; genuine loss-budget debit and durable session-specific lives still need the canonical transaction port. |
+| CP04 / allocation idempotency | Existing authenticated allocation endpoint returns its canonical committed or replayed ledger receipt alongside the unchanged account projection. Tab-scoped session storage preserves only the simulated amount, direction and UUID before send; same intent on retry/reload, no conflicting action until receipt or explicit domain denial. | `paperAllocation.test.ts`, `api.test.ts`, browser lost-ACK regression in `e2e/app.spec.ts`. Closing the browser tab may lose its pending client intent; this is not a general-purpose distributed client outbox. Durable order approval/reservation and shared PostgreSQL OMS writes remain open. |
+| CP05 / REFLEX | Existing readiness rejects malformed or future-dated lane timestamps and invalid startup grace; no change to exit authority. | `ops-readiness.test.ts`; hosted worker transport, measured cadence, fee-adjusted breakeven parity across Lab and OMS remain open. |
+| CP06 / market perception | Preserve current feature, trade-bar, volume and FLIN evidence producers. | Streaming, continuity and complete market evidence remain open; no pretend 97-slot producer or feed data. |
+| CP07 / worker evidence | Existing signed QCI packet validator rejects future/expired analysis timestamps before replay registration. Consensus and persisted expiry cannot outlive the earliest accepted packet. | `qci.test.ts`; source freshness remains separately governed by market quality. Bounded thread pool and specialized latency certification remain open. |
+| CP08 / CP09 / CP10 | Preserve FAST/DEEP research, shared bundle and strategy qualification, and shadow Choice Management. | No certified FAST/DEEP execution, qualified real-data strategy passport, integrated CPCV or autonomous promotion. |
+| CP11 / CP12 / CP13 | Preserve capital policy, DITAS immutable evidence, evaluation and reflection in existing owners. | Adaptive allocation and independently validated learning/promotion remain open; no authority for model or advisory workers. |
+| CP14 / CP15 / CP16 | Preserve deterministic replay, durable lane contracts and independent release checks. | Real market tapes, production-equivalent hosting, genuinely elapsed PAPER soak, cryptographic release review and independent certification remain open. LIVE stays locked. |
+| Build guard | `scripts/vercel-ignore-build.sh` uses a positive docs-only preview allowlist, exact head/previous ancestry and NUL-safe diff; every production, unknown, shallow or ambiguous case builds. Tested in the existing infrastructure CI step. | Dormant utility, not configured on the hosting project. No plan, domain, billing or production changes. |
+
+The canonical client API uses `requestId`, not the alternate field names in the
+illustrative PDFs. Do not rotate an ambiguous request key or interpret a
+generic success response as settlement. The API verifies the matching
+ledger row and audit chain on a keyed replay.
+
+The existing three-seed P0 evidence runner now requires the new cash,
+allocation, reconciliation, REFLEX timestamp and QCI freshness regressions
+alongside the existing shutdown, lease and WAL tests.
+
+**HOLD:** This is a real implementation increment, not a completion of
+CP02–CP16. In particular, shared transactional PostgreSQL OMS and reservation
+lifecycle, exact session losses, hosted independent REFLEX completion/heartbeat,
+provider and strategy qualification, migration verification, Privy/Cloudflare
+readiness and 7–14 days of unattended prospective PAPER are still prerequisites.
+The requested 72-hour soak is an intermediate certification gate, not a
+replacement for the stricter existing requirement. No direct LIVE exposure,
+wallet signing authority, production release, plan upgrade or retired-host
+changes.

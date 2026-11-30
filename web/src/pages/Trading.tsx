@@ -9,6 +9,7 @@ import { GroupTabs } from '../Navigation';
 import { useRibbon, type ShellState } from '../StatusRibbon';
 import { AutopilotActivity, AutopilotSession, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
+import { PaperAllocationControls } from '../components/PaperAllocationControls';
 
 export const StepUp = ({ value, onChange }: { value: string; onChange: (v: string) => void }) =>
   authInfo.mode === 'privy'
@@ -59,6 +60,28 @@ const COMMAND_LANES = [
   ['research', 'FAST / DEEP research', ''],
   ['background', 'Maintenance', ''],
 ] as const;
+
+type InternalProcesses = {
+  autonomicProtection: { observation: { status: 'DEFERRED' | 'OBSERVED'; reason: string | null; observedAt: number } | null };
+  continuousLearning: { state: 'IDLE' | 'RUNNING' | 'STALLED' | 'FAILED' | 'DEFERRED' | 'COMPLETED' | 'STALE'; stateAt: number | null };
+};
+
+function InternalProcessStatus({ view }: { view?: InternalProcesses }) {
+  const protection = view?.autonomicProtection.observation;
+  const learning = view?.continuousLearning;
+  const state = learning?.state ?? 'IDLE';
+  return <Card title="Internal cognitive processes">
+    <div className="col">
+      <div className="row between"><strong>REFLEX · Protection observation</strong>
+        <Badge v={!protection ? 'Not observed' : protection.status === 'OBSERVED' ? 'Current' : 'Deferred'} tone={!protection || protection.status === 'DEFERRED' ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{protection ? (protection.reason ?? 'Protection monitor observed') + ' · ' + fmt.ago(protection.observedAt) : 'No fresh protection evidence.'}</p>
+      <div className="row between"><strong>REFLECT · Learning evidence</strong>
+        <Badge v={state} tone={['FAILED', 'STALLED', 'DEFERRED', 'STALE'].includes(state) ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{state === 'STALLED' ? 'Reflection is overdue; the original attempt remains guarded against overlap.' : 'Existing background lane · ' + fmt.ago(learning?.stateAt)}</p>
+      <p className="hint">Read-only observation. Neither process grants order authority or certifies trading readiness.</p>
+    </div>
+  </Card>;
+}
 
 function CentralCommand({ command, lanes, mode }: { command?: CommandStatus; lanes?: Record<string, CommandLane>; mode?: string }) {
   return <section className="col" aria-label="MIA Central Command">
@@ -198,8 +221,8 @@ const portfolioSections = [
 ] as const;
 
 export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellState }) {
-  const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health'], every: 20_000 });
-  const [pw, setPw] = useState(''); const [amt, setAmt] = useState('10000');
+  const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
+  const [pw, setPw] = useState('');
   const [mind, setMind] = useState<Mind>('FAST');
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
   const command: CommandStatus | undefined = error ? undefined : data?.command;
@@ -226,7 +249,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
     <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>
       <summary>Advanced Details</summary>
       {!legacy && <GroupTabs />}
-    {command && <div className="mia-dashboard-section"><CentralCommand command={command} lanes={s?.lanes} mode={s?.display} /></div>}
+    {command && <div className="mia-dashboard-section"><CentralCommand command={command} lanes={s?.lanes} mode={s?.display} /><InternalProcessStatus view={s?.internalProcesses} /></div>}
     <div className="grid g2" id="paper-controls" tabIndex={-1} aria-label="Paper settings">
       <Card title="Automation mode"><div className="col">
         {MODES.map(([mode, label, description]) => <div key={mode} className="mia-mode-option">
@@ -248,9 +271,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
       </div></Card>
       <Card title="Paper allocation"><div className="col">
         <div className="hint">Funding the paper bot is a simulated deposit into the isolated paper account. It does not authorize trading — the mode does.</div>
-        <div className="row"><input type="number" min="1" value={amt} onChange={(e) => setAmt(e.target.value)} style={{ width: 140 }} aria-label="Amount" />
-          <Action className="primary" label="Allocate" run={async () => { await api('/api/bot/allocation', { body: { amount: Number(amt), direction: 'DEPOSIT' } }); reload(); }} />
-          <Action label="Remove" run={async () => { await api('/api/bot/allocation', { body: { amount: Number(amt), direction: 'WITHDRAW' } }); reload(); }} /></div>
+        <PaperAllocationControls reload={reload} />
         <div className="tablewrap" style={{ maxHeight: 180 }}><table><tbody>{(data?.ledger ?? []).slice(0, 30).map((l: any) => <tr key={l.id}><td className="faint">{fmt.ago(l.ts)}</td><td><Badge v={l.kind} /></td><td className="num">{fmt.usd(l.amount)}</td><td className="muted">{l.note}</td></tr>)}</tbody></table></div>
       </div></Card>
     </div>
@@ -291,7 +312,7 @@ function IncidentsCard({ incidents, reload }: { incidents: any[]; reload: () => 
     <table><tbody>{incidents.map((i) => <tr key={i.id}>
       <td><b>{i.instrument.split(':')[2] ?? i.instrument}</b><div className="hint">{i.reason}</div><div className="hint">since {fmt.time(i.opened_at)} · seen {i.occurrences}× · last {fmt.ago(i.last_seen_at)}</div></td>
       <td><Badge v={i.status} tone={i.status === 'OPEN' ? 'b-bad' : 'b-warn'} /></td>
-      <td>{i.status === 'OPEN' ? <span className="hint">Position kept open — no synthetic fill. New entries on this instrument are blocked until a fresh, deep order book returns.</span>
+      <td>{i.status === 'OPEN' ? <span className="hint">The position stays open. New paper entries are blocked across the account until protection is restored.</span>
         : <div className="row"><input aria-label="Acknowledgement note" placeholder="Action taken" value={notes[i.id] ?? ''} onChange={(e) => setNotes({ ...notes, [i.id]: e.target.value })} style={{ width: 160 }} />
           <Action className="sm" label="Acknowledge" run={async () => { await api(`/api/risk/incidents/${i.id}/ack`, { body: { note: notes[i.id] ?? '' } }); reload(); }} /></div>}</td>
     </tr>)}</tbody></table>
@@ -331,6 +352,13 @@ export function Risk() {
         <Card title={`Risk policy ${data?.policy ? `v${data.policy.version} (accepted ${fmt.ago(data.policy.created_at)})` : '— not accepted'}`}>
           {draft && <div className="col">
             <div className="grid g3" style={{ gap: 10 }}>{POLICY_FIELDS.map(([k, l, r]) => <label key={k} className="col" style={{ gap: 3 }}><span className="hint">{l} <span className="faint">[{r}]</span></span><input type="number" step="any" value={draft[k]} onChange={(e) => setDraft({ ...draft, [k]: e.target.value === '' ? '' : Number(e.target.value) })} /></label>)}</div>
+            <div className="grid g3" style={{ gap: 10 }}>{([
+              ['maxAggregateNotionalPct', 'Aggregate notional (% equity)'],
+              ['maxCorrelatedNotionalPct', 'Correlated notional (% equity)'],
+            ] as const).map(([k, label]) => <label key={k} className="col" style={{ gap: 3 }}><span className="hint">{label} <span className="faint">[1–100, optional]</span></span>
+              <input type="number" min={1} max={100} step="any" value={draft[k] ?? ''} placeholder="Legacy: unset" onChange={(e) => setDraft({ ...draft, [k]: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            </label>)}</div>
+            <div className="hint">These entry-only exposure caps use fresh marked positions, conservatively count unknown correlations and include entry fees. Unset fields retain the legacy policy; reset to defaults to review the proposed limits.</div>
             <div className="hint">Illustrative paper defaults from the spec — not financial advice. Hard bounds are enforced server-side; leverage is fixed at 1×. Limits are never raised automatically after profits.</div>
             <div className="row"><StepUp value={pw} onChange={setPw} /><Action className="primary" label={data?.policy ? 'Save new version' : 'Accept policy'} run={async () => { try { await api('/api/risk/policy', { body: { policy: draft, password: pw || undefined } }); reload(); } finally { setPw(''); } }} /><button onClick={() => setDraft({ ...data.defaults })}>Reset to defaults</button></div>
           </div>}

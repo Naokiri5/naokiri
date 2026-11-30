@@ -38,3 +38,10 @@ const knownQuotes = new Set([
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
 ]);
 export const isKnownSolanaQuote = (mint: string | undefined) => mint !== undefined && knownQuotes.has(mint);
+
+/** Atomic Solana token units and lamports are unsigned 64-bit integers. Reject imprecise numbers. */
+export const SOLANA_MAX_U64 = 18_446_744_073_709_551_615n;
+export function isSolanaAtomicAmount(value: unknown, allowZero = false): value is string {
+  return typeof value === 'string' && (allowZero ? /^(0|[1-9][0-9]{0,19})$/ : /^[1-9][0-9]{0,19}$/).test(value)
+    && BigInt(value) <= SOLANA_MAX_U64;
+}

@@ -6,6 +6,7 @@ import { classifyRegime } from '../regime/regime.js';
 import { assessRegimeStability } from '../regime/transition.js';
 import { DEFAULT_POLICY, RiskPolicy } from '../risk/policy.js';
 import { floorToStep } from '../risk/quantity.js';
+import { exposureNotionalLimit } from '../risk/exposure.js';
 import { assertStrategyHistory, stats, type BtStats } from './backtest.js';
 import { newExitState, stepExit, type ExitState } from './exits.js';
 import type { StrategyDef } from './strategies.js';
@@ -61,7 +62,7 @@ export interface SimulatedEntrySizing {
 /**
  * Same formula as risk/gate.ts sizing for a policy without adaptive drawdown sizing or cash reserves:
  * risk budget = equity × riskPerTrade; per-unit loss from the worst permitted entry (ask + maxSlippage) to the buffered
- * stop plus round-trip fees; capped by maxPositionNotional and 98% of cash; floored exactly to the lot size. Venue minQty/minNotional are not
+ * stop plus round-trip fees; capped by maxPositionNotional, account exposure limits while flat and 98% of cash; floored exactly to the lot size. Venue minQty/minNotional are not
  * modeled here (the simulator applies its own $5 floor).
  * server/test/session-simulation.test.ts asserts parity with evaluateRisk.
  */
@@ -70,7 +71,12 @@ export function simulatedEntrySizing(policy: RiskPolicy, equity: number, cash: n
   const worstPermittedEntry = ask * (1 + policy.maxSlippageBps / 10_000);
   const perUnitLoss = worstPermittedEntry - conservativeStopFill + policy.feeRate * (worstPermittedEntry + conservativeStopFill);
   const riskBudget = equity * (policy.riskPerTradePct / 100);
-  const maxNotional = Math.min(equity * (policy.maxPositionNotionalPct / 100), cash * 0.98);
+  // Simulated entries occur only while flat; both account-wide exposure caps therefore
+  // have zero existing exposure. Use the same fee-aware, worst-entry bound as the gate.
+  let maxNotional = Math.min(equity * (policy.maxPositionNotionalPct / 100), cash * 0.98);
+  for (const pct of [policy.maxAggregateNotionalPct, policy.maxCorrelatedNotionalPct]) {
+    if (pct !== undefined) maxNotional = Math.min(maxNotional, exposureNotionalLimit(pct,equity,0,worstPermittedEntry,ask,policy.feeRate).maxNotional);
+  }
   let qty = perUnitLoss > 0 ? riskBudget / perUnitLoss : 0;
   if (qty * worstPermittedEntry > maxNotional) qty = maxNotional / worstPermittedEntry;
   // Exact lot floor shared with the gate (never rounds up); without a step the quantity stays continuous.

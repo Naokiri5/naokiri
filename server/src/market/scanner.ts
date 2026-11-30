@@ -20,7 +20,7 @@ import { strategyStats } from '../lab/lab.js';
 import { readIndicators } from '../workers/indicators.js';
 import { getControl } from '../core/mode.js';
 import { uid } from '../core/util.js';
-import { ScanLedger, storedDecisionsEndKey } from './scanLedger.js';
+import { ScanLedger } from './scanLedger.js';
 import { paperSettlementCursor } from '../exec/fillEvents.js';
 import { INTERVAL_MS } from './types.js';
 import { timed, record } from '../core/latency.js';
@@ -107,12 +107,12 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
     if (!f1) { recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, dedupeKey: `scan:no-candles:${id}:${Math.floor(Date.now() / 3600000)}`, reason: 'No closed 1h candles available' }); continue; }
     for (const s of STRATEGIES) {
       if (ctl.disabledStrategies.includes(s.id)) continue;
-      const key = `${id}:${s.id}:${f1.t}`;
-      const verdict = ledger.verdict(key, Date.now(), settlementCursor);
+      const candleT = f1.t, key = `${id}:${s.id}:${candleT}`;
+      const sinceTs = candleT + INTERVAL_MS[s.interval], expiresAt = candleT + 2 * INTERVAL_MS['1h'];
+      const observedAt = Date.now();
+      ledger.restore(key, { instrumentId: id, strategyId: s.id }, sinceTs, expiresAt, observedAt, settlementCursor);
+      const verdict = ledger.verdict(key, observedAt, settlementCursor);
       if (verdict !== 'EVALUATE') continue;
-      // survive restarts: a terminal decision for this instrument/strategy after this candle closed already exists
-      // (a capacity-only denial is not terminal; it is re-evaluated once and then waits for a settlement)
-      if (storedDecisionsEndKey(id, s.id, f1.t + INTERVAL_MS[s.interval])) { ledger.markProcessed(key); continue; }
       if (q.status === 'FAIL') { recordOpportunity({ kind: 'REJECTED', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Data quality: ${q.issues.join('; ')}` }); rejectLog(inst.symbol, 'data-quality', q.issues.join('; ')); continue; }
       if (!s.suitableRegimes.includes(reg.regime)) { recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Regime ${reg.regime} unsuitable for strategy ${s.version}` }); continue; }
       // Hysteresis: a suitable regime must be confirmed, not just read on one candle or flipping (regime/transition.ts).
@@ -132,14 +132,20 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
       ctx.memorySnapshotId = proposalMemory.snapshotId ?? undefined;
       const qci = await runConsensus(ctx);
       if (continueScan && !continueScan()) return { candidates, universe: market.universe.length, settlementCursor };
+      // Never turn a waiting key's old signal into a new decision after its candle expired/superseded during QCI.
+      if (Date.now() >= expiresAt || market.deep.get(id)?.engines['1h'].last?.t !== candleT) {
+        ledger.markProcessed(key); continue;
+      }
       const correlatedOpen = openPositions().filter((p) => { const c = correlation(p.instrument, id); return c == null || c >= (currentPolicy()?.policy ?? DEFAULT_POLICY).correlationThreshold; }).length;
-      const rep = decide(cand, ctx, qci, ctx.strategyStats, correlatedOpen);
+      // A settlement may commit while QCI awaited; record the cursor actually observed just before the decision.
+      const decisionCheckpoint = ledger.checkpoint(key, paperSettlementCursor(), expiresAt);
+      const rep = decide(cand, ctx, qci, ctx.strategyStats, correlatedOpen, undefined, decisionCheckpoint);
       record('pipeline.candidate_to_decision', Date.now() - cand.createdAt);
       row.lastDecision = { id: rep.id, decision: rep.decision, score: rep.opportunity.score, at: Date.now() };
       if (rep.decision === 'REJECTED' || rep.decision === 'INSUFFICIENT_DATA') rejectLog(inst.symbol, 'decision', `${s.id}: ${rep.decision} — ${[...qci.reason_codes, ...(rep.risk?.reasonCodes ?? [])].slice(0, 3).join('; ')}`);
       lastDecisions.push(rep); if (lastDecisions.length > 300) lastDecisions.shift();
       // A capacity-only denial waits for a settlement; any other outcome ends this key for the candle.
-      ledger.record(key, { instrumentId: id, strategyId: s.id }, rep.risk, settlementCursor, f1.t + 2 * INTERVAL_MS['1h'], Date.now());
+      ledger.record(key, { instrumentId: id, strategyId: s.id }, rep.risk, decisionCheckpoint.settlementCursor, expiresAt, Date.now());
       onDecision?.(rep, ctx.memorySnapshotId);
       } catch (e: any) {
         // One failing candidate must not abort the scan for the rest of the universe; it is retried next cycle.
@@ -154,7 +160,7 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
   return { candidates, universe: market.universe.length, settlementCursor };
 }
 
-/** Manual "analyze now" for any instrument & strategy (Trader Joe / Scanner button). Runs the full pipeline even with no live signal → evaluation only. */
+/** Manual owner/Scanner "analyze now" for any instrument & strategy. Runs the full pipeline even with no live signal → evaluation only. */
 export async function analyzeInstrument(id: string, strategyId?: string): Promise<DecisionReport | { instrumentId: string; status: string; reason: string; indicators: ReturnType<typeof readIndicators>; regime: Regime; safety: SafetyResult; quality: ReturnType<typeof assessQuality> }> {
   const inst = market.instruments.get(id); if (!inst) throw new Error('unknown instrument');
   const held = market.deep.get(id);
@@ -176,4 +182,4 @@ export async function analyzeInstrument(id: string, strategyId?: string): Promis
   recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId, dedupeKey: `manual:${id}:${uid('analysis')}`, reason: `No strategy entry condition (regime ${reg.regime})` });
   return { instrumentId: id, status: 'NO_SIGNAL', reason: `No strategy entry condition is met (regime ${reg.regime}, ${stab.stability.toLowerCase()}: ${stab.reason}). Nothing to trade - monitoring.`, indicators: ind, regime: reg.regime, safety: assessCexAsset(id), quality: assessQuality(id) };
 }
-export function dexBoard() { return market.dex.map((p) => ({ ...p, safety: assessDexPair(p) })).sort((a, b) => b.volume24h - a.volume24h); }
+export function dexBoard() { return market.dex.map((p) => ({ ...p, safety: assessDexPair(p) })).sort((a, b) => (b.volume24h ?? -1) - (a.volume24h ?? -1)); }

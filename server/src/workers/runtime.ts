@@ -18,29 +18,34 @@ export function isApplicable(w: WorkerDef, ctx: WorkerContext) {
 }
 
 async function runOne(w: WorkerDef, ctx: WorkerContext): Promise<SignedPacket | { failed: string; worker_id: string }> {
-  let res: WorkerResult; let ms = 0;
+  let ms = 0;
   try {
-    res = await withDeadline(Promise.resolve().then(() => { const t0 = performance.now(); const r = w.evaluate(ctx); ms = performance.now() - t0; return r; }), POOL.deadlineMs);
+    const res = await withDeadline(Promise.resolve().then(() => { const t0 = performance.now(); const r = w.evaluate(ctx); ms = performance.now() - t0; return r; }), POOL.deadlineMs);
+    record('qci.worker.compute', ms);
+    const ageMs = ctx.quality.quoteAgeMs;
+    const packet = {
+      schema_version: EVIDENCE_SCHEMA_VERSION as '1.0', packet_id: uid('ev'), event_id: ctx.candidate.eventId, candidate_id: ctx.candidate.id,
+      instrument_id: ctx.candidate.instrumentId, venue_or_chain: ctx.candidate.venue, worker_id: w.id, worker_version: w.version,
+      model_or_algorithm_version: `${w.id}@${w.version}`, analysis_timestamp: iso(), source_ids: w.sourceIds,
+      source_freshness_ms: ageMs == null ? null : Math.max(0, Math.round(ageMs)), stance: res.stance, evidence_domain: w.domain,
+      dependency_group: w.dependencyGroup, features: sanitize(res.features), confidence: 'NOT_CALIBRATED' as const,
+      uncertainty_notes: res.stance === 'ABSTAIN' ? res.reasons.slice(0, 3) : [], invalidation_conditions: [ctx.candidate.signal.invalidation],
+      reason_codes: res.reasons.slice(0, 10).map((r) => r.slice(0, 300)), veto: !!(w.canVeto && res.veto), latency_ms: Math.round(ms * 1000) / 1000, trace_id: ctx.candidate.traceId,
+    };
+    const sig = sign(packet);
     failures.set(w.id, 0);
-  } catch (e: any) {
+    bumpStat(w.id, res.stance === 'SUPPORT' ? 'support' : res.stance === 'OPPOSE' ? 'oppose' : 'abstain');
+    return { packet, sig };
+  } catch (e: unknown) {
+    // Include packet construction in the failure boundary. A malformed evaluator result
+    // must not crash the entire worker pool or make mandatory evidence appear available.
     const n = (failures.get(w.id) ?? 0) + 1; failures.set(w.id, n);
-    if (n >= POOL.quarantineAfterFailures) quarantined.add(w.id);
+    // Mandatory checks cannot be disabled by repeated failure. A failed evaluation is
+    // still returned so QCI denies actionable consensus until the check recovers.
+    if (!w.mandatory && n >= POOL.quarantineAfterFailures) quarantined.add(w.id);
     bumpStat(w.id, 'failed');
-    return { failed: e?.message === 'DEADLINE' ? 'DEADLINE' : 'EXCEPTION', worker_id: w.id };
+    return { failed: e instanceof Error && e.message === 'DEADLINE' ? 'DEADLINE' : 'EXCEPTION', worker_id: w.id };
   }
-  record('qci.worker.compute', ms);
-  const ageMs = ctx.quality.quoteAgeMs;
-  const packet = {
-    schema_version: EVIDENCE_SCHEMA_VERSION as '1.0', packet_id: uid('ev'), event_id: ctx.candidate.eventId, candidate_id: ctx.candidate.id,
-    instrument_id: ctx.candidate.instrumentId, venue_or_chain: ctx.candidate.venue, worker_id: w.id, worker_version: w.version,
-    model_or_algorithm_version: `${w.id}@${w.version}`, analysis_timestamp: iso(), source_ids: w.sourceIds,
-    source_freshness_ms: ageMs == null ? null : Math.max(0, Math.round(ageMs)), stance: res.stance, evidence_domain: w.domain,
-    dependency_group: w.dependencyGroup, features: sanitize(res.features), confidence: 'NOT_CALIBRATED' as const,
-    uncertainty_notes: res.stance === 'ABSTAIN' ? res.reasons.slice(0, 3) : [], invalidation_conditions: [ctx.candidate.signal.invalidation],
-    reason_codes: res.reasons.slice(0, 10).map((r) => r.slice(0, 300)), veto: !!(w.canVeto && res.veto), latency_ms: Math.round(ms * 1000) / 1000, trace_id: ctx.candidate.traceId,
-  };
-  bumpStat(w.id, res.stance === 'SUPPORT' ? 'support' : res.stance === 'OPPOSE' ? 'oppose' : 'abstain');
-  return { packet, sig: sign(packet) };
 }
 function sanitize(f: WorkerResult['features']) {
   const o: Record<string, number | string | boolean | null> = {};
@@ -50,7 +55,10 @@ function sanitize(f: WorkerResult['features']) {
 
 export async function dispatch(ctx: WorkerContext) {
   const eligible = WORKERS.filter((w) => isApplicable(w, ctx));
-  const active = eligible.filter((w) => !quarantined.has(w.id));
+  // Mandatory checks run first and are never excluded by a stale quarantine entry.
+  const mandatory = eligible.filter(w => w.mandatory);
+  for (const worker of mandatory) quarantined.delete(worker.id);
+  const active = [...mandatory, ...eligible.filter(w => !w.mandatory && !quarantined.has(w.id))];
   const results: Awaited<ReturnType<typeof runOne>>[] = [];
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(POOL.concurrency, active.length) }, async () => {

@@ -97,14 +97,17 @@ describe('worker reliability from verified outcomes', () => {
   });
   it('discounts the SUPPORT of a worker whose supported trades lose significantly more than the base, and no other', () => {
     // 60 alternating trades (base win rate 0.5): `bad` supports only the losers, `steady` supports every trade.
-    const bad = loner, steady = group[0];
-    for (let i = 0; i < 60; i++) { const win = i % 2 === 0; trade(win, [packet(bad, win ? 'OPPOSE' : 'SUPPORT'), packet(steady, 'SUPPORT')]); }
+    const bad = loner, steady = group[0], mandatory = dataDriven.find(w => w.mandatory)!;
+    for (let i = 0; i < 60; i++) { const win = i % 2 === 0; trade(win, [packet(bad, win ? 'OPPOSE' : 'SUPPORT'), packet(steady, 'SUPPORT'), packet(mandatory, win ? 'OPPOSE' : 'SUPPORT')]); }
     linkClosedTrades(Date.now() + 1, { batch: 100 });
     const r = workerReliability();
     const measured = r.workers.find((w) => w.id === bad.id)!;
     expect(measured).toMatchObject({ status: 'MEASURED', supports: 30, supportDiscounted: true });
     expect(measured.winRateWhenSupporting!.upper).toBeLessThan(r.sample.baseWinRate!.lower);
     expect(r.workers.find((w) => w.id === steady.id)!.supportDiscounted).toBe(false);
+    const mandatoryReliability = r.workers.find(w => w.id === mandatory.id)!;
+    expect(mandatoryReliability).toMatchObject({ status: 'MEASURED', supports: 30, supportDiscounted: false });
+    expect(mandatoryReliability.winRateWhenSupporting!.upper).toBeLessThan(r.sample.baseWinRate!.lower);
     expect(r.workers.filter((w) => w.supportDiscounted).map((w) => w.id)).toEqual([bad.id]);
     expect(refreshSupportDiscounts(5).workers).toEqual([expect.objectContaining({ workerId: bad.id, workerVersion: bad.version, supports: 30 })]);
     expect(storedSupportDiscounts()).toMatchObject({ computedAt: 5, workers: [{ workerId: bad.id }] });

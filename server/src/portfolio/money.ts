@@ -61,3 +61,66 @@ export function checkedUnits(v: unknown): number {
 }
 
 export { UNITS_PER_USDT };
+
+/**
+ * Future shared PostgreSQL NUMERIC(38,18) boundary. This does not change the
+ * incumbent 8-decimal cash ledger or reinterpret its historical REAL amounts.
+ * External decimal strings are validated before the database can round them.
+ */
+export const DECIMAL_SCALE = 18;
+const DECIMAL_FACTOR = 10n ** BigInt(DECIMAL_SCALE);
+const DECIMAL_LIMIT = 10n ** 38n - 1n;
+
+function checkDecimal(value: bigint): bigint {
+  if (typeof value !== 'bigint' || value > DECIMAL_LIMIT || value < -DECIMAL_LIMIT)
+    throw new Error('DECIMAL_OUT_OF_RANGE');
+  return value;
+}
+
+export function parseDecimal(raw: string): bigint {
+  if (typeof raw !== 'string' || raw.length > 40) throw new Error('DECIMAL_INVALID');
+  const match = /^(-?)(\d{1,20})(?:\.(\d{1,18}))?$/.exec(raw);
+  if (!match) throw new Error('DECIMAL_INVALID');
+  const [, sign, whole, fractional = ''] = match;
+  const value = BigInt(whole) * DECIMAL_FACTOR + BigInt(fractional.padEnd(DECIMAL_SCALE, '0'));
+  return checkDecimal(sign === '-' ? -value : value);
+}
+
+export function formatDecimal(scaled: bigint): string {
+  checkDecimal(scaled);
+  const abs = scaled < 0n ? -scaled : scaled;
+  const fractional = String(abs % DECIMAL_FACTOR).padStart(DECIMAL_SCALE, '0').replace(/0+$/, '');
+  return (scaled < 0n ? '-' : '') + String(abs / DECIMAL_FACTOR) + (fractional ? '.' + fractional : '');
+}
+
+export type DecimalRounding = 'floor' | 'ceiling' | 'toward-zero' | 'half-even';
+
+/** Explicit rounding: a future capital reservation can use ceiling, a payout floor. No implicit truncation. */
+export function mulDecimal(a: bigint, b: bigint, rounding: DecimalRounding): bigint {
+  checkDecimal(a); checkDecimal(b);
+  if (!['floor', 'ceiling', 'toward-zero', 'half-even'].includes(rounding)) throw new Error('DECIMAL_ROUNDING_REQUIRED');
+  const product = a * b;
+  const q = product / DECIMAL_FACTOR;
+  const r = product % DECIMAL_FACTOR;
+  if (!r) return checkDecimal(q);
+  const sign = product < 0n ? -1n : 1n;
+  if (rounding === 'floor' && sign === -1n || rounding === 'ceiling' && sign === 1n)
+    return checkDecimal(q + sign);
+  if (rounding === 'half-even') {
+    const twice = (r < 0n ? -r : r) * 2n;
+    if (twice > DECIMAL_FACTOR || twice === DECIMAL_FACTOR && q % 2n !== 0n)
+      return checkDecimal(q + sign);
+  }
+  return checkDecimal(q);
+}
+
+/** Lossless scale bridge for existing authoritative 8-decimal integer values, not rounded REAL data. */
+export function ledgerUnitsToDecimal(units: bigint): bigint {
+  if (typeof units !== 'bigint') throw new Error('DECIMAL_INVALID_LEDGER_UNITS');
+  return checkDecimal(units * 10n ** BigInt(DECIMAL_SCALE - USDT_SCALE));
+}
+
+/** Identical aggregate for both stores; the PostgreSQL driver must normalize integer strings before validation. */
+export const LEDGER_BALANCE_PROJECTION = `COALESCE(SUM(amount_units),0) s,
+  COUNT(*)-COUNT(amount_units) missing,
+  COALESCE(SUM(CASE WHEN amount_units IS NOT NULL AND ABS(amount*100000000 - amount_units) > 1 + ABS(amount)*0.0000001 THEN 1 ELSE 0 END),0) diverged`;

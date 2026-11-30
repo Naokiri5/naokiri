@@ -17,11 +17,11 @@ const SERVER = fileURLToPath(new URL('../src/', import.meta.url));
 const WEB = fileURLToPath(new URL('../../web/src/', import.meta.url));
 
 /** Functions that place, change or settle orders, move money, or change risk, policy, strategy or mode authority. */
-const MUTATORS = ['submitEntry', 'executeExit', 'closePosition', 'closeAllPositions', 'emergencyStop', 'queueForApproval',
-  'decideApproval', 'cancelPendingEntries', 'ledger', 'acceptPolicy', 'setStrategyStatus', 'updateControl', 'monitorPositions'];
+const MUTATORS = ['submitEntry', 'submitPaperBundle', 'executeExit', 'closePosition', 'closeAllPositions', 'emergencyStop', 'queueForApproval',
+  'decideApproval', 'cancelPendingEntries', 'ledger', 'appendLedgerEntry', 'changePaperAllocation', 'PostgresPaperAllocation', 'acceptPolicy', 'setStrategyStatus', 'updateControl', 'monitorPositions'];
 const SIGNERS = ['Keypair', 'signTransaction', 'signAllTransactions', 'sendTransaction', 'sendRawTransaction', 'signMessage', 'signTypedData', 'mnemonicToSeed', 'fromSecretKey'];
 const SIGNING_PACKAGES = ['@solana/web3.js', 'ethers', 'viem', 'web3', 'tweetnacl', 'bip39', '@privy-io/server-auth', '@privy-io/node'];
-const FINANCIAL_TABLES = new Set(['orders', 'fills', 'positions', 'ledger_entries', 'risk_policy_versions', 'brainos_sessions', 'runtime_leases']);
+const FINANCIAL_TABLES = new Set(['orders', 'fills', 'positions', 'ledger_entries', 'risk_policy_versions', 'brainos_sessions', 'runtime_leases', 'paper_bundle_receipts', 'paper_bundle_legs']);
 
 const importsOf = (f: FileScan, names: readonly string[]) =>
   [...f.importedNames].flatMap(([from, ns]) => ns.filter((n) => names.includes(n)).map((n) => `${f.file} imports ${n} from ${from}`));
@@ -39,8 +39,18 @@ export const RULES = {
     ...[...(f.importedNames.get('exec/oms.ts') ?? [])].filter((n) => !['listPositions', 'pauseNewOrders'].includes(n)).map((n) => `${f.file} imports ${n} from exec/oms.ts`),
   ]),
   /** MIA-SEC-003 / 005: every entry goes through one path: the gated bot lane or the OMS owner-approval path. */
-  'MIA-SEC-003': (t: Tree) => [...t.values()].filter((f) => f.identifiers.has('submitEntry') && !['bot/bot.ts', 'exec/oms.ts'].includes(f.file))
-    .map((f) => `${f.file} references submitEntry`),
+  'MIA-SEC-003': (t: Tree) => [...t.values()].filter(f => !['bot/bot.ts', 'exec/oms.ts'].includes(f.file))
+    .flatMap(f => ['submitEntry', 'submitPaperBundle'].filter(n => f.identifiers.has(n)).map(n => `${f.file} references ${n}`)),
+  /** Owner allocation is the only new financial mutation surface; PG remains rehearsal-only. */
+  'MIA-SEC-014': (t: Tree) => [...t.values()].flatMap(f => {
+    const allowed: Record<string, readonly string[]> = {
+      appendLedgerEntry: ['portfolio/ledger.ts','portfolio/allocation.ts'],
+      changePaperAllocation: ['portfolio/allocation.ts','api/routes.ts'],
+      PostgresPaperAllocation: ['portfolio/postgresAllocation.ts'],
+    };
+    return Object.entries(allowed).filter(([symbol, files]) => !files.includes(f.file) && f.identifiers.has(symbol))
+      .map(([symbol]) => `${f.file} references ${symbol}`);
+  }),
   /** MIA-SEC-006: the browser bundle never imports server code or reads server environment variables. */
   'MIA-SEC-006': (t: Tree) => [...t.values()].flatMap((f) => [
     ...f.imports.filter((i) => /(^|\/)server\//.test(i) || /^\.\.\/\.\.\/\.\./.test(i)).map((i) => `${f.file} imports ${i}`),
@@ -97,6 +107,11 @@ describe('each rule catches a deliberate violation', () => {
     ['MIA-SEC-001', { 'exec/venue.ts': "import { Keypair } from '@solana/web3.js';\nexport const k = Keypair.generate();" }],
     ['MIA-SEC-002', { 'joe/joe.ts': "import { submitEntry } from '../exec/oms.js';\nexport const x = submitEntry;", 'exec/oms.ts': 'export function submitEntry() {}' }],
     ['MIA-SEC-003', { 'choice/fast.ts': "import { submitEntry } from '../exec/oms.js';\nsubmitEntry();", 'exec/oms.ts': 'export function submitEntry() {}' }],
+    ['MIA-SEC-003', { 'choice/bundle.ts': "import { submitPaperBundle } from '../exec/oms.js';\nsubmitPaperBundle();", 'exec/oms.ts': 'export function submitPaperBundle() {}' }],
+    ['MIA-SEC-013', { 'joe/fixture.ts': 'const query = `DELETE FROM paper_bundle_legs WHERE bundle_id=?`; export { query };' }],
+    ['MIA-SEC-014', { 'joe/fixture.ts': "import { changePaperAllocation } from '../portfolio/allocation.js'; changePaperAllocation();" }],
+    ['MIA-SEC-014', { 'bot/fixture.ts': "import { PostgresPaperAllocation } from '../portfolio/postgresAllocation.js'; new PostgresPaperAllocation();" }],
+    ['MIA-SEC-014', { 'workers/fixture.ts': "import { appendLedgerEntry } from '../portfolio/ledger.js'; appendLedgerEntry();" }],
     ['MIA-SEC-006', { 'pages/Bad.tsx': "import { config } from '../../../server/src/config.js';" }],
     ['MIA-SEC-006', { 'pages/Env.tsx': 'export const k = process.env.MIA_SECRET;' }],
     ['MIA-SEC-006', { 'pages/Meta.tsx': 'export const k = import.meta.env.MIA_PRIVY_SECRET;' }],

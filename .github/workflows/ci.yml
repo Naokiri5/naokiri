@@ -43,6 +43,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Enforce Vercel-only infrastructure policy
+        run: |
+          npm run verify:infrastructure
       - name: Secret scan
         run: node scripts/secret-scan.mjs
       - run: npm ci
@@ -73,6 +76,41 @@ jobs:
         with:
           name: unit-test-results
           path: data/qa/test-results.json
+  postgres-rehearsal:
+    name: PostgreSQL 16 distributed fencing (synthetic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mia_ci
+          POSTGRES_PASSWORD: mia_ci_local_only
+          POSTGRES_DB: mia_rehearsal_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U mia_ci -d mia_rehearsal_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Test actual independent connections at exact commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          MIA_TEST_POSTGRES_URL: postgresql://mia_ci:mia_ci_local_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/mia_rehearsal_ci
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          npm test -w server -- --run test/postgres-distributed.test.ts
   e2e:
     name: Browser end-to-end (Playwright)
     runs-on: ubuntu-latest

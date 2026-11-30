@@ -215,6 +215,16 @@ describe('BrainOS 7 research-only single-authority AST audit',()=>{
       "ctx.executionAuthority = true;",
     ]) expect(fixture(code).length).toBeGreaterThan(0);
   });
+  it('rejects cognitive HTTP, SQLite and environment access through direct or transitive imports',()=>{
+    for (const code of [
+      "import http from 'node:http';",
+      "import { DatabaseSync } from 'node:sqlite';",
+      "const secret = process.env.SIGNER_SECRET;",
+    ]) expect(fixture(code).length).toBeGreaterThan(0);
+    expect(fixture("import { helper } from './helper.js';", {
+      [COGNITIVE+'helper.ts']: "export { DatabaseSync as helper } from 'node:sqlite';",
+    }).join()).toContain('unreviewed external import node:sqlite');
+  });
   it('does not confuse comments, strings or type-only module imports with runtime calls',()=>{
     expect(fixture("// submitOrder()\nconst text = 'placeOrder()';\nimport type { DecisionReport } from '../../decision/engine.js';\nconst x = { financialAuthority: false as const };")).toEqual([]);
     expect(fixture("import { type DecisionReport } from '../../decision/engine.js';")).toEqual([]);

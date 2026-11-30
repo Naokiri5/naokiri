@@ -45,7 +45,27 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  ...[
+    'does not extend healthy protection beyond the monitor deadline',
+    'keeps stalled learning in flight and rejects stale attempt completion after reset',
+    'clears prior evidence on a new run, failure or deferral and never grants authority',
+  ].map(title => ({ file: 'server/test/brainos71-internal-processes.test.ts', fullName: `BrainOS 7.1 internal processes ${title}` })),
+  ...[
+    'recursively audits the production cognitive graph with no boundary violations',
+    'rejects cognitive HTTP, SQLite and environment access through direct or transitive imports',
+  ].map(title => ({ file: 'server/test/brainos7-authority.audit.test.ts', fullName: `BrainOS 7 research-only single-authority AST audit ${title}` })),
+  ...[
+    'protects and closes an open PAPER position while REFLECT awaits and then fails',
+    'invalidates protection evidence when the same leader acquires a new lease epoch',
+  ].map(title => ({ file: 'server/test/ops-lease-hardening.test.ts', fullName: `engine lease hardening (additive to holdEngine) ${title}` })),
+  { file: 'server/test/stream-shutdown.test.ts', fullName: 'owner telemetry streams delivers cognitive invalidations only to an authenticated owner and reads authoritative state' },
   { file: 'server/test/oms.test.ts', fullName: 'Paper OMS lifecycle (Parts 17/20/26/27) freezes new entries at the shutdown boundary but permits existing protective exits' },
+  { file: 'server/test/oms.test.ts', fullName: 'Paper OMS lifecycle (Parts 17/20/26/27) detects a mismatched principal debit on an open position even when the ledger units and fees agree' },
+  { file: 'server/test/oms-notional-backstop.test.ts', fullName: 'OMS notional backstop checks the independently rounded BUY and FEE debits against exact cash under the write lock' },
+  { file: 'server/test/paper-allocation.test.ts', fullName: 'canonical atomic owner PAPER allocation checks cash under the same transaction, writes exact units, and replays only identical intent' },
+  { file: 'server/test/trading-mandate.test.ts', fullName: 'mandate enforcement at the paper OMS write boundary blocks new exposure on inconsistent open-position principal without disabling protective exits' },
+  { file: 'server/test/ops-readiness.test.ts', fullName: 'readiness probe fails closed on future or malformed protection timestamps and invalid startup grace' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) rejects signed stale and future-dated evidence before marking it replayed' },
   { file: 'server/test/runtime-shutdown.test.ts', fullName: 'canonical process shutdown latches once and changes the existing readiness endpoint without claiming liveness failure' },
   ...['SIGTERM', 'SIGINT'].map(signal => ({ file: 'server/test/runtime-shutdown.test.ts', fullName: `real server subprocess lifecycle ${signal} exits normally and preserves committed WAL evidence` })),
   ...[
@@ -179,7 +199,7 @@ export function releaseGates(report?: unknown) {
     const { rec, unresolved, fillGaps } = readSnapshot(() => ({ rec: reconcile(), unresolved: unreconciledPaperOrders(), fillGaps: fillEvidenceMismatches() }));
     g.push({ id: 'G05', name: 'Entries, exits, fills, fees & PnL reconcile',
       status: rec.ok && unresolved === 0 && fillGaps === 0 ? 'PASS' : 'FAIL',
-      evidence: `${rec.detail}; ${unresolved} unresolved paper order(s); ${fillGaps} filled order(s) without matching fill quantity and fees. External venue reconciliation is not certified.` });
+      evidence: `${rec.detail}; ${unresolved} unresolved paper order(s); ${fillGaps} filled order(s) without matching fill quantity, fees, price or principal evidence. External venue reconciliation is not certified.` });
   } catch {
     g.push({ id: 'G05', name: 'Entries, exits, fills, fees & PnL reconcile',
       status: 'FAIL', evidence: 'Canonical ledger or order recovery evidence unavailable.' });
@@ -190,12 +210,22 @@ export function releaseGates(report?: unknown) {
   g.push({ id: 'G08', name: 'No unresolved critical/high security findings', status: 'NOT_CERTIFIED', evidence: 'Requires independent security review.' });
   g.push({ id: 'G09', name: 'Emergency shutdown & recovery procedures pass', ...testGate('G09') });
   const now = Date.now();
-  const paper = get<{ first: number | null; closed: number }>(`SELECT MIN(opened_at) AS first,
-    COUNT(CASE WHEN status='CLOSED' AND closed_at>=opened_at AND closed_at<=? THEN 1 END) AS closed
-    FROM positions WHERE account=? AND opened_at>0 AND opened_at<=?`, now, PAPER_ACCOUNT, now)!;
+  const paper = get<{ first: number | null; closed: number; held: number; active_days: number }>(`
+    WITH paper_positions AS (
+      SELECT opened_at, closed_at, status='CLOSED' AND closed_at>=opened_at AND closed_at<=? AS valid_close
+      FROM positions WHERE account=? AND opened_at>0 AND opened_at<=?
+    )
+    SELECT MIN(opened_at) AS first,
+      COUNT(CASE WHEN valid_close THEN 1 END) AS closed,
+      COUNT(CASE WHEN valid_close AND closed_at-opened_at>=5000 THEN 1 END) AS held,
+      COUNT(DISTINCT CASE WHEN valid_close AND closed_at-opened_at>=5000 THEN CAST(closed_at/86400000 AS INTEGER) END) AS active_days
+    FROM paper_positions`, now, PAPER_ACCOUNT, now)!;
   const paperHistory = paper.first === null ? 'No recorded paper entries.' :
     `${((now - paper.first) / 86_400_000).toFixed(1)} elapsed days since first recorded paper entry, ${paper.closed} recorded closed paper ${paper.closed === 1 ? 'trade' : 'trades'}.`;
-  g.push({ id: 'G10', name: '30-day paper-trading evaluation', status: 'PENDING', evidence: `${paperHistory} Prospective supervision has not been verified (requires ≥30 days and ≥50 closed paper trades).` });
+  // Holding duration and spread across UTC days are anti-clustering indicators, not proof that trades are organic.
+  // Neither retrospective rows nor test fixtures may certify a prospective, independently supervised soak.
+  const paperSpread = `${paper.held} recorded closures held at least 5 seconds across ${paper.active_days} distinct UTC closing ${paper.active_days === 1 ? 'day' : 'days'} (historical only; proposed thresholds ≥50 and ≥15 days).`;
+  g.push({ id: 'G10', name: '30-day paper-trading evaluation', status: 'PENDING', evidence: `${paperHistory} ${paperSpread} Prospective supervision has not been verified (requires ≥30 days and ≥50 closed paper trades).` });
   g.push({ id: 'G11', name: 'Risk policy reviewed and accepted by owner', status: currentPolicy() ? 'PASS' : 'PENDING', evidence: currentPolicy() ? `policy v${currentPolicy()!.version}` : 'not accepted' });
   g.push({ id: 'G12', name: 'Live venue adapter + transaction firewall implemented', status: 'NOT_IMPLEMENTED', evidence: 'Deliberately absent until gates G07–G10 pass.' });
   g.push({ id: 'G13', name: 'Independent Release Auditor go/no-go', status: 'NOT_CERTIFIED', evidence: 'Human sign-off required.' });

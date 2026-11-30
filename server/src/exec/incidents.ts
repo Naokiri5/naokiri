@@ -11,7 +11,7 @@ import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
  * because market data is stale, missing, future-dated or too thin, MIA never invents a fill: the position stays open
  * and an incident is recorded here. It survives restarts, de-duplicates repeated detections, re-alerts at most every
  * REALERT_MS, moves to RECOVERED when executable data returns, and stays visible until the owner acknowledges it.
- * While an incident is OPEN the risk gate refuses new entries on that instrument.
+ * While an open position has an OPEN incident the risk gate refuses new entries across its account.
  */
 export type IncidentStatus = 'OPEN' | 'RECOVERED' | 'ACKNOWLEDGED';
 export interface Incident { id: string; position_id: string; instrument: string; status: IncidentStatus; reason: string; opened_at: number; last_seen_at: number;
@@ -38,7 +38,7 @@ export function reportUnprotected(p: { id: string; instrument: string }, reason:
     }
   });
   if (alert) {
-    notify('CRITICAL', `Protection unverified: ${p.instrument}`, `${reason}. The paper position stays open (no synthetic fill). New entries on this instrument are blocked until executable data returns; acknowledge the incident in the Risk Center.`, 'risk');
+    notify('CRITICAL', `Protection unverified: ${p.instrument}`, `${reason}. The paper position stays open. New entries across the paper account are blocked until protection is restored. Review the incident in the Risk Center.`, 'risk');
     journal('RISK', `Protection incident for ${p.instrument}: ${reason}`, p.id);
     bus.publish('risk', { incident: id!, status: 'OPEN' });
   }
@@ -59,7 +59,13 @@ export function sweepClosedPositions(nowTs = Date.now(), fence?: LeaseFence) {
     run("UPDATE protection_incidents SET status='RECOVERED', recovered_at=? WHERE status='OPEN' AND position_id IN (SELECT id FROM positions WHERE status<>'OPEN')", nowTs);
   });
 }
-export function openIncidentFor(instrumentId: string) { return get<Incident>("SELECT * FROM protection_incidents WHERE instrument=? AND status='OPEN' ORDER BY opened_at LIMIT 1", instrumentId) ?? null; }
+/** Reduce-only exits and recovery continue while an unresolved open position blocks new account exposure. */
+export function openPositionIncidentForAccount(account: string) {
+  // Include the active-index predicate so this checks open positions without scanning historical incidents.
+  return get<Incident>(`SELECT i.* FROM protection_incidents i JOIN positions p ON p.id=i.position_id
+    WHERE p.account=? AND p.status='OPEN' AND i.status IN ('OPEN','RECOVERED') AND i.status='OPEN'
+    ORDER BY i.opened_at,i.id LIMIT 1`, account) ?? null;
+}
 export function listIncidents(includeAcknowledged = false, limit = 100) {
   return all<Incident>(`SELECT * FROM protection_incidents ${includeAcknowledged ? '' : "WHERE status IN ('OPEN','RECOVERED')"} ORDER BY opened_at DESC LIMIT ?`, Math.min(500, Math.max(1, limit)));
 }

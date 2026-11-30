@@ -52,26 +52,92 @@ export function summarizeLearningEvidence(e: LearningEvidence) {
 
 type Protection = ReturnType<typeof assessAutonomicProtection>;
 type Learning = ReturnType<typeof summarizeLearningEvidence>;
-let protection: Protection | null = null;
+// The diagnostic deadline belongs to the monitor sample, not the later read/refresh.
+let protection: { observation: Protection; monitorAt: number; monitorMaxAgeMs: number } | null = null;
 let learning: Learning | null = null;
+
+export const REFLECTION_STALL_AFTER_MS = 60_000;
+type LearningAttempt = Readonly<{ startedAt: number }>;
+type LearningState = 'IDLE' | 'RUNNING' | 'STALLED' | 'FAILED' | 'DEFERRED' | 'COMPLETED' | 'STALE';
+let attempt: LearningAttempt | null = null;
+let learningState: LearningState = 'IDLE';
+let learningStateAt: number | null = null;
+const validClock = (at: number) => Number.isSafeInteger(at) && at > 0;
+
 export function recordAutonomicObservation(o: AutonomicObservation) {
-  protection = assessAutonomicProtection(o);
-  return protection;
+  const observation = assessAutonomicProtection(o);
+  protection = { observation, monitorAt: o.monitorAt, monitorMaxAgeMs: o.monitorMaxAgeMs };
+  return observation;
 }
-export function recordLearningEvidence(e: LearningEvidence) {
-  learning = summarizeLearningEvidence(e);
-  return learning;
+
+/** A process-local evidence attempt, never a scheduler or a financial capability.
+ * The actual background lane retains its in-flight guard even after a stall.
+ */
+export function beginLearningCycle(now: number): LearningAttempt | null {
+  if (attempt || !validClock(now)) return null;
+  learning = null;
+  attempt = Object.freeze({ startedAt: now });
+  learningState = 'RUNNING';
+  learningStateAt = now;
+  return attempt;
 }
-export function resetInternalProcesses() { protection = null; learning = null; }
+
+export function completeLearningCycle(token: LearningAttempt, e: LearningEvidence): boolean {
+  if (attempt !== token) return false; // old generation or duplicate completion
+  if (!validClock(e.observedAt) || e.observedAt < token.startedAt)
+    throw new Error('INVALID_INTERNAL_LEARNING_TIME');
+  const result = summarizeLearningEvidence(e);
+  learning = result;
+  attempt = null;
+  learningState = 'COMPLETED';
+  learningStateAt = e.observedAt;
+  return true;
+}
+
+export function failLearningCycle(token: LearningAttempt, now: number): boolean {
+  if (attempt !== token) return false;
+  attempt = null;
+  learning = null;
+  learningState = 'FAILED';
+  learningStateAt = validClock(now) && now >= token.startedAt ? now : token.startedAt;
+  return true;
+}
+
+export function deferLearningCycle(now: number, token?: LearningAttempt) {
+  if (attempt !== (token ?? null)) return;
+  if (!validClock(now) || (token && now < token.startedAt)) {
+    if (token) failLearningCycle(token, now);
+    return;
+  }
+  attempt = null;
+  learning = null;
+  learningState = 'DEFERRED';
+  learningStateAt = now;
+}
+
+export function resetInternalProcesses() {
+  protection = null; learning = null; attempt = null;
+  learningState = 'IDLE'; learningStateAt = null;
+}
+
 export function internalProcessOverview(now: number, maxAgeMs: number) {
-  const fresh = (at: number) => Number.isSafeInteger(now) && Number.isFinite(maxAgeMs) &&
-    maxAgeMs > 0 && at > 0 && at <= now && now - at <= maxAgeMs;
+  const fresh = (at: number) => validClock(now) && Number.isFinite(maxAgeMs) &&
+    maxAgeMs > 0 && validClock(at) && at <= now && now - at <= maxAgeMs;
+  // A later research sample cannot extend a healthy protection observation past
+  // the canonical monitor's deadline, even when the enclosing view has a longer TTL.
+  const currentProtection = protection && fresh(protection.observation.observedAt) &&
+    (!protection.observation.researchAllowed || (protection.monitorAt <= now &&
+      now - protection.monitorAt <= protection.monitorMaxAgeMs)) ? protection.observation : null;
+  const observation = learning && fresh(learning.observedAt) ? learning : null;
+  let state: LearningState = learningState;
+  if (!validClock(now) || (learningStateAt !== null && learningStateAt > now)) state = 'STALE';
+  else if (attempt && now - attempt.startedAt >= REFLECTION_STALL_AFTER_MS) state = 'STALLED';
+  else if (state === 'COMPLETED' && !observation) state = 'STALE';
   return {
     pathways: ['FAST', 'DEEP'] as const,
-    autonomicProtection: { activation: 'AUTOMATIC' as const,
-      observation: protection && fresh(protection.observedAt) ? protection : null },
-    continuousLearning: { activation: 'AUTOMATIC' as const,
-      observation: learning && fresh(learning.observedAt) ? learning : null },
+    autonomicProtection: { activation: 'AUTOMATIC' as const, observation: currentProtection },
+    continuousLearning: { activation: 'AUTOMATIC' as const, observation: state === 'COMPLETED' ? observation : null,
+      state, stateAt: learningStateAt },
     tradingAuthority: false as const,
     note: 'Internal evidence only; canonical protection, settlement and strategy review remain authoritative.',
   };

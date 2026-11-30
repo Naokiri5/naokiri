@@ -26,7 +26,7 @@ export interface FastResearchResult {
   mintSourceStatus: 'NOT_CHECKED' | 'OBSERVED' | 'UNAVAILABLE';
   candidates: Array<{
     chainId: string; pairAddress: string; mintAddress: string; symbol: string;
-    ageMs: number | null; liquidityUsd: number; safetyStatus: string;
+    ageMs: number | null; liquidityUsd: number | null; safetyStatus: string;
     knownQuote: boolean; mintObservation: MintObservation | null;
     routeObservation: FastRouteObservation | null;
     swapObservation: FastSwapObservation | null;

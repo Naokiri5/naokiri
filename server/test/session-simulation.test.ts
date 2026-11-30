@@ -7,6 +7,7 @@ import { market } from '../src/market/store.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { evaluateRisk } from '../src/risk/gate.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
+import { updateControl } from '../src/core/mode.js';
 import { FeatureEngine } from '../src/features/indicators.js';
 import { assessRegimeStability } from '../src/regime/transition.js';
 import { freshDb, seedInstrument, synthCandles } from './helpers.js';
@@ -114,6 +115,23 @@ describe('isolated historical session simulation', () => {
     expect(report.records.map((r) => r.kind)).toEqual(['SIGNAL', 'ENTRY', 'EXIT_DEFERRED', 'EXIT']);
     expect(report).toMatchObject({ exitsDeferred: 1, openPosition: null });
     expect(report.trades[0]).toMatchObject({ reason: 'TRAIL_STOP', exitTs: C + 3_000 });
+  });
+
+  it('applies the same fee-aware empty-account exposure cap as the operational risk gate', () => {
+    freshDb();
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 2 });
+    const policy = { ...DEFAULT_POLICY, maxAggregateNotionalPct: 3, maxCorrelatedNotionalPct: 2 };
+    acceptPolicy('owner',policy);
+    updateControl('owner',{mode:'PAPER'});
+    ledger(PAPER_ACCOUNT,'DEPOSIT',10_000);
+    const gate = evaluateRisk({instrumentId:inst.id,strategyId:'trend_pullback',side:'buy',entryPrice:last,
+      stopPrice:last*.97,idempotencyKey:'exposure-parity',traceId:'exposure-parity'});
+    expect(gate.decision).toBe('ALLOW');
+    const ask = market.price(inst.id)!.ask;
+    const sim = simulatedEntrySizing(policy,10000,10000,ask,last*.97,inst.stepSize);
+    expect(sim.qty).toBe(gate.sizing!.qty);
+    expect(sim.maxNotional).toBeCloseTo(200/(1+policy.feeRate),12);
+    expect(gate.sizing!.maxCost).toBeLessThanOrEqual(200);
   });
 
   it('refuses a policy with cash reserves, which simulated sizing does not model', async () => {
