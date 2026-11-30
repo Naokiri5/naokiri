@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { FuturesMarketTruthWindow } from '../src/providers/binanceFuturesMarketTruth.js';
 import { market } from '../src/market/store.js';
 import type { DexPair } from '../src/providers/dexscreener.js';
 import {
@@ -70,6 +71,34 @@ describe('running dual-intelligence background research', () => {
     expect(state.deep.stale).toBe(false);
     expect(state.backgroundRunning).toBe(false);
     expect(reader).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes a fenced stream observation separately from the closed-candle hypothesis and expires it', async () => {
+    const at = NOW - 10_000;
+    const truth = new FuturesMarketTruthWindow('BTCUSDT', at);
+    const depth = (id: number, t: number) => ({ e: 'depthUpdate', s: 'BTCUSDT', E: t, T: t, U: id, u: id, pu: id - 1, b: [], a: [] });
+    const trade = (id: number, t: number) => ({ e: 'aggTrade', s: 'BTCUSDT', E: t, T: t, a: id, f: id, l: id, p: '100', q: '1', m: false });
+    truth.depth(depth(100, at + 50), at + 50);
+    truth.snapshot({ E: at + 75, T: at + 75, lastUpdateId: 100, bids: [['99', '1']], asks: [['101', '1']] }, at + 75);
+    truth.depth(depth(101, at + 100), at + 100);
+    truth.trade(trade(1, at + 150), at + 150);
+    truth.trade(trade(2, at + 200), at + 200);
+    const sample = truth.finish(at + 250);
+    // The sample was initiated at the pass clock, not borrowed from an older pass.
+    const reader = vi.fn(async () => ({ ...sample, startedAt: at, observedAt: NOW + 60_000 }));
+    const result = await runDualResearchPass(async symbol => snapshot(symbol, at - 2000), at,
+      () => true, async () => [], {}, reader);
+    // A future-dated completion cannot be published at this historical pass clock.
+    expect(result.deep.marketTruth).toBeNull();
+    _resetDualResearchForTests();
+    const sampled = { ...sample, startedAt: NOW, observedAt: NOW,
+      evidence: sample.evidence && { ...sample.evidence, depthAt: NOW, tradeAt: NOW }, expiresAt: NOW + 3_000 };
+    const state = await runDualResearchPass(async symbol => snapshot(symbol, NOW - 2000), NOW,
+      () => true, async () => [], {}, async () => sampled);
+    expect(state.deep.marketTruth).toMatchObject({ symbol: 'BTCUSDT', status: 'OBSERVED', tradingAuthority: false });
+    expect(state.deep.result?.asOf).toBe(NOW - 2000);
+    expect(state.deep.result?.tradingAuthority).toBe(false);
+    expect(dualResearchStatus(NOW + 3_000).deep.marketTruth).toMatchObject({ status: 'STALE', evidence: null });
   });
 
   it('prepares a Solana snapshot once and persists finalized mint restrictions in its existing candidate', async () => {

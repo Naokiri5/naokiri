@@ -275,7 +275,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
         return { reason: `INSUFFICIENT_CASH: need ${total.toFixed(2)}, have ${cash.toFixed(2)}` };
       }
       // The owner's session mandate caps total open cost basis, checked against the actual fill under this lock.
-      const capital = paperSpotCapitalDenial(total);
+      const capital = paperSpotCapitalDenial(costUnits, nowTs);
       if (capital) return { reason: capital };
       const oid = existing ? existing.id : insertOrder({ clientOrderId: coid, instrument: s.instrumentId, side: 'BUY', type: 'MARKET', qty, status: 'NEW', purpose: 'ENTRY', decisionId: s.id, at: nowTs });
       run("UPDATE orders SET status='FILLED', qty=?, filled_qty=?, avg_price=?, fees=?, position_id=?, updated_at=? WHERE id=?", qty, qty, fill.price, fee, posId, nowTs, oid);

@@ -374,6 +374,12 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
       expect(linked).toEqual(result.receipt.legs.map(l => ({ orderId: l.orderId, positionId: l.positionId })));
       const reconciliation = new PostgresPaperReconciliation(new PostgresRehearsalSession(query, schema));
       expect(await reconciliation.check()).toEqual({ ok: true, ledger: reconcile(), fillEvidenceMismatches: fillEvidenceMismatches() });
+      await query(`UPDATE ${schema}.positions SET qty=qty/2 WHERE id=$1`, [result.receipt.legs[0].positionId]);
+      await query(`UPDATE ${schema}.orders SET qty=qty/2 WHERE position_id=$1 AND status='ACTIVE'`, [result.receipt.legs[0].positionId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, fillEvidenceMismatches:1 });
+      await query(`UPDATE ${schema}.positions SET qty=qty*2 WHERE id=$1`, [result.receipt.legs[0].positionId]);
+      await query(`UPDATE ${schema}.orders SET qty=qty*2 WHERE position_id=$1 AND status='ACTIVE'`, [result.receipt.legs[0].positionId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:true, fillEvidenceMismatches:0 });
       await query(`UPDATE ${schema}.ledger_entries SET amount=amount-1,amount_units=amount_units-100000000
         WHERE ref=$1 AND kind='BUY'`, [result.receipt.legs[0].orderId]);
       expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, fillEvidenceMismatches:1 });

@@ -45,5 +45,6 @@ function reconcileSnapshot(account: string) {
 /** G05: filled orders must match their linked positions, quantities, prices, fees and principal ledger movements.
  * Non-filled orders must have no execution evidence. */
 export function fillEvidenceMismatches(account = PAPER_ACCOUNT): number {
-  return get<{ n: number }>(reconcileSql.fillEvidence, account, account)!.n;
+  return readSnapshot(() => get<{ n: number }>(reconcileSql.fillEvidence, account, account)!.n +
+    get<{ n: number }>(reconcileSql.positionEvidence, account, account)!.n);
 }

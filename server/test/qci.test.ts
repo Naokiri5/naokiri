@@ -119,6 +119,18 @@ describe('QCI (Part 29)', () => {
     const a = aggregate(ten, new Set(['trend'])), b = aggregate(one, new Set(['trend']));
     expect(a.weightedSupport).toBe(b.weightedSupport);
   });
+  it('retains dissent within a domain even when its net stance supports entry', () => {
+    const packet = (dependency_group: string, stance: 'SUPPORT' | 'OPPOSE') =>
+      ({ evidence_domain: 'trend', dependency_group, stance }) as EvidencePacket;
+    const domains = new Set(['trend']);
+    const mixed = aggregate([packet('a', 'SUPPORT'), packet('b', 'SUPPORT'), packet('c', 'SUPPORT'), packet('d', 'OPPOSE')], domains);
+    expect(mixed.weightedSupport).toBeCloseTo(0.5);
+    expect(mixed.weightedOpposition).toBeCloseTo(0.25);
+    const same = aggregate([packet('a', 'SUPPORT'), packet('a', 'OPPOSE')], domains);
+    expect(same.weightedSupport).toBe(0);
+    expect(same.weightedOpposition).toBeCloseTo(0.5);
+    expect(aggregate(Array.from({ length: 30 }, () => packet('a', 'SUPPORT')), domains).weightedSupport).toBe(1);
+  });
   it('produces a consensus record with explicit state, expiry, and calibration label', async () => {
     const { inst, last } = seedInstrument('XRPUSDT', { seed: 9 });
     const rec = await runConsensus(buildContext(candidate(inst.id, last)));

@@ -64,6 +64,16 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   { file: 'server/test/oms-notional-backstop.test.ts', fullName: 'OMS notional backstop checks the independently rounded BUY and FEE debits against exact cash under the write lock' },
   { file: 'server/test/paper-allocation.test.ts', fullName: 'canonical atomic owner PAPER allocation checks cash under the same transaction, writes exact units, and replays only identical intent' },
   { file: 'server/test/trading-mandate.test.ts', fullName: 'mandate enforcement at the paper OMS write boundary blocks new exposure on inconsistent open-position principal without disabling protective exits' },
+  { file: 'server/test/oms.test.ts', fullName: 'Paper OMS lifecycle (Parts 17/20/26/27) detects open-position quantity and realized-loss tampering independently of the matching stop' },
+  { file: 'server/test/trading-mandate.test.ts', fullName: 'trading mandate entry verdicts floors the owner ceiling and rejects a single excess cash unit' },
+  { file: 'server/test/trading-mandate.test.ts', fullName: 'mandate enforcement at the paper OMS write boundary conserves integer cost basis across carry-in partial and final exits' },
+  { file: 'server/test/trading-mandate.test.ts', fullName: 'mandate enforcement at the paper OMS write boundary fails closed on inconsistent capital booking timestamps' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) retains dissent within a domain even when its net stance supports entry' },
+  { file: 'server/test/qualification.test.ts', fullName: 'strategy qualification verdict returns NOT_QUALIFIED rather than throwing or accepting malformed quantitative evidence' },
+  { file: 'server/test/qualification.test.ts', fullName: 'Strategy Lab qualification and PAPER promotion invalidates a cached qualification when the stored result changes without an id or timestamp change' },
+  { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample bridges the snapshot, applies absolute levels and produces exact finalized order-flow bars' },
+  { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample uses separate routed read-only sockets and closes both on lease loss, ignoring late hydration' },
+  { file: 'server/test/dual-runtime.test.ts', fullName: 'running dual-intelligence background research publishes a fenced stream observation separately from the closed-candle hypothesis and expires it' },
   { file: 'server/test/ops-readiness.test.ts', fullName: 'readiness probe fails closed on future or malformed protection timestamps and invalid startup grace' },
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) rejects signed stale and future-dated evidence before marking it replayed' },
   { file: 'server/test/runtime-shutdown.test.ts', fullName: 'canonical process shutdown latches once and changes the existing readiness endpoint without claiming liveness failure' },
@@ -199,7 +209,7 @@ export function releaseGates(report?: unknown) {
     const { rec, unresolved, fillGaps } = readSnapshot(() => ({ rec: reconcile(), unresolved: unreconciledPaperOrders(), fillGaps: fillEvidenceMismatches() }));
     g.push({ id: 'G05', name: 'Entries, exits, fills, fees & PnL reconcile',
       status: rec.ok && unresolved === 0 && fillGaps === 0 ? 'PASS' : 'FAIL',
-      evidence: `${rec.detail}; ${unresolved} unresolved paper order(s); ${fillGaps} filled order(s) without matching fill quantity, fees, price or principal evidence. External venue reconciliation is not certified.` });
+      evidence: `${rec.detail}; ${unresolved} unresolved paper order(s); ${fillGaps} fill/position evidence discrepancies. External venue reconciliation is not certified.` });
   } catch {
     g.push({ id: 'G05', name: 'Entries, exits, fills, fees & PnL reconcile',
       status: 'FAIL', evidence: 'Canonical ledger or order recovery evidence unavailable.' });

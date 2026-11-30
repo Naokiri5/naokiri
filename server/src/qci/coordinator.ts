@@ -19,7 +19,7 @@ import { run, J } from '../db/db.js';
  */
 export const QCI_POLICY = { supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: 5 * 60_000 };
 export const DOMAIN_WEIGHTS: Record<string, number> = { trend: 0.16, momentum: 0.1, volatility: 0.08, flow: 0.1, liquidity: 0.12, structure: 0.1, regime: 0.1, news: 0.06, onchain: 0.04, risk: 0.08, execution: 0.06 };
-const COORDINATOR_VERSION = 'qci-coordinator@1.3.0';
+const COORDINATOR_VERSION = 'qci-coordinator@1.4.0';
 const seen = new Set<string>(); // replay protection
 const SEEN_MAX = 200_000;
 
@@ -49,15 +49,25 @@ export function aggregate(packets: EvidencePacket[], applicableDomains: Set<stri
     if (!applicableDomains.has(dom)) continue;
     const weight = DOMAIN_WEIGHTS[dom]; wTotal += weight;
     const gm: Map<string, EvidencePacket[]> = byDomain.get(dom) ?? new Map();
-    let s = 0, o = 0, a = 0; const groupScores: number[] = [];
+    let s = 0, o = 0, a = 0; const groupScores: number[] = []; const opposingFractions: number[] = [];
     for (const ps of gm.values()) {
       groups++;
       const voting = ps.filter((p) => p.stance !== 'ABSTAIN');
       s += ps.filter((p) => p.stance === 'SUPPORT').length; o += ps.filter((p) => p.stance === 'OPPOSE').length; a += ps.filter((p) => p.stance === 'ABSTAIN').length;
-      if (voting.length) groupScores.push(voting.reduce((acc, p) => acc + (p.stance === 'SUPPORT' ? 1 : -1), 0) / voting.length);
+      if (voting.length) {
+        const oppose = voting.filter(p => p.stance === 'OPPOSE').length / voting.length;
+        groupScores.push(1 - 2 * oppose);
+        opposingFractions.push(oppose);
+      }
     }
     const score = groupScores.length ? groupScores.reduce((x, y) => x + y, 0) / groupScores.length : null;
-    if (score != null) { ws += weight * Math.max(0, score); wo += weight * Math.max(0, -score); }
+    if (score != null) {
+      // Keep the incumbent net-positive support (never increase conviction).
+      // Dissent is independently capped at the same domain weight: correlated
+      // SUPPORT packets cannot erase an opposing group or mixed group.
+      ws += weight * Math.max(0, score);
+      wo += weight * opposingFractions.reduce((sum, fraction) => sum + fraction, 0) / opposingFractions.length;
+    }
     domains.push({ domain: dom, groups: gm.size, support: s, oppose: o, abstain: a, score, weight, required: REQUIRED_DOMAINS.includes(dom as any) });
   }
   return { domains, weightedSupport: wTotal ? ws / wTotal : 0, weightedOpposition: wTotal ? wo / wTotal : 0, groups };
@@ -127,7 +137,7 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
   const rec: ConsensusRecord = {
     schema_version: '1.0', consensus_id: uid('qci'), candidate_id: ctx.candidate.id, event_id: ctx.candidate.eventId, instrument_id: ctx.candidate.instrumentId,
     strategy_id: ctx.candidate.strategyId, state, reason_codes: reasons, created_at: iso(created), expires_at: iso(expires), analysis_ms: Math.round(ms * 100) / 100,
-    method: { id: 'domain-capped-weighted-v2', support_threshold: QCI_POLICY.supportThreshold, max_opposition: QCI_POLICY.maxOpposition, min_response_ratio: QCI_POLICY.minResponseRatio, calibration: 'NOT_CALIBRATED' },
+    method: { id: 'domain-capped-weighted-v3', support_threshold: QCI_POLICY.supportThreshold, max_opposition: QCI_POLICY.maxOpposition, min_response_ratio: QCI_POLICY.minResponseRatio, calibration: 'NOT_CALIBRATED' },
     workers: { eligible, responding, abstaining, failed, quarantined, rejected_packets: rejected },
     domains: agg.domains, dependency_groups: agg.groups, weighted_support: round3(agg.weightedSupport), weighted_opposition: round3(agg.weightedOpposition),
     vetoes, challenge, support_discounts: discounted, missing_inputs: missing, coordinator_version: COORDINATOR_VERSION, trace_id: ctx.candidate.traceId,

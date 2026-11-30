@@ -1,3 +1,5 @@
+import { config } from '../config.js';
+import { sampleFuturesMarketTruth, type FuturesTruthObservation } from '../providers/binanceFuturesMarketTruth.js';
 import { market } from '../market/store.js';
 import { isDbOpen } from '../db/db.js';
 import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
@@ -40,9 +42,10 @@ interface DeepReading {
   error: string | null;
   consecutiveFailures: number;
   result: DeepFuturesResearchResult | null;
+  marketTruth: FuturesTruthObservation | null;
 }
 
-const emptyDeepReading: DeepReading = { attemptAt: 0, successAt: 0, error: null, consecutiveFailures: 0, result: null };
+const emptyDeepReading: DeepReading = { attemptAt: 0, successAt: 0, error: null, consecutiveFailures: 0, result: null, marketTruth: null };
 
 function deepReading(symbol: FuturesResearchSymbol | null): DeepReading {
   return symbol === null ? emptyDeepReading : deepReadings.get(symbol) ?? emptyDeepReading;
@@ -54,12 +57,17 @@ function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol,
   const stale = !result || !successAt || now < successAt || now < result.asOf
     || now - result.asOf > DEEP_RESEARCH_MAX_AGE_MS
     || (result.plan !== null && now >= result.plan.expiresAt);
-  if (!result) return { ...reading, symbol, stale };
+  const sample = reading.marketTruth;
+  // A previous stream sample is never a current book, including after a restart
+  // or on a read while the next research pass is running.
+  const marketTruth = sample?.status === 'OBSERVED' && (now < sample.observedAt || now >= sample.expiresAt)
+    ? { ...sample, status: 'STALE' as const, reason: 'SAMPLE_EXPIRED', evidence: null } : sample;
+  if (!result) return { ...reading, symbol, stale, marketTruth };
   const freshContext = <T extends { localAt: number }>(item: T | null) =>
     item && item.localAt <= now && now - item.localAt <= FUTURES_CONTEXT_MAX_AGE_MS ? item : null;
   const directionForecasts = Object.fromEntries(Object.entries(result.directionForecasts)
     .filter(([, forecast]) => !stale && forecast.targetAt > now));
-  return { ...reading, symbol, stale, result: { ...result, directionForecasts, marketContext: {
+  return { ...reading, symbol, stale, marketTruth, result: { ...result, directionForecasts, marketContext: {
     funding: freshContext(result.marketContext.funding), openInterest: freshContext(result.marketContext.openInterest),
   } } };
 }
@@ -149,6 +157,7 @@ export async function runDualResearchPass(
   stillCurrent: () => boolean = () => true,
   mintReader = fetchFinalizedMintObservations,
   fastReaders: FastReaders = {},
+  truthReader?: typeof sampleFuturesMarketTruth,
 ): Promise<DualResearchRuntimeStatus> {
   if (!Number.isSafeInteger(now) || now <= 0) throw new Error('INVALID_DUAL_RESEARCH_TIME');
   if (running || process.env.MIA_DUAL_RESEARCH === '0' || !stillCurrent()) return dualResearchStatus(now);
@@ -209,20 +218,37 @@ export async function runDualResearchPass(
       nextSymbol = (nextSymbol + 1) % FUTURES_RESEARCH_SYMBOLS.length;
       deepAttemptAt = now;
       const previous = deepReading(symbol);
+      // Independent bounded public sample; never assign its newer timestamps to
+      // the earlier closed-candle hypothesis. Failures do not stop REST research.
+      const truth = truthReader ?? (!config.offline ? sampleFuturesMarketTruth : undefined);
+      const sampling = truth ? Promise.resolve().then(() => truth(symbol, stillCurrent)).catch(() => null)
+        : Promise.resolve(null);
+      const reading = (async () => {
+        try { return { ok: true as const, value: await reader(symbol, now - 2000) }; }
+        catch (error) { return { ok: false as const, error }; }
+      })();
+      const [rest, sample] = await Promise.all([reading, sampling]);
+      const finishedAt = observedNow();
+      const marketTruth = sample && sample.symbol === symbol && sample.tradingAuthority === false &&
+        sample.source === 'binance-usdm-public-stream-sample' && Number.isSafeInteger(sample.startedAt) &&
+        Number.isSafeInteger(sample.observedAt) && sample.startedAt >= now &&
+        sample.observedAt >= sample.startedAt && sample.observedAt <= finishedAt &&
+        Number.isSafeInteger(sample.expiresAt) ? sample : null;
       try {
-        const snapshot = await reader(symbol, now - 2000);
+        if (!rest.ok) throw rest.error;
+        const snapshot = rest.value;
         if (stillCurrent()) {
           // Reject a response from the wrong instrument or an impossible future snapshot.
           if (snapshot.symbol !== symbol || snapshot.asOf > now || snapshot.asOf <= 0)
             throw new Error('FUTURES_SNAPSHOT_IDENTITY_MISMATCH');
           const result = reconstructDeepFuturesResearch(snapshot);
-          deepReadings.set(symbol, { result, attemptAt: now, successAt: now, error: null, consecutiveFailures: 0 });
+          deepReadings.set(symbol, { result, attemptAt: now, successAt: now, error: null, consecutiveFailures: 0, marketTruth });
           latestDeepSymbol = symbol;
         }
       } catch (error: unknown) {
         // A failed refresh invalidates only this instrument's current evidence.
         if (stillCurrent()) {
-          deepReadings.set(symbol, { ...previous, attemptAt: now, result: null,
+          deepReadings.set(symbol, { ...previous, attemptAt: now, result: null, marketTruth,
             error: String(error instanceof Error ? error.message : error).slice(0, 200),
             consecutiveFailures: previous.consecutiveFailures + 1,
           });

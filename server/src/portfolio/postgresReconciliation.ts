@@ -31,7 +31,8 @@ export class PostgresPaperReconciliation {
         cashUnits: postgresInteger(cash.s), unitsMissing: count(cash.missing), unitsDivergence: count(cash.diverged),
         mismatchedClosedPositions: count(mismatched.n), orphanPrincipalEntries: count(orphans.n),
       });
-      const fillEvidenceMismatches = count(fillEvidence.n);
+      const positions = (await query(`SELECT n::text FROM (${sql.positionEvidence}) t`, [PAPER_ACCOUNT, PAPER_ACCOUNT]))[0];
+      const fillEvidenceMismatches = count(fillEvidence.n) + count(positions.n);
       return { ok: ledger.ok && fillEvidenceMismatches === 0, ledger, fillEvidenceMismatches };
     });
   }

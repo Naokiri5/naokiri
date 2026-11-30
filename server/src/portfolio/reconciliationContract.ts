@@ -48,6 +48,29 @@ export function reconciliationQueries(dialect: 'sqlite' | 'postgres') {
           OR (o.side='SELL' AND (le.sell_count=0 OR le.buy_count<>0 OR ABS(le.sells-fl.principal) > ${MONEY_TOLERANCE}))
           OR o.side NOT IN ('BUY','SELL')))
         OR (o.status<>'FILLED' AND (fl.c IS NOT NULL OR o.filled_qty<>0 OR le.ref IS NOT NULL)))`,
+    // Position sums use the per-order quantities, prices and fees already checked
+    // against fills above. This independently detects coordinated position/stop
+    // tampering and open realized PnL corruption without a second financial writer.
+    positionEvidence: `SELECT COUNT(*) n FROM positions pos
+      LEFT JOIN (SELECT position_id, account, instrument,
+        COUNT(CASE WHEN side='BUY' THEN 1 END) buy_count,
+        SUM(CASE WHEN side='BUY' THEN filled_qty ELSE 0 END) bought,
+        SUM(CASE WHEN side='SELL' THEN filled_qty ELSE 0 END) sold,
+        SUM(CASE WHEN side='BUY' THEN filled_qty*avg_price ELSE 0 END) cost,
+        SUM(CASE WHEN side='SELL' THEN filled_qty*avg_price ELSE 0 END) proceeds,
+        SUM(fees) fees FROM orders WHERE account=${p} AND status='FILLED'
+        GROUP BY position_id,account,instrument) o
+        ON o.position_id=pos.id AND o.account=pos.account AND o.instrument=pos.instrument
+      WHERE pos.account=${q} AND (
+        o.buy_count IS NULL OR o.buy_count<>1 OR pos.direction<>'LONG'
+        OR pos.status NOT IN ('OPEN','CLOSED') OR pos.entry_price<=0 OR pos.fees<0
+        OR (pos.status='OPEN' AND pos.qty<=0) OR (pos.status='CLOSED' AND pos.qty<>0)
+        OR o.bought<=0 OR o.sold<0 OR o.sold>o.bought+0.000000001*${max}(1,o.bought)
+        OR ABS(o.bought-o.sold-pos.qty)>0.000000001*${max}(1,o.bought)
+        OR ABS(o.cost-o.bought*pos.entry_price)>${MONEY_TOLERANCE}
+        OR ABS(o.fees-pos.fees)>${MONEY_TOLERANCE}
+        OR ABS(o.proceeds-o.sold*pos.entry_price-o.fees-pos.realized_pnl)>${MONEY_TOLERANCE})`,
+
   };
 }
 

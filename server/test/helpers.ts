@@ -34,12 +34,12 @@ export function seedBacktestFixture(strategyId = STRATEGIES[0].id, options: { qu
       regime: 'TREND_UP', segment: 'OOS', bars: 1, mfe: Math.max(r, 0), mae: Math.min(r, 0), costR: 0.05 };
   });
   const result: BtResult = {
-    strategyId, strategyVersion: strategy.version, ...(options.legacy ? {} : { modelVersion: options.modelVersion ?? BACKTEST_MODEL_VERSION }), instrument: 'crypto:fixture:SYNTHETIC', interval: strategy.interval,
+    strategyId, strategyVersion: strategy.version, ...(options.legacy ? {} : { modelVersion: options.modelVersion ?? BACKTEST_MODEL_VERSION }), instrument: options.instrument ?? (options.qualifying === false ? 'crypto:fixture:WEAK' : 'crypto:fixture:SYNTHETIC'), interval: strategy.interval,
     bars: 500, from: 0, to: 2 * count + 1, splitAt: 1, costs: { feeRate: 0.001, slippageBps: 3, spreadBps: 2 },
     inSample: stats([]), outOfSample: stats(trades), all: stats(trades), trades, equityR: trades.map((t) => t.r),
     warnings: ['Synthetic test fixture — not market data or performance evidence'],
   };
-  run('INSERT INTO backtests(id,strategy_id,created_at,instrument,interval,result) VALUES (?,?,?,?,?,?)', options.id ?? `bt_fixture_${strategyId}_${count}`, strategyId, Date.now(), options.instrument ?? (options.qualifying === false ? 'crypto:fixture:WEAK' : result.instrument), strategy.interval, J(result));
+  run('INSERT INTO backtests(id,strategy_id,created_at,instrument,interval,result) VALUES (?,?,?,?,?,?)', options.id ?? `bt_fixture_${strategyId}_${count}`, strategyId, Date.now(), result.instrument, strategy.interval, J(result));
 }
 /**
  * Put every strategy in PAPER the way tests need it: a PAPER strategy only trades while its evidence qualifies (risk

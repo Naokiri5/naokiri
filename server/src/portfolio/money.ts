@@ -41,6 +41,30 @@ export function toUnits(amount: number): number {
   return negative && n !== 0 ? -n : n;
 }
 
+/** An owner cap may be more precise than one cash unit; never round it upward. */
+export function floorPositiveCashUnits(amount: number): number {
+  if (!Number.isFinite(amount) || amount < 0) throw new Error('MONEY_INVALID_CEILING');
+  const { digits, scale } = decimalParts(amount);
+  const units = scale <= USDT_SCALE ? digits * 10n ** BigInt(USDT_SCALE - scale)
+    : digits / 10n ** BigInt(scale - USDT_SCALE);
+  return checkedUnits(units);
+}
+
+/** Exact decimal representation of the stored, round-trip JS quantity, not a floating-point multiplication. */
+export function quantityAtoms(quantity: number): bigint {
+  if (!Number.isFinite(quantity) || quantity < 0) throw new Error('INVALID_POSITION_QUANTITY');
+  const { digits, scale } = decimalParts(quantity);
+  if (scale > 18) throw new Error('UNSUPPORTED_POSITION_PRECISION');
+  return digits * 10n ** BigInt(18 - scale);
+}
+
+/** Round a non-negative rational to a cash unit, half-even, for cumulative cost basis allocation. */
+export function roundedUnitRatio(numerator: bigint, denominator: bigint): bigint {
+  if (numerator < 0n || denominator <= 0n) throw new Error('INVALID_COST_RATIO');
+  const units = numerator / denominator, twice = 2n * (numerator % denominator);
+  return twice > denominator || (twice === denominator && units % 2n !== 0n) ? units + 1n : units;
+}
+
 /** Convert units back to a USDT number (nearest double of the exact decimal). */
 export function fromUnits(units: number): number {
   if (!Number.isSafeInteger(units)) throw new Error(`MONEY_INVALID_UNITS: ${String(units)}`);

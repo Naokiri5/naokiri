@@ -219,7 +219,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     run('DELETE FROM fills WHERE order_id=?', exitOrder);
     expect(reconcile().ok).toBe(true); // ledger and positions alone cannot see it
     expect(fillEvidenceMismatches()).toBe(1);
-    expect(g05()).toMatchObject({ status: 'FAIL', evidence: expect.stringContaining('1 filled order(s) without matching fill') });
+    expect(g05()).toMatchObject({ status: 'FAIL', evidence: expect.stringContaining('1 fill/position evidence discrepancies') });
   });
   it('detects a mismatched principal debit on an open position even when the ledger units and fees agree', () => {
     const entry = submitEntry(report(id, last), 'bot');
@@ -229,6 +229,25 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     run("UPDATE ledger_entries SET amount=amount-1, amount_units=amount_units-100000000 WHERE ref=? AND kind='BUY'", entry.orderId!);
     expect(reconcile().ok).toBe(true);
     expect(fillEvidenceMismatches()).toBe(1);
+  });
+  it('detects open-position quantity and realized-loss tampering independently of the matching stop', () => {
+    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    const p = openPositions()[0];
+    expect(fillEvidenceMismatches()).toBe(0);
+    run('UPDATE positions SET qty=qty/2 WHERE id=?', p.id);
+    run("UPDATE orders SET qty=qty/2 WHERE position_id=? AND status='ACTIVE'", p.id);
+    expect(reconcile().ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(1);
+    run('UPDATE positions SET qty=?, realized_pnl=realized_pnl+1 WHERE id=?', p.qty, p.id);
+    run("UPDATE orders SET qty=? WHERE position_id=? AND status='ACTIVE'", p.qty, p.id);
+    expect(fillEvidenceMismatches()).toBe(1);
+    run('UPDATE positions SET realized_pnl=? WHERE id=?', p.realized_pnl, p.id);
+    expect(fillEvidenceMismatches()).toBe(0);
+    expect(executeExit(p.id, p.qty / 2, 'TEST')?.qty).toBeGreaterThan(0);
+    expect(fillEvidenceMismatches()).toBe(0);
+    const remainder = openPositions()[0];
+    expect(executeExit(p.id, remainder.qty, 'TEST')?.closed).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(0);
   });
   it('flags an unlinked trade fee, while deposits stay unlinked by design', () => {
     expect(reconcile().ok).toBe(true); // the 10,000 deposit has no order link

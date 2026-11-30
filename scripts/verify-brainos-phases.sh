@@ -60,7 +60,8 @@ fi
       --reporter=default --reporter=json --outputFile.json="$WORK/logs/p0-$seed.json" \
       test/runtime-shutdown.test.ts test/brainos-wal-audit.test.ts test/oms.test.ts test/ops-lease-hardening.test.ts \
       test/oms-notional-backstop.test.ts test/paper-allocation.test.ts test/trading-mandate.test.ts \
-      test/ops-readiness.test.ts test/qci.test.ts \
+      test/ops-readiness.test.ts test/qci.test.ts test/qualification.test.ts \
+      test/binance-futures-market-truth.test.ts test/dual-runtime.test.ts \
       test/brainos71-internal-processes.test.ts test/brainos7-authority.audit.test.ts test/stream-shutdown.test.ts
   done
 )

@@ -47,7 +47,7 @@ export interface PaperSpotSessionPreflight {
   state: BrainosSessionState;
   checks: PreflightCheck[];
   /** The persisted mandate of the current or most recent session; null before the first mandate. */
-  mandate: (TradingMandate & { openExposure: number; realizedLoss: number; capitalInUse: number; expired: boolean }) | null;
+  mandate: (TradingMandate & { openExposure: number | null; realizedLoss: number | null; capitalInUse: number | null; verified: boolean; expired: boolean }) | null;
   /** Bounds for a new authorization, from the paper ledger at check time. */
   authorization: { maxCapital: number; minDurationHours: number; maxDurationHours: number };
 }
@@ -181,7 +181,10 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
   const paperMode = control.mode === 'PAPER' || control.mode === 'APPROVAL';
   const controlsReady = paperMode && !control.emergency && !control.pausedNewOrders;
   const session = durableSessionStatus();
-  const activeDenial = state === 'RUNNING' ? paperSpotEntryDenial(lease, at) : null;
+  const mandate = session ? sessionMandate(session) : null;
+  const capital = mandate ? mandateCapitalInUse(mandate, at) : null;
+  const activeDenial = state === 'RUNNING'
+    ? paperSpotEntryDenial(lease, at) ?? (capital?.verified ? null : 'MANDATE_CAPITAL_UNVERIFIABLE') : null;
   const leaseDetail = activeDenial && MANDATE_DENIAL_DETAIL[activeDenial] ? MANDATE_DENIAL_DETAIL[activeDenial]
     : activeDenial === 'SESSION_OWNER_CONTROL_CHANGED'
     ? 'Paper controls changed after authorization. Close the session and authorize a new one.'
@@ -205,7 +208,6 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
         : state === 'CLOSING_DRAINING_ENTRIES' ? 'Entry authority is revoked while positions and orders are reconciled.'
           : 'Close the existing session before starting a new one.' },
   ];
-  const mandate = session ? sessionMandate(session) : null;
   const ledger = reconcile();
   const openExposure = openPaperExposure();
   return {
@@ -213,7 +215,7 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
     canClose: state !== 'CLOSED' && !(state === 'EMERGENCY_KILL_SWITCH' && control.emergency),
     state,
     checks,
-    mandate: mandate ? { ...mandate, ...mandateCapitalInUse(mandate), expired: at >= mandate.expires_at } : null,
+    mandate: mandate && capital ? { ...mandate, ...capital, expired: at >= mandate.expires_at } : null,
     authorization: {
       maxCapital: Number.isFinite(ledger.cash) ? Math.max(0, ledger.cash + openExposure) : 0,
       minDurationHours: MANDATE_LIMITS.minDurationHours,

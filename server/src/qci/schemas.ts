@@ -44,8 +44,8 @@ export interface ConsensusRecord {
   schema_version: '1.0'; consensus_id: string; candidate_id: string; event_id: string; instrument_id: string; strategy_id: string;
   state: ConsensusState; reason_codes: string[];
   created_at: string; expires_at: string; analysis_ms: number;
-  /** v1 records predate support discounts; v2 scores measured-unreliable SUPPORT as ABSTAIN. */
-  method: { id: 'domain-capped-weighted-v1' | 'domain-capped-weighted-v2'; support_threshold: number; max_opposition: number; min_response_ratio: number; calibration: 'NOT_CALIBRATED' };
+  /** v1 records predate support discounts; v2 discounts measured-unreliable SUPPORT; v3 retains opposing fractions. */
+  method: { id: 'domain-capped-weighted-v1' | 'domain-capped-weighted-v2' | 'domain-capped-weighted-v3'; support_threshold: number; max_opposition: number; min_response_ratio: number; calibration: 'NOT_CALIBRATED' };
   workers: { eligible: number; responding: number; abstaining: number; failed: number; quarantined: number; rejected_packets: number };
   domains: { domain: string; groups: number; support: number; oppose: number; abstain: number; score: number | null; weight: number; required: boolean }[];
   dependency_groups: number;

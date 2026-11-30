@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { all, get, J, run } from '../src/db/db.js';
 import { updateControl } from '../src/core/mode.js';
 import type { DecisionReport } from '../src/decision/engine.js';
-import { decideApproval, monitorPositions, queueForApproval, submitEntry } from '../src/exec/oms.js';
+import { decideApproval, executeExit, monitorPositions, queueForApproval, submitEntry } from '../src/exec/oms.js';
 import { market } from '../src/market/store.js';
 import { acquireOrRenewLease, type LeaseFence } from '../src/ops/lease.js';
 import {
-  buildMandate, classifyEntryScope, mandateEntryDenial, openPaperExposure, realizedNetSince, strategyConfigVersion,
+  buildMandate, classifyEntryScope, mandateCapitalDenial, mandateCapitalInUse, mandateEntryDenial, openPaperExposure, realizedNetSince, strategyConfigVersion,
   type MandateColumns,
 } from '../src/ops/tradingMandate.js';
+import { sessionCapitalUnits } from '../src/portfolio/sessionCapital.js';
 import { accountState, ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
@@ -128,6 +129,13 @@ describe('trading mandate entry verdicts', () => {
     expect(mandateEntryDenial(mandate(), at, { scope: 'BINANCE_SPOT', strategy: STRATEGY })).toBeNull();
   });
 
+  it('floors the owner ceiling and rejects a single excess cash unit', () => {
+    const m = mandate({ capital_ceiling: 100.000000009 });
+    expect(mandateCapitalDenial(m, 10_000_000_000, T)).toBeNull();
+    expect(mandateCapitalDenial(m, 10_000_000_001, T)).toMatch(/^MANDATE_CAPITAL_CEILING/);
+    expect(mandateCapitalDenial(m, NaN, T)).toBe('MANDATE_CAPITAL_UNVERIFIABLE');
+  });
+
   it('binds a mandate to the session start it was granted with', () => {
     // A reopen by any code version sets a new start, so a surviving mandate cannot authorize the new session.
     expect(mandateEntryDenial(mandate({ started_at: T + 5 }), T + 10)).toBe('SESSION_MANDATE_NOT_BOUND');
@@ -186,6 +194,45 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
     const next = submitEntry(report(otherId, otherLast), 'bot', undefined, engine);
     expect(next.ok).toBe(false);
     expect(next.reason).toMatch(/^MANDATE_CAPITAL_CEILING: open 0\.00 \+ realized loss \d+\.\d{2} \+ entry/);
+    expect(openPositions()).toHaveLength(0);
+  });
+
+  it('conserves integer cost basis across carry-in partial and final exits', () => {
+    const entry = submitEntry(report(id, last), 'bot', undefined, engine);
+    expect(entry.ok).toBe(true);
+    const p = openPositions()[0];
+    const buyUnits = -get<{ amount_units: number }>("SELECT amount_units FROM ledger_entries WHERE ref=? AND kind='BUY'", entry.orderId!)!.amount_units;
+    vi.setSystemTime(Date.now() + 1_000);
+    const since = Date.now();
+    seedSession(engine, { startedAt: since });
+    expect(sessionCapitalUnits(since)).toEqual({ openUnits: buyUnits, realizedUnits: 0 });
+    const sessionCash = () => get<{ units: number }>("SELECT SUM(amount_units) units FROM ledger_entries WHERE ts>=? AND kind IN ('SELL','FEE')", since)!.units;
+    setBook(id, last * 0.98);
+    expect(executeExit(p.id, p.qty / 2, 'TEST')).toBeTruthy();
+    const partial = sessionCapitalUnits(since);
+    expect(partial.openUnits).toBeGreaterThan(0);
+    expect(partial.openUnits).toBeLessThan(buyUnits);
+    expect(partial.realizedUnits).toBe(sessionCash() - (buyUnits - partial.openUnits));
+    vi.setSystemTime(Date.now() + 1_000);
+    setBook(id, last * 0.96);
+    expect(executeExit(p.id, openPositions()[0].qty, 'TEST')).toBeTruthy();
+    const closed = sessionCapitalUnits(since);
+    expect(closed).toEqual({ openUnits: 0, realizedUnits: sessionCash() - buyUnits });
+    expect(closed.realizedUnits).toBeLessThan(0);
+    run('UPDATE brainos_sessions SET capital_ceiling=?', -closed.realizedUnits / 1e8 + 1);
+    expect(submitEntry(report(otherId, otherLast), 'bot', undefined, engine).reason).toMatch(/^MANDATE_CAPITAL_CEILING/);
+  });
+
+  it('fails closed on inconsistent capital booking timestamps', () => {
+    seedSession(engine);
+    const entry = submitEntry(report(id, last), 'bot', undefined, engine);
+    expect(entry.ok).toBe(true);
+    const m = get<MandateColumns>('SELECT * FROM brainos_sessions')!;
+    run("UPDATE ledger_entries SET ts=ts+1 WHERE kind='BUY' AND ref=?", entry.orderId!);
+    expect(mandateCapitalInUse(m as Parameters<typeof mandateCapitalInUse>[0])).toMatchObject({ verified: false, capitalInUse: null });
+    expect(mandateCapitalDenial(m, 1)).toBe('MANDATE_CAPITAL_UNVERIFIABLE');
+    setBook(id, last * 0.96);
+    monitorPositions(undefined, engine);
     expect(openPositions()).toHaveLength(0);
   });
 

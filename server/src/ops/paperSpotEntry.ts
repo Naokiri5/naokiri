@@ -52,8 +52,8 @@ export function paperSpotEntryDenial(fence: LeaseFence | null, at: number, entry
  * Authorized-capital check for an entry whose actual cost (fill notional plus fees) is known. Call inside the
  * OMS write transaction after `paperSpotEntryDenial` has passed.
  */
-export function paperSpotCapitalDenial(entryCost: number): string | null {
+export function paperSpotCapitalDenial(entryCostUnits: number, at: number): string | null {
   const session = durableSessionStatus();
   if (!session) return config.offline ? null : 'PAPER_SPOT_SESSION_REQUIRED';
-  return mandateCapitalDenial(session, entryCost);
+  return mandateCapitalDenial(session, entryCostUnits, at);
 }

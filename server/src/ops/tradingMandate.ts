@@ -1,6 +1,8 @@
 import { get } from '../db/db.js';
 import { STRATEGIES } from '../lab/strategies.js';
 import { market } from '../market/store.js';
+import { sessionCapitalUnits } from '../portfolio/sessionCapital.js';
+import { checkedUnits, floorPositiveCashUnits, fromUnits } from '../portfolio/money.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { currentPolicy } from '../risk/policy.js';
 
@@ -100,35 +102,34 @@ export function openPaperExposure(): number {
   )?.exposure ?? 0;
 }
 
-/** Net realized result, fees included, of every position opened since `since` (open or closed). */
+/** Net realized units from session-era fills, including carry-in exits; deposits excluded. */
 export function realizedNetSince(since: number): number {
-  return get<{ net: number | null }>(
-    'SELECT SUM(realized_pnl) net FROM positions WHERE account=? AND opened_at>=?', PAPER_ACCOUNT, since,
-  )?.net ?? 0;
+  return fromUnits(sessionCapitalUnits(since).realizedUnits);
 }
 
-/**
- * Capital the mandate has consumed: all open cost basis plus net losses realized by positions opened under it.
- * Gains offset losses, so a profitable session can redeploy them; losses can never exceed the ceiling.
- */
-export function mandateCapitalInUse(mandate: TradingMandate) {
-  const openExposure = openPaperExposure();
-  const realizedLoss = Math.max(0, -realizedNetSince(mandate.authorized_at));
-  return { openExposure, realizedLoss, capitalInUse: openExposure + realizedLoss };
+/** Display the exact ledger-backed mandate projection; never render an unknown balance as zero. */
+export function mandateCapitalInUse(mandate: TradingMandate, at = Date.now()) {
+  try {
+    const { openUnits, realizedUnits } = sessionCapitalUnits(mandate.authorized_at, at);
+    const loss = Math.max(0, -realizedUnits);
+    const capital = checkedUnits(BigInt(openUnits) + BigInt(loss));
+    return { openExposure: fromUnits(openUnits), realizedLoss: fromUnits(loss), capitalInUse: fromUnits(capital), verified: true };
+  } catch {
+    return { openExposure: null, realizedLoss: null, capitalInUse: null, verified: false };
+  }
 }
 
-/**
- * Capital ceiling check for an entry whose actual cost (fill notional + fees) is known. Call it inside the OMS
- * write transaction so concurrent entries cannot jointly exceed the authorized capital.
- */
-export function mandateCapitalDenial(columns: MandateColumns, entryCost: number): string | null {
+/** Exact BUY + FEE units at the incumbent OMS write boundary. No float epsilon on owner limits. */
+export function mandateCapitalDenial(columns: MandateColumns, entryCostUnits: number, at = Date.now()): string | null {
   const mandate = completeMandate(columns);
   if (!mandate) return 'SESSION_MANDATE_MISSING';
-  const { openExposure, realizedLoss, capitalInUse } = mandateCapitalInUse(mandate);
-  if (!Number.isFinite(capitalInUse) || openExposure < 0 || !Number.isFinite(entryCost) || entryCost <= 0)
-    return 'MANDATE_CAPITAL_UNVERIFIABLE';
-  if (capitalInUse + entryCost > mandate.capital_ceiling + 1e-9) {
-    return `MANDATE_CAPITAL_CEILING: open ${openExposure.toFixed(2)} + realized loss ${realizedLoss.toFixed(2)} + entry ${entryCost.toFixed(2)} exceeds authorized ${mandate.capital_ceiling.toFixed(2)}`;
-  }
-  return null;
+  try {
+    const { openUnits, realizedUnits } = sessionCapitalUnits(mandate.authorized_at, at);
+    const loss = Math.max(0, -realizedUnits);
+    if (checkedUnits(entryCostUnits) <= 0) return 'MANDATE_CAPITAL_UNVERIFIABLE';
+    const ceiling = floorPositiveCashUnits(mandate.capital_ceiling);
+    if (BigInt(openUnits) + BigInt(loss) + BigInt(entryCostUnits) > BigInt(ceiling))
+      return `MANDATE_CAPITAL_CEILING: open ${fromUnits(openUnits).toFixed(2)} + realized loss ${fromUnits(loss).toFixed(2)} + entry ${fromUnits(entryCostUnits).toFixed(2)} exceeds authorized ${mandate.capital_ceiling.toFixed(2)}`;
+    return null;
+  } catch { return 'MANDATE_CAPITAL_UNVERIFIABLE'; }
 }

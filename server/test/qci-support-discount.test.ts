@@ -50,7 +50,7 @@ describe('QCI support discount', () => {
     expect(baseline.support_discounts).toEqual([]);
     setSetting(SUPPORT_DISCOUNT_KEY, discountAll());
     const rec = await runConsensus(buildContext(candidate(inst.id, last)));
-    expect(rec.method.id).toBe('domain-capped-weighted-v2');
+    expect(rec.method.id).toBe('domain-capped-weighted-v3');
     expect(rec.weighted_support).toBeLessThanOrEqual(baseline.weighted_support);
     const mandatory = new Set(WORKERS.filter(w => w.mandatory).map(w => w.id));
     expect(rec.support_discounts!.every(d => !mandatory.has(d.worker_id))).toBe(true);

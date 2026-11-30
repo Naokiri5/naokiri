@@ -23,6 +23,17 @@ describe('strategy qualification verdict', () => {
     expect(q.metrics!.breakevenExtraCostR).toBeCloseTo(0.5, 12);
   });
 
+  it('returns NOT_QUALIFIED rather than throwing or accepting malformed quantitative evidence', () => {
+    const invalid = [
+      evidence(cohort(60).map((t, i) => i === 0 ? { ...t, r: NaN } : t)),
+      evidence(cohort(60), { runOosR: [[1, Infinity]] }),
+      evidence(cohort(60).map((t, i) => i === 0 ? { ...t, entryT: 100, exitT: 10 } : t)),
+      evidence(cohort(60).map((t, i) => i === 0 ? { ...t, r: Number.MAX_VALUE } : t)),
+    ];
+    for (const input of invalid)
+      expect(qualifyEvidence(input)).toMatchObject({ verdict: 'NOT_QUALIFIED', reasons: ['INVALID_EVIDENCE'], metrics: null });
+  });
+
   it('refuses without a backtest', () => {
     expect(qualifyEvidence(null)).toMatchObject({ verdict: 'NOT_QUALIFIED', reasons: ['NO_BACKTEST'], metrics: null });
     expect(qualifyEvidence(evidence([]))).toMatchObject({ reasons: ['NO_BACKTEST'] });
@@ -192,6 +203,20 @@ describe('qualification rulebook gates (Q6-Q10)', () => {
 
 describe('Strategy Lab qualification and PAPER promotion', () => {
   const id = STRATEGIES[0].id;
+
+  it('invalidates a cached qualification when the stored result changes without an id or timestamp change', () => {
+    freshDb(false);
+    seedBacktestFixture(id);
+    expect(strategyQualification(id).verdict).toBe('QUALIFIED');
+    const row = get<{ id: string; result: string }>('SELECT id,result FROM backtests WHERE strategy_id=?', id)!;
+    const data = P<{ trades: BtTrade[] }>(row.result);
+    run('UPDATE backtests SET result=? WHERE id=?', J({ ...data, trades: data.trades.map(t => ({ ...t, r: -2 })) }), row.id);
+    expect(strategyQualification(id).verdict).toBe('NOT_QUALIFIED');
+    run('UPDATE backtests SET result=? WHERE id=?', '{broken', row.id);
+    expect(strategyQualification(id)).toMatchObject({ verdict: 'NOT_QUALIFIED', reasons: ['INVALID_EVIDENCE'], metrics: null });
+    run('UPDATE backtests SET result=? WHERE id=?', row.result, row.id);
+    expect(strategyQualification(id).verdict).toBe('QUALIFIED');
+  });
 
   it('counts each distinct stored configuration of the current version as one trial', () => {
     freshDb(false);

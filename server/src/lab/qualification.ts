@@ -26,7 +26,7 @@ export const QUALIFICATION_RULES = Object.freeze({
 });
 
 export type QualificationReason =
-  | 'NO_BACKTEST' | 'LEGACY_FILL_MODEL' | 'INSUFFICIENT_SAMPLE' | 'NON_POSITIVE_EXPECTANCY'
+  | 'INVALID_EVIDENCE' | 'NO_BACKTEST' | 'LEGACY_FILL_MODEL' | 'INSUFFICIENT_SAMPLE' | 'NON_POSITIVE_EXPECTANCY'
   | 'EXPECTANCY_NOT_SIGNIFICANT' | 'DEFLATED_SHARPE_TOO_LOW'
   | 'PROFIT_FACTOR_TOO_LOW' | 'DRAWDOWN_TOO_LARGE' | 'PERIOD_INCONSISTENT' | 'COST_STRESS_FAILED';
 
@@ -73,6 +73,7 @@ const LIMITATIONS = Object.freeze([
 ]);
 const report = (reasons: QualificationReason[], strategyVersion: string | null, metrics: QualificationReport['metrics'] = null): QualificationReport =>
   ({ verdict: reasons.length ? 'NOT_QUALIFIED' : 'QUALIFIED', reasons, strategyVersion, metrics, rules: QUALIFICATION_RULES, limitations: LIMITATIONS, automaticPromotion: false, liveAuthority: false });
+export const invalidQualificationEvidence = (version: string | null) => report(['INVALID_EVIDENCE'], version);
 
 /**
  * Variance of Sharpe across trials: the cross-sectional variance of the trials' OOS Sharpe ratios (as in the DSR paper)
@@ -81,7 +82,10 @@ const report = (reasons: QualificationReason[], strategyVersion: string | null, 
  */
 function sharpeVariance(evidence: QualificationEvidence, moments: ReturnType<typeof returnMoments>) {
   const floor = sharpeEstimatorVariance(moments.sharpe, moments.n, moments.skewness, moments.kurtosis);
-  const runSharpes = evidence.runOosR.filter((r) => r.length >= 2).map((r) => returnMoments(r).sharpe);
+  const trialMoments = evidence.runOosR.filter((r) => r.length >= 2).map(returnMoments);
+  if (trialMoments.some(m => !Object.values(m).every(Number.isFinite)))
+    return { variance: Number.NaN, source: 'ESTIMATOR' as const };
+  const runSharpes = trialMoments.map(m => m.sharpe);
   if (runSharpes.length >= 2) {
     const mean = runSharpes.reduce((s, v) => s + v, 0) / runSharpes.length;
     const cross = runSharpes.reduce((s, v) => s + (v - mean) ** 2, 0) / (runSharpes.length - 1);
@@ -106,8 +110,17 @@ function costStress(trades: readonly BtTrade[]): { mean: number; lower: number }
 }
 
 export function qualifyEvidence(evidence: QualificationEvidence | null): QualificationReport {
+  if (evidence && !Array.isArray(evidence.trades)) return invalidQualificationEvidence(evidence.strategyVersion);
   if (!evidence || !evidence.trades.length) {
     return report([evidence?.otherModelRuns ? 'LEGACY_FILL_MODEL' : 'NO_BACKTEST'], evidence?.strategyVersion ?? null);
+  }
+  // Stored backtests are data, not a trusted statistical certificate.
+  // Reject malformed returns and impossible clocks before attempting moments.
+  if (!Number.isSafeInteger(evidence.instruments) || evidence.instruments <= 0 ||
+      !evidence.trades.every(t => t && t.segment === 'OOS' && Number.isFinite(t.r) &&
+        Number.isSafeInteger(t.entryT) && Number.isSafeInteger(t.exitT) && t.entryT >= 0 && t.exitT >= t.entryT) ||
+      !Array.isArray(evidence.runOosR) || !evidence.runOosR.every(r => Array.isArray(r) && r.every(Number.isFinite))) {
+    return report(['INVALID_EVIDENCE'], evidence.strategyVersion);
   }
   const reasons: QualificationReason[] = [];
   if (evidence.modelVersion !== BACKTEST_MODEL_VERSION) reasons.push('LEGACY_FILL_MODEL');
@@ -116,10 +129,15 @@ export function qualifyEvidence(evidence: QualificationEvidence | null): Qualifi
   if (rs.length < 2) return report(reasons.length ? reasons : ['INSUFFICIENT_SAMPLE'], evidence.strategyVersion);
 
   const moments = returnMoments(rs);
+  if (!Object.values(moments).every(Number.isFinite)) return report(['INVALID_EVIDENCE'], evidence.strategyVersion);
   const lower = moments.mean - QUALIFICATION_RULES.confidenceZ * moments.sd / Math.sqrt(moments.n);
   const trials = Math.max(1, evidence.runOosR.length);
   const variance = sharpeVariance(evidence, moments);
+  if (!Number.isFinite(variance.variance) || !Number.isFinite(lower))
+    return report(['INVALID_EVIDENCE'], evidence.strategyVersion);
   const { dsr, benchmark } = deflatedSharpe({ sharpe: moments.sharpe, n: moments.n, skewness: moments.skewness, kurtosis: moments.kurtosis, trials, sharpeVariance: variance.variance });
+  if (!Number.isFinite(dsr) || !Number.isFinite(benchmark))
+    return report(['INVALID_EVIDENCE'], evidence.strategyVersion);
   if (!(moments.mean > 0)) reasons.push('NON_POSITIVE_EXPECTANCY');
   else if (!(lower > 0)) reasons.push('EXPECTANCY_NOT_SIGNIFICANT');
   if (!(dsr >= QUALIFICATION_RULES.minDeflatedSharpe)) reasons.push('DEFLATED_SHARPE_TOO_LOW');

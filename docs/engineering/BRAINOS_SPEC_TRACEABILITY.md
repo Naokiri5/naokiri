@@ -262,3 +262,34 @@ The requested 72-hour soak is an intermediate certification gate, not a
 replacement for the stricter existing requirement. No direct LIVE exposure,
 wallet signing authority, production release, plan upgrade or retired-host
 changes.
+
+## 2026-11-30 — quantitative intelligence / financial integrity increment (PR #140)
+
+Baseline: `6891ced`, including its BrainOS 7.1 cognitive foundation. The
+20 QIF, quantitative module, fault-injection and BrainOS briefs are treated
+as requirements, not replacement sources. No parallel OMS, risk gate,
+feature fabric, QCI coordinator, accounting write path or deployment target.
+
+| Brief / phase | Implemented in the incumbent owner | Verification and boundary |
+|---|---|---|
+| CP02 / CP04 P0 | The existing OMS now compares exact separately booked BUY + FEE cash units to the owner ceiling, rounded down. The session projection reconstructs cumulative cost basis from canonical principal and fee postings, including carry-in exits and session-era fees, with exact integer cash conservation across partial and final exits. The same projection informs the UI, which reports unverified rather than zero on failure. | `trading-mandate.test.ts`; immutable quantity atoms at original booking are not yet available, so allocation uses the existing round-trip quantity and reconciliation tolerance. The shared PG financial transaction port and durable reservation lifecycle are still absent. |
+| CP02 / financial reconciliation | Shared SQLite and PG read-side reconciliation now checks position quantity, entry price/cost, fee and realized PnL conservation against the filled-order evidence. Stop quantity alone cannot conceal position tampering. | `oms.test.ts`, `brainos-paper-flow.test.ts`; not external settlement reconciliation or independent production PG writer certification. |
+| QIF Phase 01 / Binance market truth, CVD | Existing fenced DEEP research pass performs a bounded 5.5-second public USD-M snapshot + diff-depth/aggregate-trade sample for the same rotating approved symbol. It applies Binance's routed public/market sockets, strict snapshot bridge and previous-update continuity, bounded exact 1e9 trade-bar ingestion, expiry and lease cancellation. Uses the incumbent TradeBarBuilder; observations are distinct from the candle hypothesis and cannot become an executable book or supply order authority. | `binance-futures-market-truth.test.ts`, `dual-runtime.test.ts`, `trade-bars.test.ts`. Fake transport faults and finalized deltas are tested. Not a continuously synchronized L2 feed, session CVD, real provider connectivity certification or full hot feature fabric. |
+| QIF Phase 02 / indicator and feature fabric | Preserve the existing indicator, FLIN, feature, trade-bar and volume owners rather than import a second typed-array fabric. | Per-strategy versioned feature masks, complete warm-up/source mapping, remaining indicator coverage and measured latency remain open. |
+| QIF Phase 03 / domain-capped QCI | Existing coordinator v1.4 / method v3 preserves within-domain opposing evidence under the same group and domain caps. No increase in positive support or change to veto/expiry authority. | `qci.test.ts`, `qci-support-discount.test.ts`. No independent consensus or synthetic confidence. |
+| QIF Phase 04 / calibrated expected edge | Existing qualification path binds its cached verdict to content of the same ordered evidence rows it evaluates, checks current-model identity/shape and denies invalid or nonfinite statistics. Retains DITAS, cost stress and conservative lower-bound gates. | `qualification.test.ts`; hash cost has not been profiled under a production-sized Lab database; no certified prospective edge, CPCV or real-data strategy promotion. |
+| CP03 / CP05 futures liquidation, reservations, REFLEX and faults | Keep incumbent risk/loss limits, independent protective exit lane, durable mandate and cognitive foundation. Extending these to actual leveraged futures or ambiguous venue submissions requires an authoritative futures lifecycle and shared durable financial writer; no alternate route is introduced. | Unimplemented: venue-client-ID submission/quarantine, margin/maintenance/liquidation, funded futures simulator, production PG writer, independently hosted REFLEX, measured latency and hosted fault/soak certification. |
+
+The existing three-seed P0 runner now requires the new conservation,
+capital-boundary, evidence-integrity, stream-continuity and lease-loss tests.
+The public sample uses the exchange's official current
+[WebSocket routing](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams)
+and [local order book protocol](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/How-to-manage-a-local-order-book-correctly).
+No signed/private stream, order placement or deployment changes.
+
+**HOLD:** The PAPER spot path is operational under its existing mandate and
+protective authority. This increment does not certify autonomous funded
+FAST/DEEP execution or a hosted always-on bot. Continuous provider truth,
+strategy-specific masks and real-data qualification, durable shared PostgreSQL
+OMS/reservations, independent REFLEX runtime, actual Privy/Cloudflare/Vercel
+validation and prospective PAPER soak remain prerequisites. LIVE remains locked.
