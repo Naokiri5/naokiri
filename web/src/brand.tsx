@@ -37,15 +37,18 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   </svg>;
 }
 
+// V4 brand assets: approved silhouette and unchanged original custom wordmark artwork.
+const brand = '/brand/v4';
+
 export function MiaMark({ size = 36 }: { size?: number }) {
-  return <svg className="mia-mark" width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true" focusable="false">
-    <ellipse cx="18" cy="18" rx="15.7" ry="7.3" transform="rotate(-39 18 18)" stroke="currentColor" strokeWidth="1.4" opacity=".72" />
-    <ellipse cx="18" cy="18" rx="15.7" ry="7.3" transform="rotate(39 18 18)" stroke="currentColor" strokeWidth="1.4" />
-    <path d="M18 10.3 20.2 15.8 25.7 18 20.2 20.2 18 25.7 15.8 20.2 10.3 18 15.8 15.8 18 10.3Z" fill="currentColor" />
-    <circle cx="29" cy="8.1" r="2" fill="currentColor" />
-  </svg>;
+  return <img className="mia-mark mia-brand-v4" width={size} height={size}
+    src={`${brand}/emblem-white.svg`} alt="" aria-hidden="true" draggable={false} />;
 }
 
-export function MiaWordmark() {
-  return <span className="mia-wordmark"><MiaMark /><span>MIA<span className="mia-wordmark-point">.</span></span></span>;
+export function MiaWordmark({ primary = false }: { primary?: boolean }) {
+  if (primary) return <img className="mia-brand-v4 mia-primary-signature" src={`${brand}/logo-primary-white.svg`}
+    alt="MIA AI — Trading reimagined for the age of intelligence" width="158" height="59" draggable={false} />;
+  return <span className="mia-wordmark" role="img" aria-label="MIA AI">
+    <MiaMark /><span><img className="mia-brand-v4 mia-wordmark-art" src={`${brand}/wordmark-white.png`} alt="" width="80" height="16" draggable={false} /></span>
+  </span>;
 }
