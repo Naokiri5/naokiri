@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { walkBook, QUALITY_LIMITS } from '../src/market/quality.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 import { acquireOrRenewLease, type LeaseFence } from '../src/ops/lease.js';
+import { readiness } from '../src/ops/readiness.js';
 import { config } from '../src/config.js';
 import { evaluateRisk } from '../src/risk/gate.js';
 
@@ -393,6 +394,12 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     run("DELETE FROM orders WHERE client_order_id=?", `stop-${p.id}`);
+    const engine = { running: false, role: 'STOPPED' as const, startedAt: 0, lastTickerAt: 0,
+      lastScanAt: 0, lastMonitorAt: 0, monitorFailing: false };
+    expect(readiness(engine)).toMatchObject({ ready: false, checks: expect.arrayContaining([
+      { name: 'position protection', status: 'fail', detail: 'open paper positions have unverified protection' },
+    ]) });
+    expect(get('SELECT id FROM protection_incidents WHERE position_id=?', p.id)).toBeUndefined();
     const other = seedInstrument('SOLUSDT', { seed: 3 });
     const denied = evaluateRisk({ instrumentId: other.inst.id, strategyId: 'trend_pullback', side: 'buy',
       entryPrice: other.last, stopPrice: other.last * 0.97, idempotencyKey: 'missing-stop', traceId: 't' });

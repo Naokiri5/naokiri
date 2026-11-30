@@ -11,6 +11,7 @@ import { config } from '../src/config.js';
 import { updateControl } from '../src/core/mode.js';
 import { buildApp } from '../src/index.js';
 import { acquireOrRenewLease, currentLease, releaseLease } from '../src/ops/lease.js';
+import { seedProtectionCheckpoint } from './helpers.js';
 import { inspectLeaseWitness } from '../src/ops/leaseWitness.js';
 import {
   drainExpiredMandate, durableEntryPermission, durableSessionStatus, finishDurableClose,
@@ -56,7 +57,10 @@ function prepareSpotSession(leaseAt = NOW - 1) {
   acceptPolicy('owner', DEFAULT_POLICY);
   ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
   updateControl('owner', { mode: 'PAPER' });
-  return acquireOrRenewLease('engine', 'leader-a', 1_000, leaseAt)!;
+  const fence = acquireOrRenewLease('engine', 'leader-a', 1_000, leaseAt)!;
+  vi.setSystemTime(NOW);
+  seedProtectionCheckpoint(fence);
+  return fence;
 }
 
 function pendingApproval(id: string, at: number, venue = 'binance-paper') {
@@ -219,6 +223,19 @@ describe('durable Binance spot paper authorization', () => {
     expect(paperSpotEntryDenial(fence, NOW, NOW - 1)).toBe('ENTRY_EVIDENCE_OUTSIDE_SESSION');
     expect(paperSpotEntryDenial(fence, NOW, NOW + 1)).toBe('ENTRY_EVIDENCE_OUTSIDE_SESSION');
     expect(durableEntryPermission(engine, fence, NOW)).toMatchObject({ allowFastNewEntries: false, allowDeepNewEntries: false });
+  });
+
+  it('denies online entries while protection completion is unverified and resumes only after a completed attempt', () => {
+    const fence = prepareSpotSession();
+    openPaperSpotSession(engine, fence, MANDATE, NOW);
+    expect(paperSpotEntryDenial(fence, NOW)).toBeNull();
+    run("UPDATE brainos_lane_checkpoints SET state='FAILED' WHERE lane='protection'");
+    expect(paperSpotEntryDenial(fence, NOW)).toBe('SESSION_PROTECTION_UNVERIFIED');
+    expect(paperSpotSessionPreflight(engine, NOW).checks).toContainEqual(expect.objectContaining({
+      id: 'execution-lane', status: 'BLOCKED',
+    }));
+    seedProtectionCheckpoint(fence);
+    expect(paperSpotEntryDenial(fence, NOW)).toBeNull();
   });
 
   it('blocks a new lease generation from reusing a same-millisecond owner authorization', () => {

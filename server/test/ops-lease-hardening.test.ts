@@ -8,6 +8,7 @@ import { reconcile } from '../src/portfolio/calendar.js';
 import { all, get, run } from '../src/db/db.js';
 import { config } from '../src/config.js';
 import { currentLease, tryAcquireLease } from '../src/ops/lease.js';
+import { laneCheckpoint } from '../src/ops/laneCheckpoint.js';
 import { durableSessionStatus } from '../src/ops/durableSession.js';
 import { BRAINOS_SESSION_ID } from '../src/ops/paperSpotEntry.js';
 import { readiness, protectionIntervalMs, _resetWatchdog } from '../src/ops/readiness.js';
@@ -442,6 +443,58 @@ describe('engine lease hardening (additive to holdEngine)', () => {
     await _test.protectionLane();
     _test.onDecision(report(id, last));
     expect(count('fills')).toBe(1);
+  });
+
+  it('rejects invalid local heartbeats before dispatching automated orders', async () => {
+    await _test.protectionLane();
+    const completed = botStatus.lastMonitorAt;
+    for (const invalid of [0, NaN, Infinity, completed + 0.5, Date.now() + 60_000]) {
+      botStatus.lastMonitorAt = invalid;
+      _test.onDecision(report(id, last));
+    }
+    expect(oms.submitEntry).not.toHaveBeenCalled();
+    expect(count('fills')).toBe(0);
+    botStatus.lastMonitorAt = completed;
+    _test.onDecision(report(id, last));
+    expect(oms.submitEntry).toHaveBeenCalledOnce();
+    expect(count('fills')).toBe(1);
+  });
+
+  it('settles protective exits when checkpoint completion fails without certifying new exposure', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now(); vi.setSystemTime(now);
+    await _test.protectionLane();
+    const completed = botStatus.lastMonitorAt;
+    expect(oms.submitEntry(report(id, last), 'bot').ok).toBe(true);
+    vi.setSystemTime(now + 1_000);
+    setBook(id, last * 0.96);
+    run(`CREATE TEMP TRIGGER fail_protection_completion BEFORE UPDATE ON brainos_lane_checkpoints
+      WHEN NEW.lane='protection' AND NEW.state IN ('COMPLETED','FAILED')
+      BEGIN SELECT RAISE(ABORT, 'fixture checkpoint completion failure'); END`);
+    try {
+      await _test.protectionLane();
+      expect(openPositions()).toHaveLength(0);
+      expect(reconcile().ok).toBe(true);
+      expect(laneCheckpoint('protection')?.state).toBe('RUNNING');
+      expect(botStatus.lastMonitorAt).toBe(completed);
+      expect(botStatus.monitorFailing).toBe(true);
+      vi.mocked(oms.submitEntry).mockClear();
+      _test.onDecision(report(id, last));
+      expect(oms.submitEntry).not.toHaveBeenCalled();
+    } finally { run('DROP TRIGGER fail_protection_completion'); }
+    // The ambiguous attempt is not replayed or relabelled as completed.
+    await _test.protectionLane();
+    expect(oms.monitorPositions).toHaveBeenCalledTimes(3);
+    expect(laneCheckpoint('protection')?.state).toBe('RUNNING');
+    expect(botStatus.monitorFailing).toBe(true);
+    const previous = currentLease(ENGINE_LEASE)!;
+    vi.setSystemTime(previous.expires_at + 1);
+    await _test.protectionLane();
+    expect(currentLease(ENGINE_LEASE)!.epoch).toBeGreaterThan(previous.epoch);
+    expect(laneCheckpoint('protection')).toMatchObject({ state: 'COMPLETED', lease_epoch: currentLease(ENGINE_LEASE)!.epoch });
+    expect(botStatus.monitorFailing).toBe(false);
+    expect(botStatus.lastMonitorAt).toBeGreaterThan(completed);
+    expect(count('fills')).toBe(2);
   });
 
   it('lastMonitorAt advances only after an error-free monitor pass; readiness fails while the monitor errors or is stale', async () => {

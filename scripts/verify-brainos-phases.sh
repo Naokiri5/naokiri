@@ -34,7 +34,7 @@ trap 'exit 143' TERM
 # Start from an empty environment: no inherited wallet/provider credentials,
 # live-test flag, production DB path, NODE_OPTIONS or deployment URL.
 run_offline() {
-  env -i PATH="$PATH" HOME="$WORK/home" TMPDIR="$WORK/tmp" CI=true \
+  env -i PATH="$PATH" HOME="$WORK/home" TMPDIR="$WORK/tmp" CI=true TZ=UTC \
     MIA_OFFLINE=1 MIA_AUTH_MODE=passphrase MIA_HOST=127.0.0.1 \
     MIA_DATA_DIR="$WORK/data" MIA_LOG=warn "$@"
 }
@@ -52,20 +52,22 @@ if [[ "$mode" == --full ]]; then
   step server-tests npm test -w server
   step web-tests npm test -w web
 fi
+# Use the exact same canonical list that the evidence verifier enforces.
+p0_files="$(run_offline node --import tsx server/src/qa/verify-p0-evidence.ts files)"
+[[ -n "$p0_files" ]] || { echo "Missing P0 file list" >&2; exit 1; }
+mapfile -t test_files <<< "$p0_files"
+step feature-ingest-latency node --import tsx scripts/benchmark-feature-ingest.mjs
 (
   cd server
   for seed in 13701 13702 13703; do
     step "p0-$seed" node ../node_modules/vitest/vitest.mjs run \
       --sequence.shuffle --sequence.seed="$seed" \
       --reporter=default --reporter=json --outputFile.json="$WORK/logs/p0-$seed.json" \
-      test/runtime-shutdown.test.ts test/brainos-wal-audit.test.ts test/oms.test.ts test/ops-lease-hardening.test.ts \
-      test/oms-notional-backstop.test.ts test/paper-allocation.test.ts test/trading-mandate.test.ts \
-      test/ops-readiness.test.ts test/qci.test.ts test/qualification.test.ts \
-      test/binance-futures-market-truth.test.ts test/dual-runtime.test.ts \
-      test/brainos71-internal-processes.test.ts test/brainos7-authority.audit.test.ts test/stream-shutdown.test.ts
+      --reporter=junit --outputFile.junit="$WORK/logs/p0-$seed.xml" \
+      "${test_files[@]}"
   done
 )
 step p0-evidence node --import tsx server/src/qa/verify-p0-evidence.ts record "$WORK/logs" "$HEAD_SHA"
 printf "\nOffline verification passed for %s (%s).\n" "$HEAD_SHA" "$mode"
-echo "Not certified: historical profitability, external venue settlement, real Railway/Privy/Cloudflare, prospective soak or LIVE."
+echo "Not certified: historical profitability, external venue settlement, real Vercel/Privy/Cloudflare, prospective soak or LIVE."
 echo "Browser E2E and dependency audit remain separate existing CI checks."

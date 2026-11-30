@@ -19,6 +19,8 @@ import { seedStrategies } from '../src/lab/lab.js';
 import type { Instrument } from '../src/market/types.js';
 import { STRATEGIES } from '../src/lab/strategies.js';
 import { BACKTEST_MODEL_VERSION, stats, type BtResult, type BtTrade } from '../src/lab/backtest.js';
+import { claimLaneCheckpoint, finishLaneCheckpoint } from '../src/ops/laneCheckpoint.js';
+import type { LeaseFence } from '../src/ops/lease.js';
 import { resetLinkBackoff } from '../src/ditas/tradeOutcomes.js';
 /**
  * Stored backtest fixture (synthetic, never market evidence). By default its OOS cohort passes strategy qualification
@@ -77,4 +79,10 @@ export function setBook(id: string, mid: number, ts = Date.now(), spreadBps = 2)
   market.deep.get(id)!.book = { bids: lv(-1), asks: lv(1), ts };
   const t = market.tickers.get(id); if (t) Object.assign(t, { last: mid, bid: mid * (1 - sp), ask: mid * (1 + sp), receivedAt: ts });
   for (const q of Object.values(market.deep.get(id)!.cross)) { q.price = mid; q.ts = ts; }
+}
+
+/** A synthetic completed monitor attempt at the test clock; use the real durable CAS contract. */
+export function seedProtectionCheckpoint(fence: LeaseFence) {
+  const claim = claimLaneCheckpoint('protection', fence);
+  if (!claim || !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('fixture protection checkpoint failed');
 }

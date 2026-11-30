@@ -13,6 +13,7 @@ import { seedStrategies } from './lab/lab.js';
 import { seedCatalog, resumeIngestion } from './knowledge/store.js';
 import { seedConcepts } from './knowledge/concepts.js';
 import { isShuttingDown } from './ops/shutdown.js';
+import { READINESS_PATHS } from './ops/readiness.js';
 
 export async function buildApp() {
   openDb(); seedStrategies(); seedCatalog(); seedConcepts(); resumeIngestion();
@@ -20,7 +21,7 @@ export async function buildApp() {
   app.addHook('onRequest', async (req, reply) => {
     const route = req.routeOptions.url;
     if (isShuttingDown() && !((req.method === 'GET' || req.method === 'HEAD') &&
-      (route === '/api/ready' || route === '/api/health'))) {
+      (READINESS_PATHS.some(path => path === route) || route === '/api/health'))) {
       return reply.code(503).header('connection', 'close').send({ error: 'process draining' });
     }
   });

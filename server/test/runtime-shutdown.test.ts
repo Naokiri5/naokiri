@@ -14,6 +14,7 @@ describe('canonical process shutdown', () => {
     try {
       expect(isShuttingDown()).toBe(false);
       expect((await app.inject({ method: 'GET', url: '/api/ready' })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'GET', url: '/api/health/ready' })).statusCode).toBe(200);
       expect(beginShutdown()).toBe(true);
       expect(beginShutdown()).toBe(false);
       expect(isShuttingDown()).toBe(true);
@@ -22,6 +23,9 @@ describe('canonical process shutdown', () => {
       expect(ready.json()).toMatchObject({ ready: false, checks: [
         { name: 'lifecycle', status: 'fail', detail: 'process draining' },
       ] });
+      const alias = await app.inject({ method: 'GET', url: '/api/health/ready' });
+      expect(alias.statusCode).toBe(503);
+      expect(alias.json()).toMatchObject({ ready: false, checks: ready.json().checks });
       expect((await app.inject({ method: 'GET', url: '/api/health' })).statusCode).toBe(200);
       for (const request of [
         { method: 'GET' as const, url: '/api/stream' },

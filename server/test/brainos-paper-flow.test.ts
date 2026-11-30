@@ -31,7 +31,7 @@ import type { Candidate } from '../src/workers/types.js';
 import { PGlite } from '@electric-sql/pglite';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot } from '../src/ops/postgresMigration.js';
-import { freshDb, seedInstrument, setBook } from './helpers.js';
+import { freshDb, seedInstrument, seedProtectionCheckpoint, setBook } from './helpers.js';
 
 async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, checkpoint?: ScanDecisionCheckpoint, source?: DecisionReport['source']) {
   const { inst, last } = instrument;
@@ -117,6 +117,7 @@ describe('BrainOS spot paper evidence flow', () => {
     };
 
     vi.setSystemTime(start);
+    seedProtectionCheckpoint(fence);
     const offline = config.offline;
     let session: ReturnType<typeof openPaperSpotSession>;
     try {
@@ -230,6 +231,7 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
       // The owner setup may change control; establish PAPER before opening the session.
       updateControl('owner', { mode: 'PAPER' });
       fence = acquireOrRenewLease('engine', 'bundle-fixture', 60_000)!;
+      seedProtectionCheckpoint(fence);
       const engine: EngineView = { running: true, role: 'LEADER', startedAt: now - 1000,
         lastTickerAt: now, lastScanAt: now, lastMonitorAt: now, monitorFailing: false };
       const offline = config.offline;
@@ -330,11 +332,18 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
   });
 
   it('requires the incumbent engine fence and active mandate for online PAPER bundles', async () => {
-    const { plan, fence } = await fixture(true);
+    const { plan, fence, decisions } = await fixture(true);
     const offline = config.offline;
     try {
       config.offline = false;
       expect(submitPaperBundle(plan)).toMatchObject({ ok: false, reason: 'BUNDLE_PAPER_AUTHORITY_REQUIRED' });
+      run("UPDATE brainos_lane_checkpoints SET state='FAILED' WHERE lane='protection'");
+      expect(submitEntry(decisions[0], 'bot', undefined, fence!))
+        .toMatchObject({ ok: false, reason: 'SESSION_PROTECTION_UNVERIFIED' });
+      expect(submitPaperBundle(plan, fence!)).toMatchObject({ ok: false, reason: 'SESSION_PROTECTION_UNVERIFIED' });
+      expect(all('SELECT id FROM orders')).toHaveLength(0);
+      expect(cashBalance()).toBe(10_000);
+      seedProtectionCheckpoint(fence!);
       expect(submitPaperBundle(plan, fence!)).toMatchObject({ ok: true, replayed: false });
     } finally { config.offline = offline; }
     expect(openPositions()).toHaveLength(2);

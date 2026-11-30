@@ -6,7 +6,7 @@ export const P0_SEEDS = [13701, 13702, 13703] as const;
 export const P0_SCHEMA = 'mia.p0.offline.v1';
 export const reportDigest = (json: string) => createHash('sha256').update(json).digest('hex');
 const shaPattern = /^[a-f0-9]{40}$/;
-const files = [...new Set(P0_REQUIRED_TESTS.map(ref => ref.file))];
+export const P0_TEST_FILES = [...new Set(P0_REQUIRED_TESTS.map(ref => ref.file))];
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -52,7 +52,7 @@ export function verifyP0Evidence(expectedSha: string, manifest: unknown, reports
           !Array.isArray(suite.assertionResults) || !suite.assertionResults.length)
         return fail(`seed ${seed}: missing or invalid file results`);
       const path = posix.normalize(suite.name.replaceAll('\\', '/'));
-      const file = files.find(f => path === f || `server/${path}` === f ||
+      const file = P0_TEST_FILES.find(f => path === f || `server/${path}` === f ||
         ((posix.isAbsolute(path) || /^[A-Za-z]:\//.test(path)) && path.endsWith(`/${f}`)));
       if (!file || seenFiles.has(file)) return fail(`seed ${seed}: unexpected or duplicate file result`);
       seenFiles.add(file);
@@ -64,7 +64,7 @@ export function verifyP0Evidence(expectedSha: string, manifest: unknown, reports
         allNames.push(JSON.stringify([file, assertion.fullName]));
       }
     }
-    if (seenFiles.size !== files.length) return fail(`seed ${seed}: incomplete file coverage`);
+    if (seenFiles.size !== P0_TEST_FILES.length) return fail(`seed ${seed}: incomplete file coverage`);
     const actualAssertions = JSON.stringify(allNames.sort());
     if (expectedAssertions !== undefined && actualAssertions !== expectedAssertions)
       return fail(`seed ${seed}: assertion coverage changed between passes`);

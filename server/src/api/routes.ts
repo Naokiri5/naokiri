@@ -54,7 +54,8 @@ import { listNotifications, markRead, notify } from '../notify/notify.js';
 import { releaseGates } from '../qa/gates.js';
 import { recentAudit, verifyAuditChain } from '../core/audit.js';
 import { activeEngineFence, botStatus, botStatusView } from '../bot/bot.js';
-import { readiness, staleAfter } from '../ops/readiness.js';
+import { readiness, READINESS_PATHS } from '../ops/readiness.js';
+import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
 import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
@@ -147,7 +148,7 @@ export async function routes(app: FastifyInstance) {
    * state-changing endpoint require the CSRF header, including future /api/auth/* endpoints.
    */
   const publicRoutes = new Set([
-    '/api/health', '/api/ready',
+    '/api/health', ...READINESS_PATHS,
     '/api/auth/state', '/api/auth/privy/config',
     '/api/auth/setup', '/api/auth/login', '/api/auth/privy/login', '/api/auth/logout',
   ]);
@@ -199,7 +200,7 @@ export async function routes(app: FastifyInstance) {
 
   // ── auth ──
   // Readiness (unauthenticated, states and ages only): 200 when every check passes, 503 otherwise.
-  app.get('/api/ready', async (_req, reply) => { const r = readiness(botStatus); return reply.code(r.ready ? 200 : 503).send(r); });
+  for (const path of READINESS_PATHS) app.get(path, async (_req, reply) => { const r = readiness(botStatus); return reply.code(r.ready ? 200 : 503).send(r); });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
   app.get('/api/auth/state', async (req) => ({
     mode: authMode(), setup: auth.isSetup(), authenticated: auth.validSession(tokenOf(req)),
@@ -538,8 +539,9 @@ export async function routes(app: FastifyInstance) {
   app.post('/api/orders/:id/approve', async (req) => {
     if (!durableSessionStatus()) return oms.decideApproval(idOf(req), true);
     const fence = activeEngineFence();
-    const monitorAge = Date.now() - botStatus.lastMonitorAt;
-    if (!fence || botStatus.monitorFailing || monitorAge < 0 || monitorAge > staleAfter().monitorMs) {
+    const at = Date.now();
+    if (!fence || !currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, at) ||
+        !hasCurrentProtection(fence, at, botStatus.lastMonitorAt)) {
       throw httpError(409, 'Paper approval requires the active engine and a current protection check.');
     }
     return oms.decideApproval(idOf(req), true, fence);

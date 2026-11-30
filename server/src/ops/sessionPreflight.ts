@@ -12,7 +12,9 @@ import { currentPolicy } from '../risk/policy.js';
 import { brainOverview } from '../knowledge/brain.js';
 import { requiredReadEvidenceGaps, type CapabilityGraphId } from '../knowledge/capabilityGraph.js';
 import { stepUpMethod } from '../security/stepUp.js';
-import { staleAfter, type EngineView } from './readiness.js';
+import type { EngineView } from './readiness.js';
+import { currentProtectionHeartbeat, hasCurrentProtection } from './protectionHealth.js';
+import { ownsFenceAt } from './leaseContract.js';
 import { currentLease } from './lease.js';
 import { durableSessionStatus, paperSpotEntryDenial, type BrainosSessionState } from './paperSpotEntry.js';
 import { MANDATE_LIMITS, mandateCapitalInUse, openPaperExposure, sessionMandate, type TradingMandate } from './tradingMandate.js';
@@ -53,6 +55,7 @@ export interface PaperSpotSessionPreflight {
 }
 
 const MANDATE_DENIAL_DETAIL: Record<string, string> = {
+  SESSION_PROTECTION_UNVERIFIED: 'The current engine generation has no verified protection checkpoint. Existing exits continue.',
   SESSION_MANDATE_MISSING: 'This session has no trading mandate. Close it and authorize a new session with a capital limit.',
   SESSION_MANDATE_NOT_BOUND: 'This mandate was granted to an earlier session. Close it and authorize a new session.',
   SESSION_MANDATE_EXPIRED: 'The session mandate has expired. New entries are blocked while MIA drains the session.',
@@ -84,7 +87,9 @@ function paperChecks(engine: EngineView, at: number): PreflightCheck[] {
     ledger: reconcile(), unresolved: unreconciledPaperOrders(), fillGaps: fillEvidenceMismatches(),
   }));
   const funded = Number.isFinite(ledger.cash) && ledger.cash > 0;
-  const monitorFresh = engine.lastMonitorAt > 0 && engine.lastMonitorAt <= at && at - engine.lastMonitorAt <= staleAfter().monitorMs;
+  const lease = currentLease('engine');
+  const monitorFresh = currentProtectionHeartbeat(engine.lastMonitorAt, engine.monitorFailing, at) && !!lease &&
+    (engine.instanceId === undefined || lease.holder === engine.instanceId) && hasCurrentProtection(lease, at, engine.lastMonitorAt);
   const monitoring = !config.offline && engine.running && engine.role === 'LEADER' && !engine.monitorFailing && monitorFresh;
   const unprotected = monitoring ? protectPositions().positions.filter((position) => !position.protected).length : null;
   return [
@@ -176,7 +181,7 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
   const policy = currentPolicy();
   const stepUp = stepUpMethod();
   const lease = currentLease('engine');
-  const leader = engine.running && engine.role === 'LEADER' && lease !== null && lease.acquired_at <= at && lease.expires_at >= at &&
+  const leader = engine.running && engine.role === 'LEADER' && lease !== null && ownsFenceAt(lease, lease, at) &&
     (engine.instanceId === undefined || lease.holder === engine.instanceId);
   const paperMode = control.mode === 'PAPER' || control.mode === 'APPROVAL';
   const controlsReady = paperMode && !control.emergency && !control.pausedNewOrders;

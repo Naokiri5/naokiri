@@ -293,3 +293,23 @@ FAST/DEEP execution or a hosted always-on bot. Continuous provider truth,
 strategy-specific masks and real-data qualification, durable shared PostgreSQL
 OMS/reservations, independent REFLEX runtime, actual Privy/Cloudflare/Vercel
 validation and prospective PAPER soak remain prerequisites. LIVE remains locked.
+
+
+## Phase 05 readiness / QIF reliability follow-up
+
+Baseline: `33155a4`. Reconcile the three readiness-handler, Vitest fault-injection
+and QIF CI briefs into the existing scheduler, PAPER OMS and CI rather than adding
+parallel implementations.
+
+| Brief | Canonical implementation | Verification / limit |
+|---|---|---|
+| Phase 05 readiness | Shared `ops/protectionHealth.ts` evaluator binds fresh protection to the active lease and completed lane attempt. Both existing readiness routes use it, including standby and shutdown. Known integrity incidents and missing active stops fail closed. | `ops-readiness.test.ts`, `runtime-shutdown.test.ts`, `oms.test.ts`; not availability of separately deployed workers. |
+| Fault injection | Monitor never publishes success before durable completion. Checkpoint failures still permit existing protective exits; online scheduler admission, approvals, preflight and the fenced PAPER entry transaction require current proof. | `ops-lease-hardening.test.ts`, `durable-session.test.ts`, `brainos-paper-flow.test.ts`: lease replacement, stale/invalid monitor data, failed completion and recovery; no simulated external acknowledgement treated as settlement. |
+| QIF CI | Existing single workflow derives its shuffled P0 test file list from the canonical assertion inventory, retains JSON/JUnit and enforces a measured warmed single-candle FeatureEngine p99 budget. | Actual feature, trade-bar, QCI, forecast, risk and concurrent SQLite OMS tests; no claim of multi-stream/production hot-path latency or a separately certified futures OMS. |
+
+**HOLD:** Existing autonomous PAPER protection and accounting remain authoritative.
+The proposed independent REFLEX worker, venue ambiguity/quarantine lifecycle, futures
+margin/liquidation system, and shared transactional PostgreSQL financial writer
+are not present and are not fabricated by this increment. Hosted Vercel/Privy/
+Cloudflare verification, prospective PAPER soak, strategy qualification and LIVE
+release requirements remain open. LIVE stays locked.

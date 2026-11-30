@@ -30,6 +30,7 @@ import type { DecisionReport } from '../decision/engine.js';
 import { acquireOrRenewLease, ownsLease, releaseLease, LeaseLostError, type LeaseFence } from '../ops/lease.js';
 import { claimLaneCheckpoint, finishLaneCheckpoint, type LaneClaim } from '../ops/laneCheckpoint.js';
 import { checkScanStall, protectionIntervalMs, staleAfter } from '../ops/readiness.js';
+import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { takeoverIntegrity } from '../ops/integrity.js';
 import { refreshRuntimeIntegrity, runtimeIntegrityDue, runtimeIntegrityStatus, storeIntegrityResult } from '../ops/runtimeIntegrity.js';
 import { isShuttingDown } from '../ops/shutdown.js';
@@ -217,8 +218,15 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
     if (!stillLeader(lease)) return;
     await pass(lease);
     if (stillLeader(lease)) {
-      if (claim && !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('lane checkpoint completion conflict');
-      lane.completedAt = Date.now(); lane.error = null;
+      const completedAt = Date.now();
+      // Never advertise a successful protection heartbeat if the durable attempt
+      // could not be claimed or completed. The actual exit pass above still ran.
+      if (!claim || !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('lane checkpoint completion unavailable');
+      lane.completedAt = completedAt; lane.error = null;
+      if (name === 'protection') {
+        botStatus.lastMonitorAt = completedAt;
+        botStatus.monitorFailing = false;
+      }
     }
   } catch (error) {
     if (error instanceof LeaseLostError) { stillLeader(lease); return; }
@@ -226,6 +234,7 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
       try { finishLaneCheckpoint(claim, 'FAILED'); } catch { /* unresolved checkpoint remains; do not replay */ }
     }
     lane.failedAt = Date.now();
+    if (name === 'protection') botStatus.monitorFailing = true;
     lane.error = errorText(error);
     botStatus.lastError = `${name}: ${lane.error}`;
   } finally {
@@ -241,7 +250,9 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
 function onDecision(r: DecisionReport, lease: LeaseFence | null = activeLease) {
   if (isShuttingDown() || !lease || !stillLeader(lease)) return;
   botStatus.decisionsTotal++;
-  if (botStatus.monitorFailing || Date.now() - botStatus.lastMonitorAt > staleAfter().monitorMs) return;
+  const now = Date.now();
+  if (!currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, now) ||
+      !hasCurrentProtection(lease, now, botStatus.lastMonitorAt)) return;
   try {
     if (r.decision === 'PAPER_TRADE') {
       const result = submitEntry(r, 'bot', undefined, lease);
@@ -291,8 +302,6 @@ const protectionLane = () => runLane('protection', (lease) => {
   // Settlement and durable drain work must run even when a risk checkpoint cannot be updated.
   try {
     checkpointPortfolioMarks(lease);
-    botStatus.lastMonitorAt = Date.now();
-    botStatus.monitorFailing = false;
   } catch (error) {
     if (!(error instanceof LeaseLostError)) botStatus.monitorFailing = true;
     throw error;

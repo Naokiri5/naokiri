@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  TZ: UTC
+  MIA_OFFLINE: "1"
+  MIA_AUTH_MODE: passphrase
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -58,7 +62,7 @@ jobs:
       - name: Unit & integration tests (offline, deterministic)
         run: npm run qa -w server
       # Same local and CI P0 verification entrypoint, not a release certificate.
-      - name: P0 reliability regressions (three shuffled runs)
+      - name: P0/QIF reliability and synthetic latency (three shuffled runs)
         env:
           EXPECTED_SHA: ${{ github.sha }}
         run: bash scripts/verify-brainos-phases.sh --p0-only
