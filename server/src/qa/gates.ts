@@ -87,6 +87,10 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'rejects an open position without matching fill evidence or a canonical protective stop',
     'rejects a mismatched opening mandate and legacy stored LIVE even with a complete audit chain',
     'never records an offline, unlabeled, or lost-fence sample',
+    'rejects a closed or replaced session during the sampled window even when PAPER mode is restored',
+    'permits a session transition after the completed historical sample, without certifying LIVE',
+    'counts one session-linked closed lifecycle despite multiple partial exit fills and verifies exact settlement',
+    'does not count duplicate fill evidence toward the closed-trade cohort',
   ].map(title => ({ file: 'server/test/paper-soak.test.ts', fullName: `fenced PAPER soak observation writer ${title}` })),
   { file: 'server/test/decision-mode-parity.test.ts', fullName: 'Canonical decision and risk mode parity (Phase B) recomputes identical decision evidence for ENTER, WAIT and REJECT fixtures without executing orders' },
   { file: 'server/test/latency.test.ts', fullName: 'canonical QHEF latency window classifies missing and over-budget decision p95 without replacing the canonical sampler' },
@@ -105,7 +109,19 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   ...[
     'recursively audits the production cognitive graph with no boundary violations',
     'rejects cognitive HTTP, SQLite and environment access through direct or transitive imports',
+    'rejects transitive global environment or loader references outside reviewed literal access',
   ].map(title => ({ file: 'server/test/brainos7-authority.audit.test.ts', fullName: `BrainOS 7 research-only single-authority AST audit ${title}` })),
+  { file: 'server/test/security-rules.test.ts', fullName: 'MIA SECURE Omega security rules on the real source tree MIA-SEC-013 holds for server/src' },
+  { file: 'server/test/security-rules.test.ts', fullName: 'each rule catches a deliberate violation rejects hidden static SQL mutations in evidence modules without banning SELECTs' },
+  ...[
+    'rejects replay, tampering, stale or future evidence and unknown fields',
+    'authenticates a unique HTTPS challenge and separates sampled SLA breaches from readiness',
+    'fails unknown on transport or unverified response and recognizes signed unhealthy evidence',
+  ].map(title => ({ file: 'server/test/watchdog-health.test.ts', fullName: `independent watchdog protocol ${title}` })),
+  ...[
+    'observes only current-generation PAPER evidence without financial or audit writes',
+    'requires machine proof on the exact GET route and never grants owner access',
+  ].map(title => ({ file: 'server/test/watchdog-health.test.ts', fullName: `canonical watchdog health ${title}` })),
   ...[
     'protects and closes an open PAPER position while REFLECT awaits and then fails',
     'invalidates protection evidence when the same leader acquires a new lease epoch',

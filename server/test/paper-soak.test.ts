@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { audit, auditRecord, verifyAuditChain } from '../src/core/audit.js';
 import { spawnSync } from 'node:child_process';
 import { config, REPO_ROOT } from '../src/config.js';
-import { all, closeDb, openDb, run, tx } from '../src/db/db.js';
+import { all, closeDb, run, tx } from '../src/db/db.js';
 import { setupOwner } from '../src/api/auth.js';
 import { updateControl } from '../src/core/mode.js';
 import { acquireOrRenewLease, releaseLease } from '../src/ops/lease.js';
@@ -13,14 +13,19 @@ import { authorizePaperSpotSession } from '../src/ops/durableSession.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { recordPaperSoakObservation } from '../src/ops/paperSoak.js';
 import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
-import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
+import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { evaluatePaperSoak, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MS, PAPER_SOAK_MAX_GAP_MS,
   type PaperSoakObservation, type PaperSoakAuditRow } from '../src/qa/paperSoakEvidence.js';
 import { payloadHash } from '../src/fabric/contracts.js';
 import { setSetting } from '../src/core/settings.js';
 import { getControl } from '../src/core/mode.js';
-import { seedProtectionCheckpoint } from './helpers.js';
+import { seedProtectionCheckpoint, seedInstrument, freshDb } from './helpers.js';
+import { submitFixtureEntry } from './entryFixtures.js';
+import { market } from '../src/market/store.js';
+import { executeExit } from '../src/exec/oms.js';
+import { linkClosedTrades } from '../src/ditas/tradeOutcomes.js';
+import type { DecisionReport } from '../src/decision/engine.js';
 
 const START = Date.UTC(2026, 0, 1);
 const SHA = 'a'.repeat(40);
@@ -93,14 +98,14 @@ describe('fenced PAPER soak observation writer', () => {
   const samples = () => rows().filter(row => row.action === PAPER_SOAK_ACTION);
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(START - 1);
-    closeDb(); dir = mkdtempSync(join(tmpdir(), 'mia-soak-')); openDb(join(dir, 'mia.db'));
+    dir = mkdtempSync(join(tmpdir(), 'mia-soak-')); freshDb(true, join(dir, 'mia.db'));
     config.offline = false; vi.stubEnv('MIA_PAPER_SOAK_REVISION', SHA);
     setupOwner('isolated test owner'); acceptPolicy('owner', DEFAULT_POLICY);
     ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
     updateControl('owner', { mode: 'PAPER' });
   });
   afterEach(() => {
-    vi.unstubAllEnvs(); config.offline = offline; vi.useRealTimers(); closeDb(); rmSync(dir, { recursive: true, force: true });
+    market.reset(); vi.unstubAllEnvs(); config.offline = offline; vi.useRealTimers(); closeDb(); rmSync(dir, { recursive: true, force: true });
   });
   function start() {
     const fence = acquireOrRenewLease('engine', 'soak-leader', 60_000)!;
@@ -172,9 +177,51 @@ describe('fenced PAPER soak observation writer', () => {
     expect(manifestSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(manifestSha256).toBe(payloadHash(body));
     expect(body).toMatchObject({observationWindowComplete:true, evidenceAccepted:true, certified:false, liveAllowed:false,
+      closedTradeEvidence:{inWindowClosed:0, verifiedClosed:0, sampleThresholdMet:false},
       decisionReplay:'NOT_CERTIFIED', fullRunLatency:'NOT_CERTIFIED', externalFaultDrills:'NOT_CERTIFIED',
       mandateMatched:true, paperControl:true, snapshotIntegrity:{ok:true, unresolvedOrders:0, missingProtection:0}, failureReasons:[]});
     expect(readFileSync(join(staged, 'mia.db'))).toEqual(before);
+  });
+  function settledSessionTrade() {
+    const fence = start();
+    // The trade is an explicit synthetic fixture via the real PAPER OMS, not evidence of live providers.
+    config.offline = true;
+    market.reset();
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 2 });
+    const report = {
+      id:'dec_soak_fixture', createdAt:new Date(START).toISOString(), candidateId:'cand_soak_fixture',
+      traceId:'trace_soak_fixture', asset:inst.symbol, instrumentId:inst.id, market:'crypto', venue:'binance',
+      strategy:{id:'trend_pullback', version:'1.0.0'}, regime:'TREND_UP',
+      entryRef:last, stopLoss:last*0.97, takeProfit:[{price:last*1.06, fraction:1, r:2}],
+      consensus:{id:'q', state:'STRONG_CONSENSUS', support:0.7, opposition:0.1, expiresAt:new Date(START+60_000).toISOString()},
+      decision:'PAPER_TRADE', opportunity:{score:70, version:'v', factors:[], missing:[]},
+    } as unknown as DecisionReport;
+    const entry = submitFixtureEntry(report, 'bot', undefined, fence);
+    expect(entry, JSON.stringify(entry)).toMatchObject({ok:true});
+    const position = openPositions()[0];
+    executeExit(position.id, position.qty/2, 'TEST');
+    executeExit(position.id, openPositions()[0].qty, 'TEST');
+    expect(linkClosedTrades(START+1)).toMatchObject({linked:1, verified:1});
+    tx(() => { for (const { ts, detail } of observations()) audit(PAPER_SOAK_ACTOR, PAPER_SOAK_ACTION, {...detail, leaseEpoch:fence.epoch}, ts); });
+    vi.setSystemTime(END);
+    return { position, report };
+  }
+  it('counts one session-linked closed lifecycle despite multiple partial exit fills and verifies exact settlement', () => {
+    settledSessionTrade();
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({evidenceAccepted:true, liveAllowed:false,
+      closedTradeEvidence:{inWindowClosed:1, sessionLinkedClosed:1, verifiedClosed:1, excluded:0, targetClosedTrades:50, sampleThresholdMet:false}});
+    market.reset();
+  });
+  it('does not count duplicate fill evidence toward the closed-trade cohort', () => {
+    settledSessionTrade();
+    const fill = rows().find(row => row.action === 'fill.recorded.v1')!;
+    audit('oms', 'fill.recorded.v1', JSON.parse(fill.detail!), END);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0); // observation receipt remains separate from trade qualification.
+    expect(JSON.parse(result.stdout)).toMatchObject({closedTradeEvidence:{inWindowClosed:1, sessionLinkedClosed:0, verifiedClosed:0, excluded:1}});
+    market.reset();
   });
   it('rejects final ledger drift and unresolved orders despite a complete sampled window', () => {
     seedCompleteFixture();
@@ -215,6 +262,24 @@ describe('fenced PAPER soak observation writer', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({observationWindowComplete:true, evidenceAccepted:false, certified:false,
       liveAllowed:false, mandateMatched:false, paperControl:false,
       failureReasons:['persisted opening mandate mismatch','staged control is not unpaused PAPER']});
+  });
+  it('rejects a closed or replaced session during the sampled window even when PAPER mode is restored', () => {
+    seedCompleteFixture();
+    run(`INSERT INTO brainos_session_events(session_id, version, from_state, to_state, kind, fence_epoch, ts)
+      SELECT session_id, 2, 'RUNNING', 'CLOSED', 'OWNER_CLOSE', fence_epoch, ? FROM brainos_sessions`, START + PAPER_SOAK_MS / 2);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({observationWindowComplete:true, evidenceAccepted:false,
+      sessionHistoryIntact:false, failureReasons:['session changed during sampled window']});
+  });
+  it('permits a session transition after the completed historical sample, without certifying LIVE', () => {
+    seedCompleteFixture();
+    vi.setSystemTime(END + 1);
+    run(`INSERT INTO brainos_session_events(session_id, version, from_state, to_state, kind, fence_epoch, ts)
+      SELECT session_id, 2, 'RUNNING', 'CLOSED', 'OWNER_CLOSE', fence_epoch, ? FROM brainos_sessions`, END + 1);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({sessionHistoryIntact:true, observationWindowComplete:true, evidenceAccepted:true, liveAllowed:false});
   });
   it('never records an offline, unlabeled, or lost-fence sample', () => {
     const fence = start();

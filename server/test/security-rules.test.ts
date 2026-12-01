@@ -21,7 +21,7 @@ const MUTATORS = ['submitEntry', 'submitPaperBundle', 'executeExit', 'closePosit
   'decideApproval', 'cancelPendingEntries', 'ledger', 'appendLedgerEntry', 'changePaperAllocation', 'PostgresPaperAllocation', 'acceptPolicy', 'setStrategyStatus', 'updateControl', 'monitorPositions'];
 const SIGNERS = ['Keypair', 'signTransaction', 'signAllTransactions', 'sendTransaction', 'sendRawTransaction', 'signMessage', 'signTypedData', 'mnemonicToSeed', 'fromSecretKey'];
 const SIGNING_PACKAGES = ['@solana/web3.js', 'ethers', 'viem', 'web3', 'tweetnacl', 'bip39', '@privy-io/server-auth', '@privy-io/node'];
-const FINANCIAL_TABLES = new Set(['orders', 'fills', 'positions', 'ledger_entries', 'risk_policy_versions', 'brainos_sessions', 'runtime_leases', 'paper_bundle_receipts', 'paper_bundle_legs']);
+const FINANCIAL_TABLES = new Set(['orders', 'fills', 'positions', 'ledger_entries', 'risk_policy_versions', 'brainos_sessions', 'runtime_leases', 'runtime_lease_epochs', 'brainos_session_events', 'brainos_lane_checkpoints', 'brainos_lane_dispatches', 'protection_incidents', 'paper_bundle_receipts', 'paper_bundle_legs']);
 
 const importsOf = (f: FileScan, names: readonly string[]) =>
   [...f.importedNames].flatMap(([from, ns]) => ns.filter((n) => names.includes(n)).map((n) => `${f.file} imports ${n} from ${from}`));
@@ -73,7 +73,7 @@ export const RULES = {
   'MIA-SEC-012': (t: Tree) => under(t, 'providers/', 'news/').flatMap((f) =>
     [...importClosure(t, f.file)].filter((r) => r.startsWith('exec/') || r.startsWith('decision/') || r === 'risk/gate.ts').map((r) => `${f.file} reaches ${r}`)),
   /** MIA-SEC-013: analytics and provider modules may write their own evidence tables only. */
-  'MIA-SEC-013': (t: Tree) => under(t, 'brain/', 'choice/', 'joe/', 'workers/', 'qci/', 'news/', 'providers/').flatMap((f) =>
+  'MIA-SEC-013': (t: Tree) => under(t, 'brain/', 'choice/', 'joe/', 'workers/', 'qci/', 'news/', 'providers/', 'knowledge/cognitive/', 'knowledge/retrieval.ts', 'ditas/').flatMap((f) =>
     [...f.sqlWrites].filter((table) => FINANCIAL_TABLES.has(table)).map((table) => `${f.file} writes ${table}`)),
 };
 
@@ -103,6 +103,20 @@ describe('each rule catches a deliberate violation', () => {
   beforeAll(() => { root = mkdtempSync(join(tmpdir(), 'mia-sec-')); });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+  it('rejects hidden static SQL mutations in evidence modules without banning SELECTs', () => {
+    const cases = [
+      ['knowledge/cognitive/fixture.ts', '/* migration */ UPDATE main."orders" SET status=?'],
+      ['knowledge/retrieval.ts', 'WITH x AS (SELECT 1) DELETE FROM [ledger_entries] WHERE id=?'],
+      ['ditas/evaluation.ts', '-- data\n INSERT OR REPLACE INTO main.brainos_session_events VALUES (?)'],
+      ['qci/fixture.ts', 'TRUNCATE TABLE public."fills"'],
+      ['workers/fixture.ts', 'DROP TABLE IF EXISTS main.positions'],
+      ['joe/fixture.ts', 'SELECT 1; UPDATE runtime_lease_epochs SET epoch=2'],
+    ];
+    for (const [file, sql] of cases) {
+      expect(RULES['MIA-SEC-013'](tree({ [file]: 'const q = ' + JSON.stringify(sql) }))).not.toEqual([]);
+    }
+    expect(RULES['MIA-SEC-013'](tree({ 'knowledge/retrieval.ts': "const q = \"SELECT 'UPDATE orders', * FROM orders\";" }))).toEqual([]);
+  });
   it.each([
     ['MIA-SEC-001', { 'exec/venue.ts': "import { Keypair } from '@solana/web3.js';\nexport const k = Keypair.generate();" }],
     ['MIA-SEC-002', { 'joe/joe.ts': "import { submitEntry } from '../exec/oms.js';\nexport const x = submitEntry;", 'exec/oms.ts': 'export function submitEntry() {}' }],

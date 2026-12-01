@@ -55,6 +55,8 @@ import { releaseGates } from '../qa/gates.js';
 import { recentAudit, verifyAuditChain } from '../core/audit.js';
 import { activeEngineFence, botStatus, botStatusView } from '../bot/bot.js';
 import { readiness, READINESS_PATHS } from '../ops/readiness.js';
+import { configuredWatchdogKey, observeWatchdogHealth } from '../ops/watchdogHealth.js';
+import { authorizeWatchdogRequest, signWatchdogHealth, WATCHDOG_PATH, WATCHDOG_NONCE_HEADER } from '../ops/watchdogProtocol.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
 import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
@@ -108,7 +110,7 @@ const httpError = (code: number, msg: string) => Object.assign(new Error(msg), {
 const isServerFault = (e: any) => e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError
   || /^ERR_SQLITE|^SQLITE/.test(String(e?.code ?? '')) || /SQLITE_|database is locked/i.test(String(e?.message ?? ''));
 // Per-session budgets for routes that call paid APIs, many upstream endpoints, or run long CPU work.
-const LIMITS = { joe: limiter(10, 5), backtest: limiter(6, 2), analyze: limiter(30, 10), instrument: limiter(60, 20), news: limiter(4, 2), futuresResearch: limiter(8, 2) };
+const LIMITS = { joe: limiter(10, 5), backtest: limiter(6, 2), analyze: limiter(30, 10), instrument: limiter(60, 20), news: limiter(4, 2), futuresResearch: limiter(8, 2), watchdog: limiter(12, 3) };
 
 export async function routes(app: FastifyInstance) {
   /**
@@ -158,6 +160,9 @@ export async function routes(app: FastifyInstance) {
     const socket = req.raw.socket;
     const scheme = config.secureCookie || ('encrypted' in socket && socket.encrypted === true) ? 'https' : 'http';
     if (!allowsApiOrigin(req.headers, scheme, config.publicOrigin)) return bad(reply, 403, 'browser origin not allowed');
+    // The exact GET machine endpoint checks its independent challenge proof before
+    // any database read. Never extend this exemption to HEAD, POST or other routes.
+    if (route === WATCHDOG_PATH && req.method === 'GET') return;
     if (!publicRoutes.has(route) && !auth.validSession(tokenOf(req)))
       return bad(reply, 401, 'authentication required');
     if (req.method !== 'GET' && !csrfExemptSignIn.has(route) && req.headers['x-mia-csrf'] !== '1')
@@ -201,6 +206,16 @@ export async function routes(app: FastifyInstance) {
   // ── auth ──
   // Readiness (unauthenticated, states and ages only): 200 when every check passes, 503 otherwise.
   for (const path of READINESS_PATHS) app.get(path, async (_req, reply) => { const r = readiness(botStatus); return reply.code(r.ready ? 200 : 503).send(r); });
+  app.get(WATCHDOG_PATH, {exposeHeadRoute:false}, async (req, reply) => {
+    reply.header('cache-control','no-store');
+    LIMITS.watchdog.take(req.ip, 'watchdog');
+    const key = configuredWatchdogKey(), nonce = req.headers[WATCHDOG_NONCE_HEADER];
+    if (!key) return bad(reply, 404, 'watchdog unavailable');
+    if (typeof nonce !== 'string' || !await authorizeWatchdogRequest(key, nonce, req.headers.authorization))
+      return bad(reply, 401, 'watchdog authentication required');
+    const health = observeWatchdogHealth(botStatus, nonce);
+    return reply.code(health.ready ? 200 : 503).send(await signWatchdogHealth(key, health));
+  });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
   app.get('/api/auth/state', async (req) => ({
     mode: authMode(), setup: auth.isSetup(), authenticated: auth.validSession(tokenOf(req)),

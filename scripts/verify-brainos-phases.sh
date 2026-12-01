@@ -45,6 +45,7 @@ step() {
 }
 if [[ "$mode" == --full ]]; then
   step secret-scan node scripts/secret-scan.mjs
+  step authority-preflight npm run qa:authority -w server
   step typecheck npm run typecheck
   step build npm run build
   # Full canonical suite includes AST boundaries, PAPER lifecycle, OMS, QCI,

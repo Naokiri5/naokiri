@@ -50,13 +50,13 @@ const hashOf = (row: Omit<TradeOutcome, 'hash' | 'payload'> & { payload: string 
   row.strategyVersion, row.instrument, row.decisionEventId, row.openedAt, row.closedAt, row.linkedAt, row.settlement, row.netPnl, row.netR, row.payload]));
 
 /** Build the outcome record for one closed position from the canonical OMS, decision, DITAS and ledger rows. */
-export function buildTradeOutcome(p: PositionRow, linkedAt: number): Omit<TradeOutcome, 'hash'> {
-  const orders = all<OrderRow>("SELECT id, side, purpose, status FROM orders WHERE position_id=? AND account=? AND status='FILLED' ORDER BY created_at, id", p.id, PAPER_ACCOUNT);
+export function buildTradeOutcome(p: PositionRow, linkedAt: number, reader: Pick<typeof import('../db/db.js'), 'all' | 'get'> = { all, get }): Omit<TradeOutcome, 'hash'> {
+  const orders = reader.all<OrderRow>("SELECT id, side, purpose, status FROM orders WHERE position_id=? AND account=? AND status='FILLED' ORDER BY created_at, id", p.id, PAPER_ACCOUNT);
   const entries = orders.filter((o) => o.purpose === 'ENTRY' && o.side === 'BUY');
   const exits = orders.filter((o) => o.purpose.startsWith('EXIT_') && o.side === 'SELL');
   const orderEvidence = orders.map((o) => ({ o,
-    fills: all<FillRow>('SELECT qty, price, fee, ts FROM fills WHERE order_id=? ORDER BY ts, id', o.id),
-    ledger: all<LedgerRow>('SELECT kind, amount, amount_units FROM ledger_entries WHERE ref=? AND account=?', o.id, PAPER_ACCOUNT) }));
+    fills: reader.all<FillRow>('SELECT qty, price, fee, ts FROM fills WHERE order_id=? ORDER BY ts, id', o.id),
+    ledger: reader.all<LedgerRow>('SELECT kind, amount, amount_units FROM ledger_entries WHERE ref=? AND account=?', o.id, PAPER_ACCOUNT) }));
   const entryFills = orderEvidence.filter(({ o }) => entries.includes(o)).flatMap(({ fills }) => fills);
   const exitFills = orderEvidence.filter(({ o }) => exits.includes(o)).flatMap(({ fills }) => fills);
   const entryQty = sum(entryFills, (f) => f.qty), exitQty = sum(exitFills, (f) => f.qty);
@@ -103,9 +103,9 @@ export function buildTradeOutcome(p: PositionRow, linkedAt: number): Omit<TradeO
   if (![ledgerNet, entryNotional, exitProceeds, fees, p.realized_pnl].every(Number.isFinite)) issues.push('NON_FINITE_VALUE');
   const settlement: SettlementStatus = issues.length ? 'MISMATCH' : 'VERIFIED';
 
-  const decisionRow = p.decision_id ? get<{ report: string }>('SELECT report FROM decisions WHERE id=?', p.decision_id) : undefined;
+  const decisionRow = p.decision_id ? reader.get<{ report: string }>('SELECT report FROM decisions WHERE id=?', p.decision_id) : undefined;
   let report: any = null; try { report = P(decisionRow?.report); } catch { report = null; }
-  const event = p.decision_id ? get<{ id: string; snapshot_id: string | null }>("SELECT id, snapshot_id FROM ditas_events WHERE decision_id=? AND kind='DECISION' ORDER BY seq LIMIT 1", p.decision_id) : undefined;
+  const event = p.decision_id ? reader.get<{ id: string; snapshot_id: string | null }>("SELECT id, snapshot_id FROM ditas_events WHERE decision_id=? AND kind='DECISION' ORDER BY seq LIMIT 1", p.decision_id) : undefined;
   const entryRef = decisionRow ? entryReference(decisionRow.report) : null;
   const entryAvgPrice = entryQty > 0 ? entryNotional / entryQty : null;
 

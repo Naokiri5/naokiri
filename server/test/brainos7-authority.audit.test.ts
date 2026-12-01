@@ -113,6 +113,18 @@ function inspectAst(file: string, source: string, cognitive: boolean): Scan {
       bad(n,'restricted transitive authority identifier '+n.name);
     if (!cognitive && n.type==='MemberExpression' && n.computed && signerOrWorker.has(nameOf(n.property) ?? ''))
       bad(n,'restricted transitive computed member '+nameOf(n.property));
+    // Environment access is not inherited merely because a module is shared.
+    // The reviewed embedding provider reads exactly one non-secret literal flag.
+    if (!cognitive && n.type==='Identifier' && ['process','globalThis'].includes(n.name)) {
+      const reviewed = n.name==='process' && file==='knowledge/providers.ts' &&
+        parent?.type==='MemberExpression' && parent.object===n && !parent.computed && nameOf(parent.property)==='env';
+      if (!reviewed) bad(n,'restricted transitive global '+n.name);
+    }
+    if (!cognitive && n.type==='MemberExpression' && n.object?.type==='Identifier' && n.object.name==='process') {
+      const reviewed = file==='knowledge/providers.ts' && !n.computed && nameOf(n.property)==='env' &&
+        parent?.type==='MemberExpression' && parent.object===n && !parent.computed && nameOf(parent.property)==='MIA_KB_EMBEDDINGS';
+      if (!reviewed) bad(n,'restricted transitive global environment access');
+    }
     if (!cognitive && n.type==='Identifier' && ['require','createRequire','eval'].includes(n.name))
       bad(n,'unreviewed module loading reference '+n.name);
   });
@@ -224,6 +236,14 @@ describe('BrainOS 7 research-only single-authority AST audit',()=>{
     expect(fixture("import { helper } from './helper.js';", {
       [COGNITIVE+'helper.ts']: "export { DatabaseSync as helper } from 'node:sqlite';",
     }).join()).toContain('unreviewed external import node:sqlite');
+  });
+  it('rejects transitive global environment or loader references outside reviewed literal access',()=>{
+    for (const code of [
+      "export const x = process.env.MIA_BACKUP_KEY;",
+      "const {env} = process; export const x = env['MIA_EVIDENCE_KEY'];",
+      "export const x = globalThis['process']['env'];",
+      "export const x = process['env']['MIA_KB_EMBEDDINGS'];",
+    ]) expect(fixture("import '../../shared/fixture.js';",{'shared/fixture.ts':code}).join()).toContain('restricted transitive global');
   });
   it('does not confuse comments, strings or type-only module imports with runtime calls',()=>{
     expect(fixture("// submitOrder()\nconst text = 'placeOrder()';\nimport type { DecisionReport } from '../../decision/engine.js';\nconst x = { financialAuthority: false as const };")).toEqual([]);

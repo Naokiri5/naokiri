@@ -433,3 +433,45 @@ instrument registry, release gate, signer, or hosting platform.
 
 **Release status:** HOLD. Code and synthetic assertions are not hosted uptime, a production PostgreSQL
 writer, a private-venue reconciliation certificate, strategy profitability, nor authorization to trade LIVE.
+
+## 8. Soak evidence, boundary audit and independent monitoring — 2026-12-02 (PR #140)
+
+The six follow-up specifications are reconciled against the actual PAPER runtime,
+not a hypothetical parallel trading-core project. No production database, app
+host, financial writer, or release authority is added.
+
+| Brief | Implemented integration / qualification boundary |
+|---|---|
+| Soak manifest + integration test | Extend the existing read-only staged encrypted snapshot verifier: reject session closures/replacements within the sampled window even if PAPER control is restored; tie entry fill events to the opening session and fence, cross-check all fills/orders, count one lifecycle per closed position, reject duplicate or malformed evidence, and re-run the canonical exact-unit DITAS settlement. Include the resulting cohort in the existing deterministic manifest digest. The 50 verified closed lifecycle threshold is an advisory sample count, not evidence of organic trades or profitability and not a change to the existing 14-day observation acceptance contract. |
+| PostgreSQL 16 production manifest | No production PostgreSQL writer or snapshot exists yet. Continue the isolated PG16 migration rehearsal; do not fabricate 30 days of uptime, an independent restore certificate, latency stats, or a passed production gate. A 30-day continuous qualification needs an approved session/mandate policy and continuity proof spanning expiry, restart and fencing. |
+| AST boundary audit + CI | Extend existing AST and SEC-013 scanners against actual cognitive, retrieval and DITAS modules; reject static SQL mutation variants and unreviewed transitive global environment/loader references. The canonical CI's existing npm `qa` lifecycle runs the authority preflight before the complete suite; the exact regression names enter the three-seed P0 inventory. No duplicate workflow or new signer. |
+| Dead-man Worker + tests | Add an optional, machine-only signed GET health contract and platform-independent HTTPS probe using the existing readiness, current lease, completed protection attempt, runtime integrity and PAPER control. Challenge-bound HMAC, strict schema, freshness, status-code consistency and bounded response parsing; failure is UNKNOWN or UNHEALTHY, never inferred success. No owner session, orders, notifications, credentials other than the dedicated monitoring secret, or writes. |
+
+```mermaid
+flowchart TD
+  A[Current runtime lease and PAPER control] --> R[Canonical readiness plus protection and integrity]
+  R --> H[Nonce-bound signed health response]
+  X[Independent operator-run HTTPS probe] --> H
+  H --> X
+  X --> S[HEALTHY / UNHEALTHY / UNKNOWN and sampled SLA status]
+  F[Staged encrypted backup] --> V[Existing read-only soak verifier]
+  V --> C[Session-scoped fills and exact DITAS settlement]
+  C --> M[Digest-bound sample manifest; never LIVE authorization]
+```
+
+For an approved existing host only, an operator may supply a unique independently
+generated lowercase 64-hex `MIA_WATCHDOG_KEY` through each environment's secret
+store (never commit it; never share the worker evidence key). The route is
+disabled by default. The independent machine can run
+`node --import tsx server/src/qa/verify-watchdog.ts https://<approved-host>/api/ops/watchdog-health`.
+It exits nonzero on UNKNOWN, UNHEALTHY, or sampled 15-second protection / 120-second
+integrity budget breaches. These sampled SLA checks do not alter the canonical
+runtime safety budget. A one-minute external poll cannot prove a 15-second
+continuous SLA. No Cloudflare deployment, cron, KV incident state, Telegram or
+email fanout is configured or claimed. Independently hosted repeated polling,
+durable incident deduplication and delivery/recovery tests are still required;
+eventually consistent KV alone is not authoritative exactly-once incident state.
+
+**Release status: HOLD.** No continuous production runtime, 30-day qualifying run,
+external fault/restore or alert evidence, or LIVE permission is inferred from synthetic
+tests. Keep the existing release gate, canonical economic authority and operator limits.

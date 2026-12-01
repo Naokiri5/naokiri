@@ -44,6 +44,17 @@ function visit(n: Ast, fn: (n: Ast, parent?: Ast) => void, parent?: Ast) {
   }
 }
 
+/** Bounded static SQL lint, not an SQL parser or capability sandbox. Inspect literals that
+ * look like statements, skipping SQL comments and string values. Supports schema/quoted table
+ * identifiers and static CTE/multi-statement forms; constructed SQL still requires runtime controls. */
+function staticSqlWrites(source: string): string[] {
+  const sql = source.replace(/--[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'/g, ' ');
+  if (!/^\s*(?:WITH|SELECT|INSERT|REPLACE|UPDATE|DELETE|TRUNCATE|DROP|ALTER)\b/i.test(sql)) return [];
+  const identifier = '(?:"[A-Za-z_][\\w]*"|`[A-Za-z_][\\w]*`|\\[[A-Za-z_][\\w]*\\]|[A-Za-z_][\\w]*)';
+  const writes = new RegExp('\\b(?:INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO|REPLACE\\s+INTO|UPDATE(?:\\s+OR\\s+\\w+)?|DELETE\\s+FROM|TRUNCATE(?:\\s+TABLE)?|DROP\\s+TABLE(?:\\s+IF\\s+EXISTS)?|ALTER\\s+TABLE)\\s+(?:' + identifier + '\\s*\\.\\s*)?(' + identifier + ')', 'gi');
+  return [...sql.matchAll(writes)].map(m => m[1].replace(/["`\[\]]/g, '').toLowerCase());
+}
+
 export function scanFile(root: string, path: string): FileScan {
   const source = readFileSync(path, 'utf8');
   const parsed = parseSync(path, source, { lang: path.endsWith('.tsx') ? 'tsx' : 'ts' });
@@ -64,8 +75,7 @@ export function scanFile(root: string, path: string): FileScan {
     if (n.type === 'Identifier' && !(parent?.type === 'ImportSpecifier' && parent.importKind === 'type')) identifiers.add(n.name);
     const literal = n.type === 'Literal' ? n.value : n.type === 'TemplateLiteral' ? n.quasis?.[0]?.value?.cooked : null;
     if (typeof literal === 'string') {
-      const write = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`\[]?(\w+)/i.exec(literal);
-      if (write) sqlWrites.add(write[1].toLowerCase());
+      for (const table of staticSqlWrites(literal)) sqlWrites.add(table);
     }
   });
   const toKey = (spec: string) => relative(root, resolve(dirname(path), spec.replace(/\.js$/, '.ts'))).split(sep).join('/');
