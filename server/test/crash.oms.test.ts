@@ -1,3 +1,4 @@
+import { seedFixtureEntryEvidence } from './entryFixtures.js';
 /**
  * Crash injection on the paper OMS (blueprint 073; covers 016 and 042). Each case runs one OMS operation in a child
  * process (node --import tsx) against a file-backed WAL database and SIGKILLs it at a named checkpoint. After every
@@ -196,6 +197,7 @@ describe.concurrent('concurrent processes apply an operation once', () => {
       id: 'dec_second', candidateId: 'cand_second', asset: inst.symbol,
       strategy: { id: 'donchian_breakout', version: '1.0.0' },
     };
+    withDb(db, () => seedFixtureEntryEvidence(second));
     writeFileSync(join(dir, 'report-btc.json'), J(second));
 
     const req: ChildRequest = { db, op: 'enter', barrier: 'entry.preTx' };

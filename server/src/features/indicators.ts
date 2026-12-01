@@ -1,3 +1,4 @@
+import { validCandleValues } from '../market/types.js';
 import type { Candle } from '../market/types.js';
 
 /**
@@ -45,6 +46,8 @@ export class FeatureEngine {
     let added = 0;
     for (const c of [...cs].sort((a, b) => a.t - b.t)) {
       if (c.t <= this.lastT) continue;
+      // Do not consume a malformed bar or silently stitch later bars across it.
+      if (!validCandleValues(c)) break;
       this.step(c); added++;
     }
     return added;

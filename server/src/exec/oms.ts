@@ -5,6 +5,7 @@ import { bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../mar
 import { evaluateRisk } from '../risk/gate.js';
 import { currentPolicy, DEFAULT_POLICY, RiskPolicy } from '../risk/policy.js';
 import { entryExecutionDenial, issueEntryAuthorization } from './authorization.js';
+import { entryDecisionEvidenceDenial } from './decisionEvidence.js';
 import { ledger, cashBalance, cashBalanceUnits, openPositions, PAPER_ACCOUNT, type PositionRow } from '../portfolio/ledger.js';
 import { journal } from '../journal/journal.js';
 import { notify } from '../notify/notify.js';
@@ -191,6 +192,8 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (denial) return { conflict: denial };
       const expiresAt = Date.parse(report.consensus?.expiresAt);
       if (!Number.isFinite(expiresAt) || expiresAt <= nowTs) return { reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
+      const evidenceDenial = entryDecisionEvidenceDenial(report, nowTs);
+      if (evidenceDenial) return { conflict: evidenceDenial };
       // Last-moment revalidation: fresh risk evaluation on current data
       const proposal = { instrumentId: s.instrumentId, strategyId: s.strategy.id, strategyVersion: s.strategy.version, side: 'buy' as const, entryPrice: s.entryRef, stopPrice: s.stopLoss, idempotencyKey: coid, traceId: s.traceId };
       const fresh = evaluateRisk({ ...proposal, ...(bundle ? { reduction: {
@@ -519,7 +522,7 @@ export function queueForApproval(report: DecisionReport, fence?: LeaseFence) {
     if (isShuttingDown() || paperSpotEntryDenial(fence ?? null, nowTs, entryEvidenceAt(report, nowTs), sessionEntry(report))) return null;
     const { mode, emergency, pausedNewOrders } = getControl();
     if (emergency || pausedNewOrders || (mode !== 'PAPER' && mode !== 'APPROVAL')) return null;
-    if (unreconciledPaperOrders()) return null;
+    if (unreconciledPaperOrders() || entryDecisionEvidenceDenial(report, nowTs)) return null;
     if (get('SELECT 1 FROM orders WHERE client_order_id=?', coid)) return null;
     return insertOrder({ clientOrderId: coid, instrument: report.instrumentId, side: 'BUY', type: 'MARKET', qty: report.positionSize?.qty ?? 0, stop: report.stopLoss, status: 'PENDING_APPROVAL', purpose: 'ENTRY', decisionId: report.id, at: nowTs });
   });

@@ -1,10 +1,11 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, executeExit } from '../src/exec/oms.js';
+import { executeExit } from '../src/exec/oms.js';
 import { linkClosedTrades } from '../src/ditas/tradeOutcomes.js';
 import { intelligenceEvaluation, wilsonInterval } from '../src/ditas/evaluation.js';
 import { get, run, J } from '../src/db/db.js';
@@ -52,7 +53,7 @@ describe('BrainOS intelligence evaluation', () => {
       const decision = report(id, last);
       run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         decision.id, decision.candidateId, id, 'crypto', 'LONG', decision.strategy.id, decision.decision, 70, 'ALLOW', 'q', Date.now(), J(decision));
-      const r = submitEntry(decision, 'bot');
+      const r = submitFixtureEntry(decision, 'bot');
       expect(r, JSON.stringify(r)).toMatchObject({ ok: true });
       const p = openPositions()[0];
       setBook(id, last * 1.01);

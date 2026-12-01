@@ -407,7 +407,7 @@ function researchLane() {
  * before a synchronous check of the whole database; alerts once when the result turns from clean to failed.
  */
 async function runtimeIntegrityPass(lease: LeaseFence) {
-  if (!runtimeIntegrityDue()) return;
+  if (!runtimeIntegrityDue(Date.now(), lease)) return;
   await new Promise<void>((resolve) => setImmediate(resolve));
   if (!stillLeader(lease)) return;
   const wasOk = runtimeIntegrityStatus().record?.ok;

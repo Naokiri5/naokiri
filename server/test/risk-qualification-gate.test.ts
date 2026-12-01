@@ -1,3 +1,4 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedBacktestFixture, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
@@ -5,7 +6,7 @@ import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
 import { evaluateRisk } from '../src/risk/gate.js';
-import { submitEntry, monitorPositions } from '../src/exec/oms.js';
+import { monitorPositions } from '../src/exec/oms.js';
 import { strategyQualification } from '../src/lab/evidence.js';
 import { BACKTEST_MODEL_VERSION, stats, type BtTrade } from '../src/lab/backtest.js';
 import { STRATEGIES } from '../src/lab/strategies.js';
@@ -72,7 +73,7 @@ describe('risk gate: PAPER strategies trade only while qualified', () => {
   });
 
   it('keeps protecting an open position after its strategy stops qualifying', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     losingBacktest();
     expect(reasons(id, last)).toHaveLength(1); // no new exposure
     const p = openPositions()[0];

@@ -1,3 +1,5 @@
+import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
+import { commitConsensus } from '../src/qci/committedEvidence.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,13 +48,16 @@ async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, c
   };
   const context = buildContext(candidate);
   const observed = await runConsensus(context);
-  const report = decide(candidate, context, {
+  const favorable = {
     ...observed,
-    state: 'STRONG_CONSENSUS',
+    state: 'STRONG_CONSENSUS' as const,
     expires_at: new Date(Date.now() + 60_000).toISOString(),
     weighted_opposition: 0,
     domains: observed.domains.map(domain => ({ ...domain, score: 1, support: 1, oppose: 0, abstain: 0 })),
-  }, { trades: 100, expectancyR: 0.2 }, 0, source, checkpoint);
+    consensus_id: observed.consensus_id + '_fixture',
+  };
+  commitConsensus(favorable, []);
+  const report = decide(candidate, context, favorable, { trades: 100, expectancyR: 0.2 }, 0, source, checkpoint);
   expect(report).toMatchObject({ decision: 'PAPER_TRADE', risk: { decision: 'ALLOW' } });
   return report;
 }
@@ -118,6 +123,7 @@ describe('BrainOS spot paper evidence flow', () => {
 
     vi.setSystemTime(start);
     seedProtectionCheckpoint(fence);
+    storeIntegrityResult({ ok: true, checks: [] }, 'takeover', Date.now(), fence);
     const offline = config.offline;
     let session: ReturnType<typeof openPaperSpotSession>;
     try {
@@ -232,6 +238,7 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
       updateControl('owner', { mode: 'PAPER' });
       fence = acquireOrRenewLease('engine', 'bundle-fixture', 60_000)!;
       seedProtectionCheckpoint(fence);
+    storeIntegrityResult({ ok: true, checks: [] }, 'takeover', Date.now(), fence);
       const engine: EngineView = { running: true, role: 'LEADER', startedAt: now - 1000,
         lastTickerAt: now, lastScanAt: now, lastMonitorAt: now, monitorFailing: false };
       const offline = config.offline;

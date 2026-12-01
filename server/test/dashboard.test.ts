@@ -1,3 +1,4 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
@@ -5,7 +6,7 @@ import { rejections } from '../src/market/scanner.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry } from '../src/exec/oms.js';
+
 import { overviewSnapshot, activityFeed, riskMonitor } from '../src/dashboard/overview.js';
 import { commandStatus } from '../src/ops/commandStatus.js';
 import { botStatus } from '../src/bot/bot.js';
@@ -35,7 +36,7 @@ describe('overview dashboard snapshot', () => {
   it('risk monitor reads limits from the accepted policy and usage from the ledger', () => {
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
     const { inst, last } = seedInstrument('ETHUSDT', { seed: 2 }) as any;
-    expect(submitEntry(report(inst.id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(inst.id, last), 'bot').ok).toBe(true);
     const r = riskMonitor();
     expect(r.mode).toBe('PAPER'); expect(r.policy?.version).toBe(1);
     expect(r.limits.positions).toMatchObject({ used: 1, limit: DEFAULT_POLICY.maxConcurrentPositions });

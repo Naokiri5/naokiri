@@ -1,3 +1,4 @@
+import { submitFixtureEntry, queueFixtureApproval } from './entryFixtures.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
@@ -6,7 +7,7 @@ import { strategyConfigVersion } from '../src/ops/tradingMandate.js';
 import { updateControl, getControl } from '../src/core/mode.js';
 import { setSetting } from '../src/core/settings.js';
 import { ledger, PAPER_ACCOUNT, accountState, checkpointPortfolioMarks, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, monitorPositions, emergencyStop, cancelPendingEntries, closeAllPositions, closePosition, executeExit, protectPositions, queueForApproval, decideApproval, expireApprovals, listOrders } from '../src/exec/oms.js';
+import { monitorPositions, emergencyStop, cancelPendingEntries, closeAllPositions, closePosition, executeExit, protectPositions, decideApproval, expireApprovals, listOrders } from '../src/exec/oms.js';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import * as lifecycle from '../src/ops/shutdown.js';
 import { paperFillEvents } from '../src/exec/fillEvents.js';
@@ -57,7 +58,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     const best = book.bids[0][0];
     book.bids = [[best, 0.001], [best * 0.8, 50]];
 
-    const submitted = submitEntry(report(id, last), 'bot');
+    const submitted = submitFixtureEntry(report(id, last), 'bot');
     expect(submitted.ok).toBe(true);
     const [filled] = openPositions();
     expect(filled.qty).toBeGreaterThan(0.001);
@@ -67,12 +68,12 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it('enters with book-walk fill, attaches OMS-monitored stop, exits on stop, reconciles', () => {
     const entry = report(id, last);
-    const r = submitEntry(entry, 'bot');
+    const r = submitFixtureEntry(entry, 'bot');
     expect(r.ok).toBe(true);
     const pos = openPositions()[0]; expect(pos.entry_price).toBeGreaterThan(last); // paid the ask + impact
     expect(listOrders().some((o: any) => o.purpose === 'PROTECTIVE_STOP' && o.status === 'ACTIVE')).toBe(true);
     // duplicate submit is idempotent
-    expect(submitEntry({ ...report(id, last), candidateId: (listOrders().find((o: any) => o.purpose === 'ENTRY') as any).client_order_id.slice(6) }, 'bot').ok).toBe(false);
+    expect(submitFixtureEntry({ ...report(id, last), candidateId: (listOrders().find((o: any) => o.purpose === 'ENTRY') as any).client_order_id.slice(6) }, 'bot').ok).toBe(false);
     setBook(id, last * 0.96); monitorPositions();
     expect(openPositions()).toHaveLength(0);
     const rec = reconcile(); expect(rec.ok).toBe(true); expect(rec.positionsRealized).toBeLessThan(0);
@@ -91,20 +92,20 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it('cannot submit or queue a decision generated for on-demand analysis', () => {
     const analysis = report(id, last, { source: 'MANUAL' });
-    expect(submitEntry(analysis, 'bot')).toEqual({ ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' });
-    expect(queueForApproval({ ...analysis, decision: 'APPROVED_FOR_USER_CONFIRMATION' })).toBeNull();
+    expect(submitFixtureEntry(analysis, 'bot')).toEqual({ ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' });
+    expect(queueFixtureApproval({ ...analysis, decision: 'APPROVED_FOR_USER_CONFIRMATION' })).toBeNull();
     expect(listOrders()).toHaveLength(0);
     expect(openPositions()).toHaveLength(0);
   });
   it('preserves the combined portfolio cash floor after fees and recalculates headroom for the next entry', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, minUnallocatedReservePct: 94, minSettlementReservePct: 5 });
-    const result = submitEntry(report(id, last), 'bot');
+    const result = submitFixtureEntry(report(id, last), 'bot');
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     const cash = accountState().cash;
     expect(cash).toBeGreaterThanOrEqual(9900 - 1e-8);
     expect(cash).toBeLessThan(9901);
     const second = seedInstrument('SOLUSDT', { seed: 3 });
-    const denied = submitEntry(report(second.inst.id, second.last), 'bot');
+    const denied = submitFixtureEntry(report(second.inst.id, second.last), 'bot');
     expect(denied.ok).toBe(false);
     expect(denied.reason).toContain('SIZE_BELOW_VENUE_MINIMUM');
     expect(openPositions()).toHaveLength(1);
@@ -120,7 +121,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
       if (point === 'entry.preTx') acceptPolicy('owner', { ...DEFAULT_POLICY, minUnallocatedReservePct: 95, minSettlementReservePct: 5 });
     });
     try {
-      const denied = submitEntry(report(id, last), 'bot');
+      const denied = submitFixtureEntry(report(id, last), 'bot');
       expect(denied.ok).toBe(false);
       expect(denied.reason).toContain('CASH_RESERVE_FLOOR_REACHED');
     } finally { setCrashHook(null); }
@@ -135,7 +136,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
       if (point === 'entry.preTx') ledger(PAPER_ACCOUNT, 'FEE', -200, 'loss-before-entry');
     });
     try {
-      const denied = submitEntry(report(id, last), 'bot');
+      const denied = submitFixtureEntry(report(id, last), 'bot');
       expect(denied.ok).toBe(false);
       expect(denied.reason).toContain('LOSS_BUDGET_EXHAUSTED');
     } finally { setCrashHook(null); }
@@ -146,12 +147,12 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   it('re-evaluates aggregate and correlated notional headroom at the OMS write boundary', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, maxAggregateNotionalPct: 10, maxCorrelatedNotionalPct: 10 });
     const second = seedInstrument('SOLUSDT', { seed: 2 });
-    const first = submitEntry(report(id,last), 'bot');
+    const first = submitFixtureEntry(report(id,last), 'bot');
     expect(first.ok, JSON.stringify(first)).toBe(true);
     const before = accountState();
     expect(before.positionsValue / before.equity).toBeLessThanOrEqual(0.1);
     const cash = before.cash;
-    const denied = submitEntry(report(second.inst.id,second.last), 'bot');
+    const denied = submitFixtureEntry(report(second.inst.id,second.last), 'bot');
     expect(denied.ok).toBe(false);
     expect(denied.reason).toContain('AGGREGATE_NOTIONAL_CAPACITY');
     expect(openPositions()).toHaveLength(1);
@@ -172,14 +173,14 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
         entryFrequencyWindowMs: 60000, maxEntriesPerWindow: 1 });
       updateControl('owner', { mode: 'PAPER' });
       ledger(PAPER_ACCOUNT, 'DEPOSIT', 10000);
-      expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+      expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
       setBook(id, last * 0.96);
       monitorPositions();
       expect(openPositions()).toHaveLength(0);
       expect(reconcile().ok).toBe(true);
       const cash = accountState().cash;
       closeDb(); openDb(file);
-      const denied = submitEntry(report(id, last * 0.96), 'bot');
+      const denied = submitFixtureEntry(report(id, last * 0.96), 'bot');
       expect(denied.ok).toBe(false);
       expect(denied.reason).toContain('ASSET_POST_EXIT_COOLDOWN');
       expect(denied.reason).toContain('ENTRY_FREQUENCY_CAP');
@@ -191,10 +192,10 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     }
   });
   it('detects offsetting closed-position PnL errors even when aggregate drift is zero', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     setBook(id, last * 0.96); monitorPositions();
     const second = seedInstrument('SOLUSDT', { seed: 3 });
-    expect(submitEntry(report(second.inst.id, second.last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(second.inst.id, second.last), 'bot').ok).toBe(true);
     setBook(second.inst.id, second.last * 0.96); monitorPositions();
     expect(openPositions()).toHaveLength(0);
     expect(reconcile()).toMatchObject({ ok: true, closedPositions: 2, mismatchedClosedPositions: 0 });
@@ -210,7 +211,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(reconcile()).toMatchObject({ ok: false, orphanPrincipalEntries: 1 });
   });
   it('fails G05 when a filled order loses its fill row even though ledger and positions still agree', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     executeExit(p.id, p.qty, 'TEST');
     const g05 = () => releaseGates(null).gates.find((g) => g.id === 'G05')!;
@@ -223,7 +224,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(g05()).toMatchObject({ status: 'FAIL', evidence: expect.stringContaining('1 fill/position evidence discrepancies') });
   });
   it('detects a mismatched principal debit on an open position even when the ledger units and fees agree', () => {
-    const entry = submitEntry(report(id, last), 'bot');
+    const entry = submitFixtureEntry(report(id, last), 'bot');
     expect(entry.ok).toBe(true);
     expect(fillEvidenceMismatches()).toBe(0);
     // Keep REAL and integer cash columns consistent; there is no closed position yet.
@@ -232,7 +233,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(fillEvidenceMismatches()).toBe(1);
   });
   it('detects open-position quantity and realized-loss tampering independently of the matching stop', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     expect(fillEvidenceMismatches()).toBe(0);
     run('UPDATE positions SET qty=qty/2 WHERE id=?', p.id);
@@ -274,11 +275,11 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it.each(['SUBMITTING', 'AMBIGUOUS', 'PARTIALLY_FILLED', 'RESERVED', 'UNKNOWN_STATE'])(
     'blocks new entries on unresolved %s orders without blocking protection', status => {
-      expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+      expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
       const second = seedInstrument('SOLUSDT', { seed: 3 });
       run("INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,status,purpose,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         'unresolved-fixture','unresolved-fixture',PAPER_ACCOUNT,'binance-paper',second.inst.id,'BUY','MARKET',1,status,'ENTRY',Date.now(),Date.now());
-      const denied = submitEntry(report(second.inst.id, second.last), 'bot');
+      const denied = submitFixtureEntry(report(second.inst.id, second.last), 'bot');
       expect(denied.ok).toBe(false);
       expect(denied.reason).toContain('UNRECONCILED_PAPER_ORDERS');
       setBook(id, last * 0.96); monitorPositions();
@@ -287,16 +288,16 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     }
   );
   it('freezes new entries at the shutdown boundary but permits existing protective exits', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const second = seedInstrument('SOLUSDT', { seed: 3 });
     const candidate = report(second.inst.id, second.last);
     const cash = accountState().cash;
     const draining = vi.spyOn(lifecycle, 'isShuttingDown').mockReturnValue(false);
     setCrashHook(point => { if (point === 'entry.preTx') draining.mockReturnValue(true); });
     try {
-      expect(submitEntry(candidate, 'bot')).toEqual({ ok: false, reason: 'PROCESS_SHUTTING_DOWN' });
-      expect(submitEntry(report(second.inst.id, second.last), 'bot')).toEqual({ ok: false, reason: 'PROCESS_SHUTTING_DOWN' });
-      expect(queueForApproval(report(second.inst.id, second.last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))).toBeNull();
+      expect(submitFixtureEntry(candidate, 'bot')).toEqual({ ok: false, reason: 'PROCESS_SHUTTING_DOWN' });
+      expect(submitFixtureEntry(report(second.inst.id, second.last), 'bot')).toEqual({ ok: false, reason: 'PROCESS_SHUTTING_DOWN' });
+      expect(queueFixtureApproval(report(second.inst.id, second.last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))).toBeNull();
       expect(accountState().cash).toBe(cash);
       expect(openPositions()).toHaveLength(1);
       expect(paperFillEvents(0, 10).events).toHaveLength(1);
@@ -308,9 +309,9 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it('records the exit fill when a stored decision carries a non-string trace id', () => {
     const entry = report(id, last);
-    run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      entry.id, entry.candidateId, id, 'crypto', 'LONG', entry.strategy.id, entry.decision, 70, Date.now(), J({ ...entry, traceId: 123 }));
-    expect(submitEntry(entry, 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(entry, 'bot')).toMatchObject({ ok: true });
+    // Simulate corruption discovered after the valid entry, not an entry bypass.
+    run("UPDATE decisions SET report=json_set(report,'$.traceId',123) WHERE id=?", entry.id);
     const p = openPositions()[0];
     executeExit(p.id, p.qty, 'TEST');
     expect(get<{ status: string }>('SELECT status FROM positions WHERE id=?', p.id)!.status).toBe('CLOSED');
@@ -318,7 +319,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it('never closes an approval that carries execution evidence; recovery keeps reporting it', () => {
     updateControl('owner', { mode: 'APPROVAL' });
-    const oid = queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    const oid = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
     run('UPDATE orders SET filled_qty=1 WHERE id=?', oid);
     expireApprovals(); cancelPendingEntries('owner');
     expect(() => decideApproval(oid, false)).not.toThrow();
@@ -327,7 +328,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it('counts a pending approval with a fill row as unresolved even when filled_qty is still 0', () => {
     updateControl('owner', { mode: 'APPROVAL' });
-    const oid = queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    const oid = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
     expect(unreconciledPaperOrders()).toBe(0);
     run("INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES ('orphan-fill',?,1,100,0.1,'TAKER',1)", oid);
     expect(unreconciledPaperOrders()).toBe(1);
@@ -335,11 +336,11 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(get('SELECT status FROM orders WHERE id=?', oid)).toEqual({ status: 'PENDING_APPROVAL' });
     // The risk gate reads the same count: automatic entries stay blocked until the fill is reconciled.
     updateControl('owner', { mode: 'PAPER' });
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: false, reason: expect.stringContaining('UNRECONCILED_PAPER_ORDERS') });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: false, reason: expect.stringContaining('UNRECONCILED_PAPER_ORDERS') });
   });
   it('fails G05 for a non-filled order that carries fill evidence', () => {
     updateControl('owner', { mode: 'APPROVAL' });
-    const oid = queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    const oid = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
     expect(fillEvidenceMismatches()).toBe(0);
     run("INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES ('stray-fill',?,1,100,0.1,'TAKER',1)", oid);
     run("UPDATE orders SET status='CANCELLED' WHERE id=?", oid);
@@ -347,7 +348,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(releaseGates(null).gates.find((g) => g.id === 'G05')!.status).toBe('FAIL');
   });
   it('does not accept a protective stop the OMS did not create as protection', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     expect(unreconciledPaperOrders()).toBe(0);
     const now = Date.now();
@@ -363,7 +364,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toMatchObject({ status: 'RECOVERED' });
   });
   it('does not clear an incident using fresh data when the canonical stop identity is corrupt', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     run("UPDATE orders SET venue='foreign-venue' WHERE client_order_id=?", `stop-${p.id}`);
     expect(protectPositions().positions[0].protected).toBe(false);
@@ -378,7 +379,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(openPositions()).toHaveLength(0);
   });
   it('cannot execute a foreign-account position against the PAPER ledger', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     run("UPDATE positions SET account='another-account' WHERE id=?", p.id);
     const before = get('SELECT COUNT(*) n FROM ledger_entries');
@@ -391,7 +392,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(get('SELECT status FROM protection_incidents WHERE position_id=?', p.id)).toBeUndefined();
   });
   it('denies new exposure immediately when a stop is missing, before an incident is written', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     run("DELETE FROM orders WHERE client_order_id=?", `stop-${p.id}`);
     const engine = { running: false, role: 'STOPPED' as const, startedAt: 0, lastTickerAt: 0,
@@ -411,7 +412,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(openPositions()).toHaveLength(0);
   });
   it('never sells an unsupported SHORT row as a PAPER spot position', () => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     run("UPDATE positions SET direction='SHORT' WHERE id=?", p.id);
     const cash = accountState().cash;
@@ -423,7 +424,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(get('SELECT COUNT(*) n FROM orders')).toEqual(count);
   });
   it.each(['monitor', 'close all'] as const)('does not reuse the same executable bid depth across positions in %s', action => {
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const p = openPositions()[0];
     // A persisted duplicate may predate the current entry guard. Do not manufacture enough depth to close both.
     run(`INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,planned_risk)
@@ -444,14 +445,14 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   it('rolls back a fill envelope with the failed OMS transaction', () => {
     const entry = report(id, last);
     setCrashHook((point) => { if (point === 'entry.precommit') throw new Error('fault before commit'); });
-    try { expect(() => submitEntry(entry, 'bot')).toThrow('fault before commit'); }
+    try { expect(() => submitFixtureEntry(entry, 'bot')).toThrow('fault before commit'); }
     finally { setCrashHook(null); }
     expect(paperFillEvents(0, 5).events).toHaveLength(0);
     expect(openPositions()).toHaveLength(0);
     expect(accountState().cash).toBe(10_000);
   });
   it('takes partial profit, trails stop to breakeven (never widens), then exits', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     setBook(id, last * 1.05); monitorPositions(); // hits T1 (1.5R) & >1R ⇒ trail
     const p = openPositions()[0]; expect(p.qty).toBeGreaterThan(0); expect(p.stop_price).toBeGreaterThanOrEqual(p.entry_price);
     setBook(id, last * 1.0); monitorPositions();
@@ -459,25 +460,25 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(reconcile().ok).toBe(true);
   });
   it('rejects expired consensus and bot entries outside PAPER mode', () => {
-    expect(submitEntry(report(id, last, { consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 1, opposition: 0, expiresAt: new Date(Date.now() - 1).toISOString() } }), 'bot').reason).toMatch(/EXPIRED/);
+    expect(submitFixtureEntry(report(id, last, { consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 1, opposition: 0, expiresAt: new Date(Date.now() - 1).toISOString() } }), 'bot').reason).toMatch(/EXPIRED/);
     updateControl('owner', { mode: 'APPROVAL' });
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(false);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(false);
   });
   it('approval workflow: queued → owner approves → filled', () => {
     updateControl('owner', { mode: 'APPROVAL' });
     const rep = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)', rep.id, rep.candidateId, id, 'crypto', 'LONG', 'trend_pullback', rep.decision, 70, Date.now(), J(rep));
-    const oid = queueForApproval(rep)!; expect(oid).toBeTruthy();
+    const oid = queueFixtureApproval(rep)!; expect(oid).toBeTruthy();
     const res = decideApproval(oid, true); expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
   });
   it('requires an authorized session for online entries while continuing to protect existing positions', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const other = seedInstrument('SOLUSDT', { seed: 5 });
     const candidate = seedInstrument('XRPUSDT', { seed: 7 });
     const pending = report(other.inst.id, other.last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)',
       pending.id, pending.candidateId, pending.instrumentId, 'crypto', 'LONG', pending.strategy.id, pending.decision, 70, Date.now(), J(pending));
-    const pendingId = queueForApproval(pending)!;
+    const pendingId = queueFixtureApproval(pending)!;
     expect(pendingId).toBeTruthy();
     const engine = acquireOrRenewLease('engine', 'worker', 10_000)!;
     const { offline, telegramBotToken } = config;
@@ -485,8 +486,8 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     config.telegramBotToken = '';
     try {
       const cash = accountState().cash;
-      expect(submitEntry(report(candidate.inst.id, candidate.last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'PAPER_SPOT_SESSION_REQUIRED' });
-      expect(queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }), engine)).toBeNull();
+      expect(submitFixtureEntry(report(candidate.inst.id, candidate.last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'PAPER_SPOT_SESSION_REQUIRED' });
+      expect(queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }), engine)).toBeNull();
       expect(decideApproval(pendingId, true, engine)).toEqual({ ok: false, reason: 'PAPER_SPOT_SESSION_REQUIRED' });
       expect(accountState().cash).toBe(cash);
       expect(all('SELECT id FROM fills')).toHaveLength(1);
@@ -508,7 +509,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(pending.risk.policyVersion).toBe(1);
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)',
       pending.id, pending.candidateId, pending.instrumentId, 'crypto', 'LONG', pending.strategy.id, pending.decision, 70, Date.now(), J(pending));
-    const pendingId = queueForApproval(pending)!;
+    const pendingId = queueFixtureApproval(pending)!;
     expect(pendingId).toBeTruthy();
 
     expect(acceptPolicy('owner', { ...DEFAULT_POLICY, riskPerTradePct: DEFAULT_POLICY.riskPerTradePct / 2 }).version).toBe(2);
@@ -517,7 +518,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(accountState().cash).toBe(10_000);
   });
   it('honors session close at the OMS write boundary and continues paper protection', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const original = openPositions()[0];
     const cash = accountState().cash;
     const engine = acquireOrRenewLease('engine', 'worker', 10_000)!;
@@ -525,11 +526,11 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
       if (point === 'entry.preTx') seedSpotCheckpoint(engine, Date.now(), 'CLOSING_DRAINING_ENTRIES');
     });
     try {
-      expect(submitEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_NOT_RUNNING' });
+      expect(submitFixtureEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_NOT_RUNNING' });
     } finally {
       setCrashHook(null);
     }
-    expect(queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }), engine)).toBeNull();
+    expect(queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }), engine)).toBeNull();
     expect(listOrders()).toHaveLength(2);
     expect(accountState().cash).toBe(cash);
     expect(openPositions()).toMatchObject([{ id: original.id }]);
@@ -544,7 +545,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION', createdAt: new Date(decisionAt).toISOString() });
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)',
       pending.id, pending.candidateId, id, 'crypto', 'LONG', pending.strategy.id, pending.decision, 70, decisionAt, J(pending));
-    const orderId = queueForApproval(pending)!;
+    const orderId = queueFixtureApproval(pending)!;
     if (stale === 'order') run('UPDATE orders SET created_at=? WHERE id=?', startedAt - 1, orderId);
     const engine = acquireOrRenewLease('engine', 'worker', 10_000)!;
     seedSpotCheckpoint(engine, startedAt, 'RUNNING');
@@ -557,35 +558,36 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     const engine = acquireOrRenewLease('engine', 'worker', 10_000)!;
     seedSpotCheckpoint(engine, Date.now(), 'RUNNING');
     const candidate = report(id, last, { market: 'crypto-dex' });
-    expect(submitEntry(candidate, 'bot', undefined, engine)).toEqual({
+    expect(submitFixtureEntry(candidate, 'bot', undefined, engine)).toEqual({
       ok: false, reason: 'MARKET_OUTSIDE_SESSION_MANDATE: UNSUPPORTED entry in a BINANCE_SPOT session' });
-    expect(queueForApproval({ ...candidate, decision: 'APPROVED_FOR_USER_CONFIRMATION' }, engine)).toBeNull();
+    expect(queueFixtureApproval({ ...candidate, decision: 'APPROVED_FOR_USER_CONFIRMATION' }, engine)).toBeNull();
     expect(listOrders()).toHaveLength(0);
   });
   it('does not let automation consume an owner approval after a mode change', () => {
     const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
-    const orderId = queueForApproval(pending)!;
-    expect(submitEntry({ ...pending, decision: 'PAPER_TRADE' }, 'bot')).toMatchObject({ ok: false });
+    const orderId = queueFixtureApproval(pending)!;
+    expect(submitFixtureEntry({ ...pending, decision: 'PAPER_TRADE' }, 'bot')).toMatchObject({ ok: false });
     expect(get('SELECT status FROM orders WHERE id=?', orderId)).toEqual({ status: 'PENDING_APPROVAL' });
     expect(openPositions()).toHaveLength(0);
   });
   it('locks owner approval when a legacy LIVE mode is persisted', () => {
     const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)', pending.id, pending.candidateId, id, 'crypto', 'LONG', pending.strategy.id, pending.decision, 70, Date.now(), J(pending));
-    const orderId = queueForApproval(pending)!;
+    const orderId = queueFixtureApproval(pending)!;
     setSetting('control', { ...getControl(), mode: 'BOUNDED_LIVE' });
     expect(decideApproval(orderId, true)).toMatchObject({ ok: false, reason: expect.stringContaining('MODE_NOT_PAPER') });
     expect(openPositions()).toHaveLength(0);
   });
   it('expires an approval with missing evidence and preserves a different unknown execution', () => {
-    const missing = queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
-    const unknown = queueForApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    const missing = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    const unknown = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
     run("UPDATE orders SET status='NEW' WHERE id=?", unknown);
+    run('DELETE FROM decisions WHERE id=(SELECT decision_id FROM orders WHERE id=?)', missing);
     expireApprovals();
     cancelPendingEntries('owner');
     expect(get('SELECT status FROM orders WHERE id=?', missing)).toEqual({ status: 'EXPIRED' });
     const other = seedInstrument('SOLUSDT', { seed: 5 });
-    expect(submitEntry(report(other.inst.id, other.last), 'bot')).toMatchObject({
+    expect(submitFixtureEntry(report(other.inst.id, other.last), 'bot')).toMatchObject({
       ok: false, reason: expect.stringContaining('UNRECONCILED_PAPER_ORDERS'),
     });
     expect(get('SELECT status FROM orders WHERE id=?', unknown)).toEqual({ status: 'NEW' });
@@ -595,7 +597,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     updateControl('owner', { mode: 'APPROVAL' });
     const rep = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)', rep.id, rep.candidateId, id, 'crypto', 'LONG', rep.strategy.id, rep.decision, 70, Date.now(), J(rep));
-    const oid = queueForApproval(rep)!;
+    const oid = queueFixtureApproval(rep)!;
     setCrashHook((point) => {
       if (point !== 'entry.preTx') return;
       setCrashHook(null);
@@ -619,7 +621,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
       updateControl('owner', { pausedNewOrders: true });
     });
     try {
-      expect(submitEntry(report(id, last), 'bot')).toMatchObject({
+      expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({
         ok: false,
         reason: expect.stringContaining('NEW_ORDERS_PAUSED'),
       });
@@ -631,7 +633,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(accountState().cash).toBe(10_000);
   });
   it('emergency stop: blocks, cancels, verifies protection, does not auto-close', () => {
-    submitEntry(report(id, last), 'bot');
+    submitFixtureEntry(report(id, last), 'bot');
     const e = emergencyStop('owner');
     expect(getControl().emergency).toBe(true); expect(e.close).toBe('NOT_REQUESTED'); expect(e.protect.state).toBe('CONFIRMED');
     expect(openPositions()).toHaveLength(1);
@@ -654,7 +656,7 @@ describe('Order-book freshness and fill accounting', () => {
   });
   // ── from PR #4 (fix/mia-4.1-audit-repairs), kept verbatim ──
   it('does not record a full exit when executable order-book depth is unavailable', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0];
     market.deep.get(id)!.book = null;
     expect(executeExit(pos.id, pos.qty, 'TEST')).toBeNull();
@@ -663,7 +665,7 @@ describe('Order-book freshness and fill accounting', () => {
     expect(listOrders().filter((o: any) => o.purpose === 'EXIT_TEST')).toHaveLength(0);
   });
   it('does not execute an exit against a stale order book', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0];
     market.deep.get(id)!.book!.ts = Date.now() - 180_001;
     expect(executeExit(pos.id, pos.qty, 'STALE_BOOK')).toBeNull();
@@ -673,7 +675,7 @@ describe('Order-book freshness and fill accounting', () => {
     ['monitor.preTx', 'EXIT_STOP'],
     ['exit.preTx', 'EXIT_MANUAL_CLOSE'],
   ] as const)('rejects a book that expires at %s and exits once refreshed', (checkpoint, purpose) => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const position = openPositions()[0];
     const cash = accountState().cash;
     const exit = () => purpose === 'EXIT_STOP'
@@ -709,7 +711,7 @@ describe('Order-book freshness and fill accounting', () => {
     }
   });
   it('commits a target that sells the whole position after a venue minimum change', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const position = openPositions()[0];
     // The minimum rises after entry. A half-size exit would leave an unsellable remainder.
     market.instruments.get(id)!.minQty = position.qty * 0.6;
@@ -724,7 +726,7 @@ describe('Order-book freshness and fill accounting', () => {
     expect(reconcile().ok).toBe(true);
   });
   it('time exit sells the exact holding after rounding a preceding target to whole lots', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const position = openPositions()[0];
     const instrument = market.instruments.get(id)!;
     instrument.stepSize = instrument.minQty = position.qty / 3;
@@ -744,7 +746,7 @@ describe('Order-book freshness and fill accounting', () => {
   });
   it('refuses to enter against a stale order book even when the ticker is fresh', () => {
     market.deep.get(id)!.book!.ts = Date.now() - QUALITY_LIMITS.maxExecBookAgeMs - 5_000;
-    const r = submitEntry(report(id, last), 'bot');
+    const r = submitFixtureEntry(report(id, last), 'bot');
     expect(r.ok).toBe(false); expect(r.reason).toMatch(/ORDER_BOOK_STALE/);
     expect(openPositions()).toHaveLength(0);
     expect(accountState().cash).toBe(10_000);
@@ -754,7 +756,7 @@ describe('Order-book freshness and fill accounting', () => {
     const ask = market.price(id)!.ask!;
     // A fill near the allowable slippage boundary must remain within the trade budget.
     book.asks = [[ask, 0.01], [ask * 1.0016, 50]];
-    const result = submitEntry(report(id, last), 'bot');
+    const result = submitFixtureEntry(report(id, last), 'bot');
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     const pos = openPositions()[0];
     const bufferedStop = pos.stop_price * (1 - DEFAULT_POLICY.stopFillBufferPct / 100);
@@ -771,7 +773,7 @@ describe('Order-book freshness and fill accounting', () => {
     const book = market.deep.get(id)!.book!;
     const ask = market.price(id)!.ask!;
     book.asks = [[ask, 0.05], [ask * 1.0008, 50]];
-    expect(submitEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot')).toMatchObject({ ok: true });
     const fill = all<{ qty: number; price: number }>('SELECT qty, price FROM fills')[0];
     expect(fill.price).toBeGreaterThan(ask);
     expect(fill.qty * fill.price).toBeLessThanOrEqual(100 + 1e-9);
@@ -782,7 +784,7 @@ describe('Order-book freshness and fill accounting', () => {
     const book = market.deep.get(id)!.book!;
     const ask = market.price(id)!.ask!;
     book.asks = [[ask, 0.05], [ask * 1.01, 50]];
-    const result = submitEntry(report(id, last), 'bot');
+    const result = submitFixtureEntry(report(id, last), 'bot');
     expect(result).toMatchObject({ ok: false });
     expect(result.reason).toMatch(/^LAST_MOMENT_RISK_DENY: SLIPPAGE/);
     expect(openPositions()).toHaveLength(0);
@@ -791,14 +793,14 @@ describe('Order-book freshness and fill accounting', () => {
   });
   it('accepts the capped size when the executable depth fits within the policy cap', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, maxPositionNotionalPct: 1 });
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0];
     expect(pos.qty * pos.entry_price).toBeLessThanOrEqual(100);
     expect(reconcile().ok).toBe(true);
   });
   it('never prices a stop-out from a stale book or a ticker fallback: keeps it open and raises the alert', () => {
     // CLAUDE.md invariant #4 (PR #4): no synthetic fills. Originally (PR #3) this exit filled at a quote-based price.
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0];
     market.deep.get(id)!.book!.ts = OLD(); // book still shows bids near `last`
     setTicker(last * 0.96); // the market has actually fallen through the stop
@@ -814,7 +816,7 @@ describe('Order-book freshness and fill accounting', () => {
     expect(reconcile().ok).toBe(true);
   });
   it('partial take-profit keeps position, protective stop, fills and cash in step, and is not repeated', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const entry = openPositions()[0]; const qty0 = entry.qty;
     setBook(id, last * 1.05); monitorPositions();
     const p = openPositions()[0]; const s1 = sells();
@@ -838,7 +840,7 @@ describe('Order-book freshness and fill accounting', () => {
   it('never fills an exit from a thin book at top-of-book or an invented price: waits for real depth', () => {
     // CLAUDE.md invariant #4 (PR #4): sufficient fresh depth or no fill. Originally (PR #3) this booked a partial
     // fill plus a synthetic remainder below the worst visible bid.
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0]; const mid = last * 0.96; const ts = Date.now();
     market.deep.get(id)!.book = { bids: [[mid, pos.qty / 10], [mid * 0.999, pos.qty / 10]], asks: [[mid * 1.0002, 50]], ts };
     setTicker(mid, ts - 1);
@@ -852,7 +854,7 @@ describe('Order-book freshness and fill accounting', () => {
     expect(reconcile().ok).toBe(true);
   });
   it('manual close is refused when no fresh price exists, and changes nothing', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0]; const cash = accountState().cash;
     market.deep.get(id)!.book!.ts = OLD(); market.tickers.get(id)!.receivedAt = OLD();
     expect(() => closePosition('owner', pos.id)).toThrow(/fresh/);

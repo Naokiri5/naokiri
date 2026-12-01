@@ -1,10 +1,11 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, executeExit } from '../src/exec/oms.js';
+import { executeExit } from '../src/exec/oms.js';
 import { linkClosedTrades } from '../src/ditas/tradeOutcomes.js';
 import { workerReliability, refreshSupportDiscounts } from '../src/workers/reliability.js';
 import { storedSupportDiscounts } from '../src/qci/supportDiscount.js';
@@ -45,11 +46,13 @@ describe('worker reliability from verified outcomes', () => {
       consensusId, decision.candidateId, id, 'STRONG_CONSENSUS', Date.now(), Date.now() + 60_000, J(packets ? { consensus_id: consensusId, packets } : { consensus_id: consensusId, packetsCompactedAt: 1 }));
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
       decision.id, decision.candidateId, id, 'crypto', 'LONG', decision.strategy.id, decision.decision, 70, 'ALLOW', consensusId, Date.now(), J(decision));
-    const r = submitEntry(decision, 'bot');
+    const r = submitFixtureEntry(decision, 'bot');
     expect(r, JSON.stringify(r)).toMatchObject({ ok: true });
     const p = openPositions()[0];
     setBook(id, last * (win ? 1.01 : 0.99));
     executeExit(p.id, p.qty, 'TEST');
+    // Historical corruption/compaction is observed after a valid entry.
+    if (!packets) run("UPDATE consensus_records SET record=json_set(json_remove(record,'$.packets'),'$.packetsCompactedAt',1) WHERE id=?", consensusId);
   }
 
   it('accounts for exactly the 100 registered workers across the 11 evidence domains', () => {

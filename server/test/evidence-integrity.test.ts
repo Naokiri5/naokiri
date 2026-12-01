@@ -1,3 +1,4 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
@@ -5,7 +6,7 @@ import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
 import { evaluateRisk } from '../src/risk/gate.js';
-import { submitEntry, executeExit, monitorPositions } from '../src/exec/oms.js';
+import { executeExit, monitorPositions } from '../src/exec/oms.js';
 import { linkClosedTrades, LINK_BACKOFF } from '../src/ditas/tradeOutcomes.js';
 import { ACK_KEY, HASH_CHECK_KEY, HASH_CHECK_MAX_AGE_MS, LINK_GRACE_MS, acknowledgeEvidenceFindings, evaluateEvidenceIntegrity, refreshOutcomeHashCheck } from '../src/ditas/evidenceIntegrity.js';
 import { setSetting } from '../src/core/settings.js';
@@ -26,7 +27,7 @@ function openTrade(id: string, last: number) {
   const r = report(id, last);
   run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
     r.id, r.candidateId, id, 'crypto', 'LONG', r.strategy.id, r.decision, 70, 'ALLOW', 'q', Date.now(), J(r));
-  const entry = submitEntry(r, 'bot');
+  const entry = submitFixtureEntry(r, 'bot');
   expect(entry, JSON.stringify(entry)).toMatchObject({ ok: true });
   return openPositions().find((p) => p.id === entry.positionId)!;
 }

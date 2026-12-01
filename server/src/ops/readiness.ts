@@ -79,7 +79,10 @@ export function readiness(e: EngineView, nowTs = Date.now()) {
     // Check the persisted fence and protection result together, not the cached role.
     // A standby may be healthy only with a genuinely current other leader.
     try {
-      const { lease, checkpoint } = readSnapshot(() => ({ lease: currentLease('engine'), checkpoint: laneCheckpoint('protection') }));
+      const { lease, checkpoint, integrity } = readSnapshot(() => {
+        const lease = currentLease('engine');
+        return { lease, checkpoint: laneCheckpoint('protection'), integrity: lease ? runtimeIntegrityStatus(nowTs, lease) : null };
+      });
       const ownerMatches = typeof e.instanceId === 'string' && e.instanceId.length > 0 && lease &&
         (e.role === 'LEADER' ? lease.holder === e.instanceId : lease.holder !== e.instanceId);
       const fenced = !!lease && ownerMatches && ownsFenceAt(lease, lease, nowTs);
@@ -99,16 +102,14 @@ export function readiness(e: EngineView, nowTs = Date.now()) {
         checks.push(durable ? { name: 'monitor', status: 'pass', detail: 'active leader has a current protection checkpoint' }
           : { name: 'monitor', status: 'fail', detail: 'active leader protection checkpoint unavailable' });
       }
+      // Use the incumbent periodic latch from the same snapshot as the lease.
+      checks.push(fenced && integrity?.ok
+        ? { name: 'runtime integrity', status: 'pass', detail: 'current-generation integrity verification passed' }
+        : { name: 'runtime integrity', status: 'fail', detail: 'current-generation integrity evidence missing, failed or expired' });
     } catch {
       checks.push({ name: 'engine', status: 'fail', detail: 'engine lease or protection checkpoint unavailable' });
+      checks.push({ name: 'runtime integrity', status: 'fail', detail: 'integrity evidence unavailable' });
     }
-    // Use the incumbent periodic integrity latch; never run a full historical scan per public probe.
-    try {
-      const integrity = runtimeIntegrityStatus(nowTs);
-      if (!integrity.ok) checks.push({ name: 'runtime integrity', status: 'fail', detail: 'stored integrity evidence failed or expired' });
-      else checks.push({ name: 'runtime integrity', status: integrity.record ? 'pass' : 'info',
-        detail: integrity.record ? 'last integrity verification passed' : 'integrity verification not recorded' });
-    } catch { checks.push({ name: 'runtime integrity', status: 'fail', detail: 'integrity evidence unavailable' }); }
   }
   const ps = providers().filter((p) => p.status !== 'DISABLED');
   checks.push({ name: 'providers', status: 'info', detail: `${ps.filter((p) => p.status === 'LIVE').length}/${ps.length} live` });

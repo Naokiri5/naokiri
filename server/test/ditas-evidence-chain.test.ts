@@ -1,10 +1,11 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, executeExit } from '../src/exec/oms.js';
+import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
 import { linkClosedTrades, type TradeOutcomePayload } from '../src/ditas/tradeOutcomes.js';
 import { reconstructTradeChain } from '../src/ditas/evidenceChain.js';
@@ -47,7 +48,7 @@ describe('trade evidence chain', () => {
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
       decision.id, decision.candidateId, id, 'crypto', 'LONG', decision.strategy.id, decision.decision, 70, 'ALLOW', 'q', Date.now(), J(decision));
     recordOpportunity({ kind: 'DECISION', instrumentId: id, strategyId: decision.strategy.id, dedupeKey: `decision:${decision.id}`, reason: 'test', report: decision });
-    const entry = submitEntry(decision, 'bot', undefined, options.session === false ? undefined : fence);
+    const entry = submitFixtureEntry(decision, 'bot', undefined, options.session === false ? undefined : fence);
     expect(entry, JSON.stringify(entry)).toMatchObject({ ok: true });
     if (options.close !== false) {
       const p = openPositions()[0];

@@ -1,3 +1,5 @@
+import { decisionEvidenceHash } from '../src/decision/commitment.js';
+import { commitConsensus } from '../src/qci/committedEvidence.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDb, all } from '../src/db/db.js';
 import { freshDb, seedInstrument } from './helpers.js';
@@ -80,13 +82,16 @@ describe('Canonical decision and risk mode parity (Phase B)', () => {
   async function favorableConsensus(ctx: WorkerContext) {
     // Real worker/QCI computation with a deliberately favorable deterministic fixture override.
     const observed = await runConsensus(ctx);
-    return {
+    const favorable = {
       ...observed,
+      consensus_id: observed.consensus_id + '_fixture',
       state: 'STRONG_CONSENSUS' as const,
       expires_at: new Date(Date.now() + 60_000).toISOString(),
       weighted_opposition: 0,
       domains: observed.domains.map(d => ({ ...d, score: 1, support: 1, oppose: 0, abstain: 0 })),
     };
+    commitConsensus(favorable, []);
+    return favorable;
   }
 
   it('recomputes identical decision evidence for ENTER, WAIT and REJECT fixtures without executing orders', async () => {
@@ -103,8 +108,12 @@ describe('Canonical decision and risk mode parity (Phase B)', () => {
     const ordersBefore = all('SELECT * FROM orders');
     for (const { state, expected } of cases) {
       const consensus = { ...favorable, state };
-      const { id: firstId, ...first } = decide(cand, ctx, consensus, stats, 0);
-      const { id: secondId, ...second } = decide(cand, ctx, consensus, stats, 0);
+      const a = decide(cand, ctx, consensus, stats, 0);
+      const { id: firstId, evidenceHash: firstHash, ...first } = a;
+      expect(firstHash).toBe(decisionEvidenceHash(a));
+      const b = decide(cand, ctx, consensus, stats, 0);
+      const { id: secondId, evidenceHash: secondHash, ...second } = b;
+      expect(secondHash).toBe(decisionEvidenceHash(b));
       expect(firstId).not.toBe(secondId); // independently recorded decisions, not the same row
       expect(first.finalDecision).toBe(expected);
       expect(second).toEqual(first);

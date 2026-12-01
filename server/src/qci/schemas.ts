@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 /** Part 29.6 versioned evidence + consensus contracts. Validated at every boundary. */
+export const CONSENSUS_VALIDITY_MS = 5 * 60_000;
 export const EVIDENCE_SCHEMA_VERSION = '1.0' as const;
 export const DomainEnum = z.enum(['trend', 'momentum', 'volatility', 'flow', 'liquidity', 'structure', 'regime', 'news', 'onchain', 'risk', 'execution']);
 export const StanceEnum = z.enum(['SUPPORT', 'OPPOSE', 'ABSTAIN']);
@@ -42,6 +43,8 @@ export type ChallengeFinding = z.infer<typeof ChallengeFinding>;
 
 export interface ConsensusRecord {
   schema_version: '1.0'; consensus_id: string; candidate_id: string; event_id: string; instrument_id: string; strategy_id: string;
+  /** New committed records bind strategy revision and pre-QCI evidence snapshot. */
+  strategy_version?: string; memory_snapshot_id?: string;
   state: ConsensusState; reason_codes: string[];
   created_at: string; expires_at: string; analysis_ms: number;
   /** v1 records predate support discounts; v2 discounts measured-unreliable SUPPORT; v3 retains opposing fractions. */

@@ -4,6 +4,7 @@ import { getControl } from '../core/mode.js';
 import { unreconciledPaperOrders } from '../exec/recovery.js';
 import { fillEvidenceMismatches, reconcile } from '../portfolio/calendar.js';
 import { currentPolicy } from '../risk/policy.js';
+import { runtimeIntegrityStatus } from './runtimeIntegrity.js';
 import { hasCurrentProtection } from './protectionHealth.js';
 import { ownsLease, type LeaseFence } from './lease.js';
 import { mandateCapitalDenial, mandateEntryDenial, type EntryScope } from './tradingMandate.js';
@@ -47,6 +48,7 @@ export function paperSpotEntryDenial(fence: LeaseFence | null, at: number, entry
   if (!ledger.ok || unreconciledPaperOrders() || fillEvidenceMismatches()) return 'EXECUTION_NOT_RECONCILED';
   if (!currentPolicy() || !Number.isFinite(ledger.cash) || ledger.cash <= 0) return 'SESSION_RISK_POLICY_OR_FUNDS_UNAVAILABLE';
   if (!config.offline && !hasCurrentProtection(fence, at)) return 'SESSION_PROTECTION_UNVERIFIED';
+  if (!config.offline && !runtimeIntegrityStatus(at, fence).ok) return 'SESSION_INTEGRITY_UNVERIFIED';
   return null;
 }
 

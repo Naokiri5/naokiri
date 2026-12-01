@@ -4,7 +4,7 @@ import { readiness, checkScanStall, staleAfter, _resetWatchdog, type EngineView 
 import { config } from '../src/config.js';
 import { all, closeDb, isDbOpen, run } from '../src/db/db.js';
 import { acquireOrRenewLease, currentLease, releaseLease } from '../src/ops/lease.js';
-import { RUNTIME_INTEGRITY_KEY } from '../src/ops/runtimeIntegrity.js';
+import { RUNTIME_INTEGRITY_KEY, storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
 import { setSetting } from '../src/core/settings.js';
 import { buildApp } from '../src/index.js';
 
@@ -19,6 +19,7 @@ describe('readiness probe', () => {
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T - 1_000);
     const fence = acquireOrRenewLease('engine', 'leader-a', 7_200_000, T - 2_000)!;
     seedProtectionCheckpoint(fence);
+    storeIntegrityResult({ ok: true, checks: [] }, 'takeover', Date.now(), fence);
     vi.setSystemTime(T);
   });
   afterEach(() => { config.offline = wasOffline; vi.useRealTimers(); });
@@ -76,6 +77,14 @@ describe('readiness probe', () => {
     expect(standby.ready).toBe(true); expect(byName(standby, 'monitor')!.status).toBe('pass');
     (config as any).offline = true;
     expect(readiness(engine({ running: false, role: 'STOPPED', monitorFailing: true }), T).ready).toBe(true);
+  });
+  it('blocks readiness if the current lease and protection checkpoint lack integrity proof', () => {
+    expect(readiness(engine(), T).ready).toBe(true);
+    run('DELETE FROM settings WHERE key=?', RUNTIME_INTEGRITY_KEY);
+    const r = readiness(engine(), T);
+    expect(byName(r, 'monitor')?.status).toBe('pass');
+    expect(byName(r, 'runtime integrity')?.status).toBe('fail');
+    expect(r.ready).toBe(false);
   });
   it('requires a current-generation completed protection checkpoint without startup grace', () => {
     const standby = engine({ role: 'STANDBY', instanceId: 'standby' });

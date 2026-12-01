@@ -1,10 +1,11 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedInstrument } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, executeExit } from '../src/exec/oms.js';
+import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
 import { all, get, run, J, closeDb } from '../src/db/db.js';
 import { migrate, SCHEMA_VERSION } from '../src/db/migrations.js';
@@ -26,7 +27,7 @@ function closedTrade(id: string, last: number, exits: number[] = [1], withDitasE
   run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
     r.id, r.candidateId, id, 'crypto', 'LONG', r.strategy.id, r.decision, 70, 'ALLOW', 'q', Date.now(), J(r));
   const event = withDitasEvent ? recordOpportunity({ kind: 'DECISION', instrumentId: id, strategyId: r.strategy.id, dedupeKey: `decision:${r.id}`, reason: 'test', report: r }) : null;
-  const entry = submitEntry(r, 'bot');
+  const entry = submitFixtureEntry(r, 'bot');
   expect(entry, JSON.stringify(entry)).toMatchObject({ ok: true });
   const position = openPositions().find((p) => p.id === entry.positionId)!;
   for (const fraction of exits) executeExit(position.id, position.qty * fraction, 'TEST');
@@ -79,7 +80,7 @@ describe('closed-trade learning linker', () => {
 
   it('does not link open positions or positions closed after the link time', () => {
     const r = report(id, last);
-    expect(submitEntry(r, 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(r, 'bot').ok).toBe(true);
     expect(linkClosedTrades(Date.now() + 1).linked).toBe(0);
     const position = openPositions()[0];
     executeExit(position.id, position.qty, 'TEST');

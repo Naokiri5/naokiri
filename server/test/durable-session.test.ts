@@ -1,3 +1,4 @@
+import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,6 +61,7 @@ function prepareSpotSession(leaseAt = NOW - 1) {
   const fence = acquireOrRenewLease('engine', 'leader-a', 1_000, leaseAt)!;
   vi.setSystemTime(NOW);
   seedProtectionCheckpoint(fence);
+  storeIntegrityResult({ ok: true, checks: [] }, 'takeover', Date.now(), fence);
   return fence;
 }
 
@@ -238,6 +240,16 @@ describe('durable Binance spot paper authorization', () => {
     expect(paperSpotEntryDenial(fence, NOW)).toBeNull();
   });
 
+  it('blocks online entry without current integrity evidence despite a fresh protection checkpoint', () => {
+    const fence = prepareSpotSession();
+    openPaperSpotSession(engine, fence, MANDATE, NOW);
+    expect(paperSpotEntryDenial(fence, NOW)).toBeNull();
+    run("DELETE FROM settings WHERE key='ops.runtimeIntegrity'");
+    expect(paperSpotEntryDenial(fence, NOW)).toBe('SESSION_INTEGRITY_UNVERIFIED');
+    expect(paperSpotSessionPreflight(engine, NOW).checks).toContainEqual(expect.objectContaining({ id: 'execution-lane', status: 'BLOCKED' }));
+    storeIntegrityResult({ ok: true, checks: [] }, 'runtime', NOW, fence);
+    expect(paperSpotEntryDenial(fence, NOW)).toBeNull();
+  });
   it('blocks a new lease generation from reusing a same-millisecond owner authorization', () => {
     const fence = prepareSpotSession(NOW);
     vi.setSystemTime(NOW);

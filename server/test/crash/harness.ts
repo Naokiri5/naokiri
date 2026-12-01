@@ -1,3 +1,4 @@
+import { seedFixtureEntryEvidence } from '../entryFixtures.js';
 /**
  * Parent-side harness for the paper-OMS crash suite: file-backed DB stages, child spawning, snapshots.
  * The parent opens the DB only between children (open → read/write → close), so it never holds a connection while
@@ -50,7 +51,7 @@ export function newCaseDir(template?: string) {
 export function report(instrumentId: string, last: number, decision: DecisionReport['decision']): DecisionReport {
   return { id: `dec_${CANDIDATE}`, candidateId: CANDIDATE, traceId: 'tr_crash', asset: 'ETHUSDT', instrumentId, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
     entryRef: last, stopLoss: last * 0.97, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
-    consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+    consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 240_000).toISOString() },
     decision, opportunity: { score: 70, version: 'v', factors: [], missing: [] } } as unknown as DecisionReport;
 }
 
@@ -63,11 +64,12 @@ export function buildStage(stage: Stage) {
   const { dir, db } = newCaseDir();
   const { inst, last } = seedMarket();
   const rep = report(inst.id, last, stage === 'pending' ? 'APPROVED_FOR_USER_CONFIRMATION' : 'PAPER_TRADE');
-  writeFileSync(join(dir, 'report.json'), J(rep));
   withDb(db, () => {
     seedStrategies(); promoteStrategiesWithEvidence();
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: stage === 'pending' ? 'APPROVAL' : 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', DEPOSIT);
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)', rep.id, rep.candidateId, inst.id, 'crypto', 'LONG', 'trend_pullback', rep.decision, 70, Date.now(), J(rep));
+    seedFixtureEntryEvidence(rep);
+    writeFileSync(join(dir, 'report.json'), J(rep));
     if (stage === 'pending' && !queueForApproval(rep)) throw new Error('approval was not queued');
     if (stage === 'open' || stage === 'aged') { const r = submitEntry(rep, 'bot'); if (!r.ok) throw new Error(`stage entry failed: ${r.reason}`); }
     if (stage === 'aged') run('UPDATE positions SET opened_at=opened_at-?', 49 * 3600_000);

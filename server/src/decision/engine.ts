@@ -1,6 +1,9 @@
 import type { Candidate, WorkerContext } from '../workers/types.js';
 import type { ConsensusRecord } from '../qci/schemas.js';
 import { isExpired } from '../qci/coordinator.js';
+import { committedConsensus } from '../qci/committedEvidence.js';
+import { canonical } from '../core/signing.js';
+import { decisionEvidenceHash } from './commitment.js';
 import { scoreOpportunity, type OpportunityScore } from './scoring.js';
 import { evaluateRisk, type RiskDecision } from '../risk/gate.js';
 import { currentPolicy, DEFAULT_POLICY } from '../risk/policy.js';
@@ -27,7 +30,7 @@ export interface DecisionReport {
   positionSize: { qty: number; notional: number; plannedMaxLoss: number } | null;
   expectedCosts: { feesUsd: number | null; spreadBps: number | null; slippageBps: number | null; costR: number | null; funding: 'N/A (spot)' };
   riskAssessment: string[]; missingInformation: string[]; dataFreshness: { quoteAgeMs: number | null; candleAgeMs: number | null; bookAgeMs: number | null; status: string };
-  opportunity: OpportunityScore; consensus: { id: string; state: string; support: number; opposition: number; expiresAt: string };
+  opportunity: OpportunityScore; consensus: { id: string; state: string; support: number; opposition: number; expiresAt: string; evidenceHash?: string };
   risk: RiskDecision | null; decision: DecisionState; finalDecision: 'ENTER' | 'WAIT' | 'REJECT' | 'MONITOR';
   steps: PipelineStep[]; indicators: ReturnType<typeof readIndicators>;
   /** Explanatory knowledge references (Academy). Never read by the risk gate or OMS. */
@@ -35,6 +38,8 @@ export interface DecisionReport {
   thinking?: ThinkRoutingResult;
   disclaimer: string;
   source?: 'MANUAL';
+  /** Digest of the complete committed report (legacy reports lack this). */
+  evidenceHash?: string;
   /** Automated scanner checkpoint for restart bookkeeping, not execution authorization. */
   scanCheckpoint?: ScanDecisionCheckpoint;
 }
@@ -52,8 +57,14 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   for (const [name, d] of [['Technical conditions', 'trend'], ['Order flow', 'flow'], ['Whale / large-print activity', 'flow'], ['News & source credibility', 'news']] as const) {
     const x = dom(d); step(name, x?.score == null ? 'SKIP' : x.score > 0 ? 'PASS' : 'WARN', x?.score == null ? 'no non-abstaining evidence' : `domain score ${x.score.toFixed(2)} (${x.support}↑ ${x.oppose}↓ ${x.abstain}○)`);
   }
-  const expired = isExpired(qci);
-  step('QCI consensus record', qci.state === 'STRONG_CONSENSUS' && !expired ? 'PASS' : qci.state === 'VETOED' ? 'FAIL' : 'WARN', `${expired ? 'EXPIRED' : qci.state}: ${qci.reason_codes.slice(0, 3).join('; ')}`);
+  const decisionAt = Date.now();
+  const expired = isExpired(qci, decisionAt);
+  const proof = qci.state === 'STRONG_CONSENSUS' && !expired ? committedConsensus(qci.consensus_id, decisionAt) : null;
+  const evidenceValid = !!proof && canonical(proof.consensus) === canonical(qci) &&
+    qci.candidate_id === cand.id && qci.instrument_id === cand.instrumentId && qci.event_id === cand.eventId &&
+    qci.strategy_id === cand.strategyId && qci.strategy_version === cand.strategyVersion && qci.trace_id === cand.traceId &&
+    qci.memory_snapshot_id === ctx.memorySnapshotId && canonical(ctx.candidate) === canonical(cand);
+  step('QCI consensus record', evidenceValid ? 'PASS' : qci.state === 'VETOED' ? 'FAIL' : 'WARN', `${expired ? 'EXPIRED' : qci.state === 'STRONG_CONSENSUS' && !evidenceValid ? 'UNVERIFIED_COMMITTED_EVIDENCE' : qci.state}: ${qci.reason_codes.slice(0, 3).join('; ')}`);
   step('Strategy performance & regime suitability', stratStats && stratStats.trades >= 20 ? (stratStats.expectancyR > 0 ? 'PASS' : 'FAIL') : 'WARN', stratStats ? `OOS ${stratStats.trades} trades, ${stratStats.expectancyR.toFixed(3)}R expectancy; regime ${cand.regime}` : `no out-of-sample record; regime ${cand.regime}`);
   const opp = scoreOpportunity(qci, stratStats, correlatedOpen);
   const pol = currentPolicy()?.policy ?? DEFAULT_POLICY;
@@ -64,7 +75,7 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   else if (q.status === 'FAIL' || !ctx.ticker) decision = 'INSUFFICIENT_DATA';
   else if (!ctx.safety.eligibleForAutomation || qci.state === 'VETOED') decision = 'REJECTED';
   else if (expired) decision = 'WAIT_FOR_CONFIRMATION';
-  else if (qci.state === 'NO_QUORUM' || qci.state === 'MIXED_CONSENSUS') decision = 'WAIT_FOR_CONFIRMATION';
+  else if (qci.state !== 'STRONG_CONSENSUS' || !evidenceValid) decision = 'WAIT_FOR_CONFIRMATION';
   else if (opp.score < pol.minOpportunityScore) decision = 'APPROVED_FOR_MONITORING';
   else if (mode === 'OBSERVE') decision = 'APPROVED_FOR_MONITORING';
   // Defense in depth: a stale or directly persisted LIVE mode must never produce a
@@ -95,9 +106,9 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
     positionSize: risk?.sizing ? { qty: risk.sizing.qty, notional: risk.sizing.notional, plannedMaxLoss: risk.sizing.plannedMaxLoss } : null,
     expectedCosts: { feesUsd: risk?.sizing?.estFees ?? null, spreadBps: (risk?.evaluated.spreadBps as number) ?? ctx.impact?.spreadBps ?? null, slippageBps: (risk?.evaluated.impactBps as number) ?? ctx.impact?.impactBps ?? null, costR: (risk?.evaluated.costR as number) ?? null, funding: 'N/A (spot)' },
     riskAssessment: [...ctx.safety.reasons, ...(risk?.reasonCodes ?? []), 'Stop trigger is not a guaranteed fill; gaps and thin liquidity can exceed planned loss.'],
-    missingInformation: [...qci.missing_inputs, ...opp.missing.map((m) => `score factor missing: ${m}`)],
+    missingInformation: [...qci.missing_inputs, ...(qci.state === 'STRONG_CONSENSUS' && !evidenceValid ? ['QCI_COMMITTED_EVIDENCE_UNVERIFIED'] : []), ...opp.missing.map((m) => `score factor missing: ${m}`)],
     dataFreshness: { quoteAgeMs: q.quoteAgeMs, candleAgeMs: q.candleAgeMs, bookAgeMs: q.bookAgeMs, status: q.status },
-    opportunity: opp, consensus: { id: qci.consensus_id, state: expired ? 'EXPIRED' : qci.state, support: qci.weighted_support, opposition: qci.weighted_opposition, expiresAt: qci.expires_at },
+    opportunity: opp, consensus: { id: qci.consensus_id, state: expired ? 'EXPIRED' : qci.state, support: qci.weighted_support, opposition: qci.weighted_opposition, expiresAt: qci.expires_at, ...(evidenceValid && proof ? { evidenceHash: proof.hash } : {}) },
     risk, decision, finalDecision: final, steps, indicators: readIndicators(ctx.f), knowledge: strategyKnowledge(cand.strategyId),
     thinking: routeThinking({
       preference: 'AUTO',
@@ -114,6 +125,7 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
     }),
     disclaimer: 'Opportunity score and consensus are evidence summaries, not probabilities of profit. Paper trading only.',
   };
+  report.evidenceHash = decisionEvidenceHash(report);
   record('decision.engine', performance.now() - t0);
   tx(() => {
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',

@@ -1,4 +1,4 @@
-import { SignedPacket, type EvidencePacket, type ConsensusRecord, type ConsensusState } from './schemas.js';
+import { CONSENSUS_VALIDITY_MS, SignedPacket, type EvidencePacket, type ConsensusRecord, type ConsensusState } from './schemas.js';
 import { verify } from '../core/signing.js';
 import { DOMAINS, REQUIRED_DOMAINS, WORKERS } from '../workers/registry.js';
 import { dispatch, flushWorkerStats, isApplicable } from '../workers/runtime.js';
@@ -7,7 +7,7 @@ import { discountSupport, storedSupportDiscounts } from './supportDiscount.js';
 import type { WorkerContext } from '../workers/types.js';
 import { uid, iso } from '../core/util.js';
 import { record } from '../core/latency.js';
-import { run, J } from '../db/db.js';
+import { commitConsensus } from './committedEvidence.js';
 
 /**
  * Part 29 L3 consensus coordinator. Not a majority vote:
@@ -17,7 +17,7 @@ import { run, J } from '../db/db.js';
  *  - any veto ⇒ VETOED; critical challenge ⇒ VETOED; timeouts are ABSTAIN.
  * Thresholds are research defaults, NOT calibrated — labeled as such in every record.
  */
-export const QCI_POLICY = { supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: 5 * 60_000 };
+export const QCI_POLICY = { supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: CONSENSUS_VALIDITY_MS };
 export const DOMAIN_WEIGHTS: Record<string, number> = { trend: 0.16, momentum: 0.1, volatility: 0.08, flow: 0.1, liquidity: 0.12, structure: 0.1, regime: 0.1, news: 0.06, onchain: 0.04, risk: 0.08, execution: 0.06 };
 const COORDINATOR_VERSION = 'qci-coordinator@1.4.0';
 const seen = new Set<string>(); // replay protection
@@ -136,14 +136,19 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
     Date.parse(p.analysis_timestamp) + QCI_POLICY.validityMs), created + QCI_POLICY.validityMs);
   const rec: ConsensusRecord = {
     schema_version: '1.0', consensus_id: uid('qci'), candidate_id: ctx.candidate.id, event_id: ctx.candidate.eventId, instrument_id: ctx.candidate.instrumentId,
-    strategy_id: ctx.candidate.strategyId, state, reason_codes: reasons, created_at: iso(created), expires_at: iso(expires), analysis_ms: Math.round(ms * 100) / 100,
+    strategy_id: ctx.candidate.strategyId, strategy_version: ctx.candidate.strategyVersion,
+    ...(ctx.memorySnapshotId ? { memory_snapshot_id: ctx.memorySnapshotId } : {}), state, reason_codes: reasons, created_at: iso(created), expires_at: iso(expires), analysis_ms: Math.round(ms * 100) / 100,
     method: { id: 'domain-capped-weighted-v3', support_threshold: QCI_POLICY.supportThreshold, max_opposition: QCI_POLICY.maxOpposition, min_response_ratio: QCI_POLICY.minResponseRatio, calibration: 'NOT_CALIBRATED' },
     workers: { eligible, responding, abstaining, failed, quarantined, rejected_packets: rejected },
     domains: agg.domains, dependency_groups: agg.groups, weighted_support: round3(agg.weightedSupport), weighted_opposition: round3(agg.weightedOpposition),
     vetoes, challenge, support_discounts: discounted, missing_inputs: missing, coordinator_version: COORDINATOR_VERSION, trace_id: ctx.candidate.traceId,
   };
-  try { run('INSERT INTO consensus_records(id,candidate_id,instrument,state,created_at,expires_at,record) VALUES (?,?,?,?,?,?,?)', rec.consensus_id, rec.candidate_id, rec.instrument_id, rec.state, created, expires, J({ ...rec, packets })); } catch { /* persistence failure doesn't create approval */ }
+  commitConsensus(rec, packets);
   return rec;
 }
-export const isExpired = (r: ConsensusRecord, nowTs = Date.now()) => Date.parse(r.expires_at) <= nowTs;
+export const isExpired = (r: ConsensusRecord, nowTs = Date.now()) => {
+  const created = Date.parse(r.created_at), expires = Date.parse(r.expires_at);
+  return !Number.isSafeInteger(nowTs) || nowTs <= 0 || !Number.isSafeInteger(created) || created <= 0 || created > nowTs ||
+    !Number.isSafeInteger(expires) || expires <= nowTs || expires <= created || expires - created > QCI_POLICY.validityMs;
+};
 const round3 = (x: number) => Math.round(x * 1000) / 1000;

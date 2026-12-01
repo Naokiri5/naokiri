@@ -1,3 +1,4 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ingestCandleBatch, validateCandleBatch, REBUILD_MIN_BARS } from '../src/market/fabric.js';
 import { market } from '../src/market/store.js';
@@ -10,7 +11,7 @@ import { report } from './crash/harness.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, monitorPositions } from '../src/exec/oms.js';
+import { monitorPositions } from '../src/exec/oms.js';
 import { reconcile } from '../src/portfolio/calendar.js';
 
 const inst = { id: 'crypto:binance:TESTUSDT', symbol: 'TESTUSDT', base: 'TEST', quote: 'USDT', market: 'crypto' as const, venue: 'binance', tickSize: 0.01, stepSize: 0.001, minQty: 0.001, minNotional: 5 };
@@ -344,10 +345,10 @@ describe('provider circuit entry safety', () => {
     acceptPolicy('owner', DEFAULT_POLICY);
     updateControl('owner', { mode: 'PAPER' });
     ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
-    expect(submitEntry(report(held.inst.id, held.last, 'PAPER_TRADE'), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(held.inst.id, held.last, 'PAPER_TRADE'), 'bot').ok).toBe(true);
     await trip('binance');
     const proposed = { ...report(next.inst.id, next.last, 'PAPER_TRADE'), id: 'dec_circuit_next', candidateId: 'cand_circuit_next' };
-    const denied = submitEntry(proposed, 'bot');
+    const denied = submitFixtureEntry(proposed, 'bot');
     expect(denied.ok).toBe(false);
     expect(denied.reason).toContain('DATA_QUALITY_FAIL:primary provider binance circuit is OPEN');
     expect(openPositions()).toHaveLength(1);

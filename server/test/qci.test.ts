@@ -7,7 +7,8 @@ import { WORKERS } from '../src/workers/registry.js';
 import { EvidencePacket } from '../src/qci/schemas.js';
 import { sign } from '../src/core/signing.js';
 import { market } from '../src/market/store.js';
-import { get } from '../src/db/db.js';
+import { get, getDb } from '../src/db/db.js';
+import { commitConsensus } from '../src/qci/committedEvidence.js';
 import { decide } from '../src/decision/engine.js';
 import type { Candidate } from '../src/workers/types.js';
 
@@ -130,6 +131,32 @@ describe('QCI (Part 29)', () => {
     expect(same.weightedSupport).toBe(0);
     expect(same.weightedOpposition).toBeCloseTo(0.5);
     expect(aggregate(Array.from({ length: 30 }, () => packet('a', 'SUPPORT')), domains).weightedSupport).toBe(1);
+  });
+  it('does not emit a consensus if its durable write is rejected', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 2 });
+    const db = getDb();
+    db.exec("CREATE TEMP TRIGGER deny_qci_write BEFORE INSERT ON consensus_records BEGIN SELECT RAISE(ABORT, 'fixture denied commit'); END");
+    const c = candidate(inst.id, last);
+    try {
+      await expect(runConsensus(buildContext(c))).rejects.toThrow('QCI_EVIDENCE_NOT_DURABLY_COMMITTED');
+      expect(get('SELECT id FROM consensus_records WHERE candidate_id=?', c.id)).toBeUndefined();
+      expect(get('SELECT id FROM decisions WHERE candidate_id=?', c.id)).toBeUndefined();
+    } finally { db.exec('DROP TRIGGER deny_qci_write'); }
+  });
+  it('refuses to emit a verdict when a successful synchronous write exceeds the commit budget', async () => {
+    const { inst, last } = seedInstrument('XRPUSDT', { seed: 9 });
+    const initial = await runConsensus(buildContext(candidate(inst.id, last)));
+    const rec = { ...initial, consensus_id: initial.consensus_id + '_slow', candidate_id: initial.candidate_id + '_slow' };
+    const db = getDb();
+    const timeout = db.prepare('PRAGMA busy_timeout').get();
+    const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValue(351);
+    try {
+      expect(() => commitConsensus(rec, [])).toThrow('QCI_EVIDENCE_NOT_DURABLY_COMMITTED');
+    } finally { clock.mockRestore(); }
+    // The completed synchronous write can remain as forensic evidence; no decision was emitted.
+    expect(get('SELECT id FROM consensus_records WHERE id=?', rec.consensus_id)).toBeDefined();
+    expect(get('SELECT id FROM decisions WHERE candidate_id=?', rec.candidate_id)).toBeUndefined();
+    expect(db.prepare('PRAGMA busy_timeout').get()).toEqual(timeout);
   });
   it('produces a consensus record with explicit state, expiry, and calibration label', async () => {
     const { inst, last } = seedInstrument('XRPUSDT', { seed: 9 });

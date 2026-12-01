@@ -41,6 +41,18 @@ describe('USD-M market truth sample', () => {
           buyBaseFp: '2000000001', sellBaseFp: '1000000000', deltaBaseFp: '1000000001' }] } });
     expect(() => JSON.stringify(result)).not.toThrow();
   });
+  it('orders same-millisecond trades by numeric venue sequence across digit boundaries', () => {
+    const w = bridged();
+    w.trade(trade(8, T + 1_100), T + 1_100);
+    w.trade(trade(9, T + 2_100, { p: '100' }), T + 2_100);
+    w.trade(trade(10, T + 2_100, { p: '102' }), T + 2_100);
+    w.trade(trade(11, T + 3_200), T + 3_200);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(12, T + 5_100), T + 5_100);
+    expect(w.finish(T + 5_500)).toMatchObject({ status: 'OBSERVED', tradingAuthority: false,
+      evidence: { bars: [{ startMs: T + 2_000, trades: 2, openFp: '100000000000',
+        closeFp: '102000000000', lowFp: '100000000000', highFp: '102000000000', vwapFp: '101000000000' }] } });
+  });
   it.each([
     ['missing previous update', { pu: 98 }, 'DEPTH_SEQUENCE_GAP'],
     ['duplicate sequence', { U: 101, u: 101, pu: 100 }, 'DEPTH_SEQUENCE_GAP'],

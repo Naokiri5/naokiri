@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshDb, seedInstrument } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { setSetting } from '../src/core/settings.js';
@@ -6,6 +6,7 @@ import { evaluateRisk } from '../src/risk/gate.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
+import { acquireOrRenewLease, releaseLease } from '../src/ops/lease.js';
 import { takeoverIntegrity } from '../src/ops/integrity.js';
 import {
   refreshRuntimeIntegrity, runtimeIntegrityDue, runtimeIntegrityStatus, storeIntegrityResult,
@@ -19,6 +20,22 @@ const fail = () => ({ ok: false, checks: [{ name: 'quick_check', ok: true, detai
 describe('runtime integrity latch', () => {
   beforeEach(() => freshDb());
 
+  it('requires integrity proof from the exact current lease generation and refreshes immediately after takeover', () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0);
+    try {
+      const first = acquireOrRenewLease('engine', 'worker', 1000, T0)!;
+      expect(runtimeIntegrityStatus(T0, first).ok).toBe(false);
+      storeIntegrityResult(pass(), 'takeover', T0, first);
+      expect(runtimeIntegrityStatus(T0, first).ok).toBe(true);
+      expect(releaseLease(first.name, first.holder, first.acquired_at, first.epoch)).toBe(true);
+      const next = acquireOrRenewLease('engine', 'worker', 1000, T0)!;
+      expect(next.epoch).toBeGreaterThan(first.epoch);
+      expect(runtimeIntegrityStatus(T0, next).ok).toBe(false);
+      expect(runtimeIntegrityDue(T0, next)).toBe(true);
+      expect(refreshRuntimeIntegrity(pass, T0, next)?.ok).toBe(true);
+      expect(runtimeIntegrityStatus(T0, next).ok).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
   it('does not deny before any check has run, passes a clean result, and denies a failed one', () => {
     expect(runtimeIntegrityStatus(T0)).toMatchObject({ ok: true, record: null });
     storeIntegrityResult(pass(), 'takeover', T0);

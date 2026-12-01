@@ -45,6 +45,19 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) does not emit a consensus if its durable write is rejected' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) refuses to emit a verdict when a successful synchronous write exceeds the commit budget' },
+  { file: 'server/test/ops-readiness.test.ts', fullName: 'readiness probe blocks readiness if the current lease and protection checkpoint lack integrity proof' },
+  { file: 'server/test/trade-bars.test.ts', fullName: 'trade-built bars: ordering, lateness and quarantine refuses model candles when a time-final bar still contains provisional trades' },
+  { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary rejects an uncommitted report, including offline executions, without new orders or fills' },
+  { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary revalidates evidence on approval and does not alter the pending order when unavailable' },
+  { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary rejects an altered persisted approval even when the owner reads that same altered report' },
+  { file: 'server/test/durable-session.test.ts', fullName: 'durable Binance spot paper authorization blocks online entry without current integrity evidence despite a fresh protection checkpoint' },
+  { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary does not require entry evidence to settle an existing protective exit' },
+  { file: 'server/test/features.test.ts', fullName: 'FeatureEngine (incremental, Part 33.5) quarantines malformed bars without advancing state and accepts a corrected replay' },
+  { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample orders same-millisecond trades by numeric venue sequence across digit boundaries' },
+  { file: 'server/test/runtime-integrity.test.ts', fullName: 'runtime integrity latch requires integrity proof from the exact current lease generation and refreshes immediately after takeover' },
+
   ...[
     'rejects direct owner-context LIVE activation with no optional gate callback',
     'rejects direct LIVE activation even if the supplied callback incorrectly approves',

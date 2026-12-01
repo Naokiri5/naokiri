@@ -1,8 +1,9 @@
+import { submitFixtureEntry, queueFixtureApproval } from './entryFixtures.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { all, get, J, run } from '../src/db/db.js';
 import { updateControl } from '../src/core/mode.js';
 import type { DecisionReport } from '../src/decision/engine.js';
-import { decideApproval, executeExit, monitorPositions, queueForApproval, submitEntry } from '../src/exec/oms.js';
+import { decideApproval, executeExit, monitorPositions } from '../src/exec/oms.js';
 import { market } from '../src/market/store.js';
 import { acquireOrRenewLease, type LeaseFence } from '../src/ops/lease.js';
 import {
@@ -160,7 +161,7 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
 
   it('rejects an entry whose actual cost exceeds the authorized capital and writes no financial rows', () => {
     seedSession(engine, { ceiling: 50 });
-    const result = submitEntry(report(id, last), 'bot', undefined, engine);
+    const result = submitFixtureEntry(report(id, last), 'bot', undefined, engine);
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/^MANDATE_CAPITAL_CEILING: open 0\.00 \+ realized loss 0\.00 \+ entry \d+\.\d{2} exceeds authorized 50\.00$/);
     expect(financialRows()).toEqual({ orders: 0, fills: 0, positions: 0, ledger: 0 });
@@ -170,11 +171,11 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
 
   it('counts open exposure toward the ceiling so successive entries cannot exceed it', () => {
     seedSession(engine, { ceiling: 10_000 });
-    expect(submitEntry(report(id, last), 'bot', undefined, engine)).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot', undefined, engine)).toMatchObject({ ok: true });
     const exposure = openPaperExposure();
     expect(exposure).toBeGreaterThan(0);
     run('UPDATE brainos_sessions SET capital_ceiling=?', exposure + 1);
-    const second = submitEntry(report(otherId, otherLast), 'bot', undefined, engine);
+    const second = submitFixtureEntry(report(otherId, otherLast), 'bot', undefined, engine);
     expect(second.ok).toBe(false);
     // The first entry's fee is a realized loss under the mandate, so it also counts toward the ceiling.
     expect(second.reason).toMatch(/^MANDATE_CAPITAL_CEILING: open \d+\.\d{2} \+ realized loss [1-9]\d*\.\d{2} \+ entry/);
@@ -183,7 +184,7 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
 
   it('counts net losses realized under the mandate, fees included, toward the ceiling', () => {
     seedSession(engine, { ceiling: 10_000 });
-    expect(submitEntry(report(id, last), 'bot', undefined, engine)).toMatchObject({ ok: true });
+    expect(submitFixtureEntry(report(id, last), 'bot', undefined, engine)).toMatchObject({ ok: true });
     setBook(id, last * 0.96);
     monitorPositions(undefined, engine);
     expect(openPositions()).toHaveLength(0);
@@ -191,14 +192,14 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
     expect(loss).toBeGreaterThan(0);
     // A ceiling just above the realized loss leaves no room for another entry, although nothing is open.
     run('UPDATE brainos_sessions SET capital_ceiling=?', loss + 1);
-    const next = submitEntry(report(otherId, otherLast), 'bot', undefined, engine);
+    const next = submitFixtureEntry(report(otherId, otherLast), 'bot', undefined, engine);
     expect(next.ok).toBe(false);
     expect(next.reason).toMatch(/^MANDATE_CAPITAL_CEILING: open 0\.00 \+ realized loss \d+\.\d{2} \+ entry/);
     expect(openPositions()).toHaveLength(0);
   });
 
   it('conserves integer cost basis across carry-in partial and final exits', () => {
-    const entry = submitEntry(report(id, last), 'bot', undefined, engine);
+    const entry = submitFixtureEntry(report(id, last), 'bot', undefined, engine);
     expect(entry.ok).toBe(true);
     const p = openPositions()[0];
     const buyUnits = -get<{ amount_units: number }>("SELECT amount_units FROM ledger_entries WHERE ref=? AND kind='BUY'", entry.orderId!)!.amount_units;
@@ -220,12 +221,12 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
     expect(closed).toEqual({ openUnits: 0, realizedUnits: sessionCash() - buyUnits });
     expect(closed.realizedUnits).toBeLessThan(0);
     run('UPDATE brainos_sessions SET capital_ceiling=?', -closed.realizedUnits / 1e8 + 1);
-    expect(submitEntry(report(otherId, otherLast), 'bot', undefined, engine).reason).toMatch(/^MANDATE_CAPITAL_CEILING/);
+    expect(submitFixtureEntry(report(otherId, otherLast), 'bot', undefined, engine).reason).toMatch(/^MANDATE_CAPITAL_CEILING/);
   });
 
   it('fails closed on inconsistent capital booking timestamps', () => {
     seedSession(engine);
-    const entry = submitEntry(report(id, last), 'bot', undefined, engine);
+    const entry = submitFixtureEntry(report(id, last), 'bot', undefined, engine);
     expect(entry.ok).toBe(true);
     const m = get<MandateColumns>('SELECT * FROM brainos_sessions')!;
     run("UPDATE ledger_entries SET ts=ts+1 WHERE kind='BUY' AND ref=?", entry.orderId!);
@@ -238,10 +239,10 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
 
   it('blocks new exposure on inconsistent open-position principal without disabling protective exits', () => {
     seedSession(engine, { ceiling: 10_000 });
-    const first = submitEntry(report(id, last), 'bot', undefined, engine);
+    const first = submitFixtureEntry(report(id, last), 'bot', undefined, engine);
     expect(first.ok).toBe(true);
     run("UPDATE ledger_entries SET amount=amount-1, amount_units=amount_units-100000000 WHERE ref=? AND kind='BUY'", first.orderId!);
-    const next = submitEntry(report(otherId, otherLast), 'bot', undefined, engine);
+    const next = submitFixtureEntry(report(otherId, otherLast), 'bot', undefined, engine);
     expect(next).toMatchObject({ ok: false, reason: 'EXECUTION_NOT_RECONCILED' });
     expect(openPositions()).toHaveLength(1);
     setBook(id, last * 0.96);
@@ -254,7 +255,7 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
     const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)',
       pending.id, pending.candidateId, id, 'crypto', 'LONG', pending.strategy.id, pending.decision, 70, Date.now(), J(pending));
-    const orderId = queueForApproval(pending, engine)!;
+    const orderId = queueFixtureApproval(pending, engine)!;
     expect(orderId).toBeTruthy();
     const decided = decideApproval(orderId, true, engine);
     expect(decided.ok).toBe(false);
@@ -267,8 +268,8 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
     seedSession(engine, { mind });
     const before = financialRows();
     for (const entry of [report(id, last), futuresEntry(last), memecoinEntry(last)]) {
-      expect(submitEntry(entry, 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_NOT_SPOT_PAPER' });
-      expect(queueForApproval({ ...entry, decision: 'APPROVED_FOR_USER_CONFIRMATION' }, engine)).toBeNull();
+      expect(submitFixtureEntry(entry, 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_NOT_SPOT_PAPER' });
+      expect(queueFixtureApproval({ ...entry, decision: 'APPROVED_FOR_USER_CONFIRMATION' }, engine)).toBeNull();
     }
     expect(financialRows()).toEqual(before);
     expect(all('SELECT id FROM orders')).toHaveLength(0);
@@ -276,26 +277,26 @@ describe('mandate enforcement at the paper OMS write boundary', () => {
 
   it('a spot session rejects futures and memecoin entries before any fill is simulated', () => {
     seedSession(engine);
-    expect(submitEntry(futuresEntry(last), 'bot', undefined, engine)).toEqual({
+    expect(submitFixtureEntry(futuresEntry(last), 'bot', undefined, engine)).toEqual({
       ok: false, reason: 'MARKET_OUTSIDE_SESSION_MANDATE: FUTURES entry in a BINANCE_SPOT session' });
-    expect(submitEntry(memecoinEntry(last), 'bot', undefined, engine)).toEqual({
+    expect(submitFixtureEntry(memecoinEntry(last), 'bot', undefined, engine)).toEqual({
       ok: false, reason: 'MARKET_OUTSIDE_SESSION_MANDATE: SOLANA_MEMECOIN entry in a BINANCE_SPOT session' });
     expect(all('SELECT id FROM orders')).toHaveLength(0);
   });
 
   it('a session recorded as LIVE can never reach the paper fill path', () => {
     seedSession(engine, { environment: 'LIVE' });
-    expect(submitEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_NOT_SPOT_PAPER' });
+    expect(submitFixtureEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_NOT_SPOT_PAPER' });
     expect(financialRows()).toEqual({ orders: 0, fills: 0, positions: 0, ledger: 0 });
   });
 
   it('an expired mandate or changed risk policy blocks new entries', () => {
     seedSession(engine, { startedAt: Date.now() - DAY - 1 });
     run('UPDATE brainos_sessions SET expires_at=?', Date.now() - 1);
-    expect(submitEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_MANDATE_EXPIRED' });
+    expect(submitFixtureEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_MANDATE_EXPIRED' });
     run('UPDATE brainos_sessions SET expires_at=?', Date.now() + DAY);
     acceptPolicy('owner', { ...DEFAULT_POLICY });
-    expect(submitEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' });
+    expect(submitFixtureEntry(report(id, last), 'bot', undefined, engine)).toEqual({ ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' });
     expect(openPositions()).toHaveLength(0);
   });
 });

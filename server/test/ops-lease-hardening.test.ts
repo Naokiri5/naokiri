@@ -1,3 +1,4 @@
+import { seedFixtureEntryEvidence } from './entryFixtures.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
@@ -50,10 +51,10 @@ vi.mock('../src/ditas/forecastVerifier.js', async (orig) => {
 
 function report(id: string, last: number): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
-  return { id: `dec_${cid}`, candidateId: cid, traceId: 'tr', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
+  return seedFixtureEntryEvidence({ createdAt: new Date().toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
     entryRef: last, stopLoss: last * 0.97, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
     consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 60_000).toISOString() },
-    decision: 'PAPER_TRADE', opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport;
+    decision: 'PAPER_TRADE', opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
 }
 const steal = () => run('UPDATE runtime_leases SET holder=?, expires_at=? WHERE name=?', 'other-host:1:x', Date.now() + 600_000, ENGINE_LEASE);
 const count = (t: string) => get<{ n: number }>(`SELECT COUNT(*) n FROM ${t}`)!.n;
@@ -556,14 +557,18 @@ describe('engine lease hardening (additive to holdEngine)', () => {
   });
 
   it('the background lane alerts once when the runtime check turns from clean to failed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now(); vi.setSystemTime(start);
     expect(_test.holdEngine()).toBe(true);
-    run("UPDATE settings SET value=json_set(value,'$.checkedAt',?) WHERE key=?", Date.now() - 31 * 60_000, RUNTIME_INTEGRITY_KEY);
+    // Keep the same lease generation while time advances through the verification cadence.
+    run('UPDATE runtime_leases SET expires_at=? WHERE name=?', start + 60 * 60_000, ENGINE_LEASE);
+    vi.setSystemTime(start + 31 * 60_000);
     run("UPDATE audit_log SET hash='tampered' WHERE id=(SELECT MIN(id) FROM audit_log)");
     await _test.backgroundLane();
     expect(runtimeIntegrityStatus().reasons[0]).toMatch(/^RUNTIME_INTEGRITY_FAILED: audit chain/);
     const alerts = () => all<any>("SELECT title FROM notifications WHERE title='New entries paused: integrity check failed'").length;
     expect(alerts()).toBe(1);
-    run("UPDATE settings SET value=json_set(value,'$.checkedAt',?) WHERE key=?", Date.now() - 6 * 60_000, RUNTIME_INTEGRITY_KEY);
+    vi.setSystemTime(start + 37 * 60_000);
     await _test.backgroundLane(); // retried after 5 minutes, still failing: no second alert
     expect(alerts()).toBe(1);
     expect(runtimeIntegrityStatus().record!.checkedAt).toBeGreaterThan(Date.now() - 60_000);

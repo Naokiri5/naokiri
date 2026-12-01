@@ -105,6 +105,7 @@ describe('fenced PAPER soak observation writer', () => {
   function start() {
     const fence = acquireOrRenewLease('engine', 'soak-leader', 60_000)!;
     vi.setSystemTime(START); seedProtectionCheckpoint(fence);
+    storeIntegrityResult({ ok: true, checks: [] }, 'takeover', START, fence);
     authorizePaperSpotSession(engine, fence, { capitalCeiling: 5_000, durationHours: 360, authorizedBy: 'owner' });
     storeIntegrityResult({ ok: true, checks: [] }, 'runtime', START, fence);
     return fence;

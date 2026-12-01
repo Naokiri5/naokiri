@@ -353,3 +353,49 @@ also requires the staged final ledger/order/position/stop reconciliation, matchi
 opening mandate and unpaused PAPER control. No changes to modes, admission,
 execution, risk policy, scheduler, deployment, or database schema. HOLD on LIVE
 and production cutover remains in force.
+
+## 6. V4 foundation reconciliation — 2026-12-01 (PR #140)
+
+The ten V4 follow-up briefs are reconciled against the incumbent system, not imported as parallel prototypes.
+Code in this increment is intended for the canonical PAPER runtime. An implementation or local test result is not a
+production qualification, a profitability claim, or permission to enable LIVE.
+
+| Proposed responsibility | Integrated implementation / remaining dependency |
+|---|---|
+| Brain: Phase 0 QCI commitment and verdict handoff | `qci/committedEvidence.ts` persists the verdict and original packet payload in the existing consensus table. The decision engine accepts only matching, committed, unexpired strong consensus. A missing/failed/late commit produces no actionable verdict; the 250 ms budget bounds lock waiting and rejects over-budget results, not synchronous disk I/O cancellation. |
+| Brain-to-heart: evidence-bound execution | `decision/commitment.ts` and `exec/decisionEvidence.ts` bind the existing decision record and its QCI digest, with revalidation in the incumbent OMS transaction for both automatic and approved entries. Old or altered evidence does not authorize a new entry. Exits remain independent. Hashes detect corruption, not a privileged attacker who can rewrite both records and hashes. |
+| Backbone: hot feature fabric and benchmark | Retain `market/tradeBars.ts` and `features/indicators.ts` as the normalized trade-bar and indicator owners. Reject malformed bars without watermark advance; corrected replay resumes the existing engine. Numeric venue sequence orders same-millisecond trades correctly. The parity regression uses 1,200 finalized synthetic trade bars, not claimed live feed data. Existing feature-ingest latency benchmark is the canonical performance check. |
+| Backbone: futures/short-interval feed | Existing sampled USD-M market truth remains research-only. No continuous finalized-stream/backfill coverage or 64-bar warm-up certificate from a 5.5-second sample; wire continuity, recovery and freshness into the existing market fabric before strategic authority. Never turn book update IDs into trade IDs. |
+| Heart: Phase 1 OMS, risk and ledger | Existing `risk/gate.ts`, `exec/oms.ts`, `portfolio/ledger.ts` remain the only authorities. No duplicate RiskGateVerdictV4 or financial schema. Full PostgreSQL transactional writer migration, concurrent mutation/fencing, disaster recovery and durable venue reconciliation remain future gates; read projections alone are not a writer. Pool and replica capacity require real load evidence. |
+| Reflexes: heartbeat, recovery, safety | Extend the existing runtime integrity latch with exact lease identity (holder, acquired-at, epoch); online session authorization, entry, readiness and soak now require the incumbent leader's integrity proof. A replacement leader cannot reuse a predecessor's check. Keep the protection lane independent of entry authorization. |
+| External venue reconciliation and paper simulator | Keep canonical depth-walk PAPER OMS and the existing recovery/incident paths. Verified private venue snapshots, order identity and fill reconciliation, pessimistic queue/replay simulation and fault injection remain prerequisites; fabricated adapter receipts are not evidence. |
+| Operational promotion | No policy bypass, branch protection edit, automatic LIVE arming, or claimed deployment. Require exact-commit CI, authentic prospective PAPER samples, recovery/venue evidence, and all existing release gates. |
+
+### Data flow and ownership
+
+```mermaid
+flowchart TD
+  P[Market providers] --> F[Market fabric & validated final bars]
+  F --> I[Canonical FeatureEngine]
+  I --> W[Scanner / strategy workers]
+  W --> Q[QCI evidence aggregation]
+  Q --> C[(Committed consensus + packets)]
+  C --> D[Canonical decision engine]
+  D --> E[(Committed decision report)]
+  E --> O[Canonical OMS transaction]
+  L[Current leader lease + integrity / protection] --> O
+  R[Risk policy and current portfolio state] --> O
+  O -->|Authorized PAPER entry| H[Existing paper execution and ledger]
+  H --> T[Independent protection / exits]
+  H --> M[DITAS / audit / journal]
+  T --> M
+  M --> W
+  Q -->|Unverified or expired| N[Wait / no new exposure]
+  O -->|Denied / stale / mismatch| N
+```
+
+**Order for the remaining implementation:** (1) exact-commit verification and prospective PAPER operation; (2)
+complete canonical PostgreSQL write-path migration with atomic capital invariants, restart and lease tests;
+(3) continuous normalized market truth and replay/latency evidence; (4) authentic external venue read/reconciliation
+and pessimistic simulator validation; (5) research/shadow comparison of learning and FAST/DEEP routes without
+self-promoting or bypassing risk; (6) independently review the existing release gates before any LIVE decision.

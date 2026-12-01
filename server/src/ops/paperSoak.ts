@@ -27,7 +27,7 @@ export function recordPaperSoakObservation(fence: LeaseFence, engine: EngineView
     if (!session || session.state !== 'RUNNING' || session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER' ||
         session.started_at === null || session.expires_at === null || session.expires_at - session.started_at < PAPER_SOAK_MS ||
         !sessionBoundToLease(session, fence)) return false;
-    const integrity = runtimeIntegrityStatus(at);
+    const integrity = runtimeIntegrityStatus(at, fence);
     const checkedAt = integrity.record?.checkedAt;
     if (integrity.record?.source !== 'runtime' || checkedAt === undefined || checkedAt < session.started_at ||
         checkedAt > at || at - checkedAt > MAX_INTEGRITY_SAMPLE_AGE_MS) return false;

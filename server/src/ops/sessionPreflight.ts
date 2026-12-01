@@ -1,3 +1,4 @@
+import { runtimeIntegrityStatus } from './runtimeIntegrity.js';
 import { FAST_RESEARCH_MAX_AGE_MS } from '../choice/dualResearch.js';
 import { DEEP_RESEARCH_MAX_AGE_MS, dualResearchStatus } from '../choice/dualRuntime.js';
 import { config } from '../config.js';
@@ -55,6 +56,7 @@ export interface PaperSpotSessionPreflight {
 }
 
 const MANDATE_DENIAL_DETAIL: Record<string, string> = {
+  SESSION_INTEGRITY_UNVERIFIED: 'The current engine generation has not verified database integrity. Existing exits continue.',
   SESSION_PROTECTION_UNVERIFIED: 'The current engine generation has no verified protection checkpoint. Existing exits continue.',
   SESSION_MANDATE_MISSING: 'This session has no trading mandate. Close it and authorize a new session with a capital limit.',
   SESSION_MANDATE_NOT_BOUND: 'This mandate was granted to an earlier session. Close it and authorize a new session.',
@@ -188,6 +190,7 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
   const session = durableSessionStatus();
   const mandate = session ? sessionMandate(session) : null;
   const capital = mandate ? mandateCapitalInUse(mandate, at) : null;
+  const integrityReady = config.offline || (!!lease && runtimeIntegrityStatus(at, lease).ok);
   const activeDenial = state === 'RUNNING'
     ? paperSpotEntryDenial(lease, at) ?? (capital?.verified ? null : 'MANDATE_CAPITAL_UNVERIFIABLE') : null;
   const leaseDetail = activeDenial && MANDATE_DENIAL_DETAIL[activeDenial] ? MANDATE_DENIAL_DETAIL[activeDenial]
@@ -207,7 +210,7 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
     { id: 'owner-verification', label: 'Owner verification', status: stepUp === 'unavailable' ? 'BLOCKED' : 'PASS',
       detail: stepUp === 'unavailable' ? 'Set up an authenticator in Security Center to authorize sensitive actions.' : 'Owner verification is available for sensitive actions.' },
     ...paperChecks(engine, at),
-    { id: 'execution-lane', label: 'Spot paper execution', status: leader && !activeDenial ? 'PASS' : 'BLOCKED', detail: leaseDetail },
+    { id: 'execution-lane', label: 'Spot paper execution', status: leader && !activeDenial && integrityReady ? 'PASS' : 'BLOCKED', detail: !integrityReady ? 'Current-generation integrity verification required.' : leaseDetail },
     { id: 'session-lifecycle', label: 'Session controls', status: state === 'CLOSED' ? 'PASS' : 'BLOCKED',
       detail: state === 'CLOSED' ? 'A new spot paper session requires explicit owner authorization.'
         : state === 'CLOSING_DRAINING_ENTRIES' ? 'Entry authority is revoked while positions and orders are reconciled.'

@@ -1,5 +1,5 @@
 import { createHash, type Hash } from 'node:crypto';
-import type { Candle } from './types.js';
+import { validCandleValues, type Candle } from './types.js';
 
 /**
  * Trade-built bars (BrainOS V2 roadmap P1.2).
@@ -514,11 +514,12 @@ export class TradeBarBuilder {
 
 /** Converts a usable final bar to the canonical `Candle` consumed by `FeatureEngine`. Unusable bars return null. */
 export function tradeBarCandle(bar: TradeBar): Candle | null {
-  if (bar.status !== 'FINAL' || bar.trades === 0 || bar.quality.invalidated || bar.quality.feedGap ||
+  if (bar.status !== 'FINAL' || bar.trades === 0 || bar.quality.invalidated || bar.quality.feedGap || bar.quality.provisionalTrades !== 0 ||
       bar.openFp === null || bar.highFp === null || bar.lowFp === null || bar.closeFp === null) return null;
   const n = (fp: bigint) => Number(fp) / 1e9;
-  return {
+  const candle: Candle = {
     t: bar.startMs, o: n(bar.openFp), h: n(bar.highFp), l: n(bar.lowFp), c: n(bar.closeFp),
     v: n(bar.baseVolumeFp), qv: n(bar.quoteVolumeFp), n: bar.trades, tbv: n(bar.buyBaseFp), closeTime: bar.endMs - 1,
   };
+  return validCandleValues(candle) ? candle : null;
 }

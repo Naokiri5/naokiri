@@ -84,6 +84,14 @@ describe('trade-built bars: ordering, lateness and quarantine', () => {
     expect(a.bars[0]).toMatchObject({ openFp: 10n * FP, closeFp: 13n * FP });
   });
 
+  it('refuses model candles when a time-final bar still contains provisional trades', () => {
+    const b = build();
+    b.ingest(trade(T0 + 100, 2n * FP, FP, { finality: 'provisional' }), T0 + 100);
+    b.advance(T0 + 5_000);
+    expect(b.finalBars(1_000)[0]).toMatchObject({ status: 'FINAL', quality: { provisionalTrades: 1 } });
+    expect(tradeBarCandle(b.finalBars(1_000)[0])).toBeNull();
+  });
+
   it('quarantines late, duplicate, future-dated and malformed trades without touching published bars', () => {
     const b = build();
     const first = trade(T0 + 100, 2n * FP, FP);
@@ -213,16 +221,26 @@ describe('trade-built bars: reorgs, gaps and bounds', () => {
   });
 
   it('feeds final trade bars into the canonical FeatureEngine without a second indicator engine', () => {
-    const b = build({ intervalsMs: [1_000], maxFinalBars: 400 });
-    for (let s = 0; s < 260; s++) {
+    const b = build({ intervalsMs: [1_000], maxFinalBars: 1_250 });
+    for (let s = 0; s < 1_200; s++) {
       const price = BigInt(100 + (s % 7)) * FP;
       b.ingest(trade(T0 + s * 1_000 + 10, price, FP, { participant: `w${s % 9}` }), T0 + s * 1_000 + 10);
     }
-    b.advance(T0 + 300_000);
+    b.advance(T0 + 1_202_000);
     const candles = b.finalBars(1_000).map(tradeBarCandle).filter((c): c is NonNullable<typeof c> => c !== null);
+    expect(candles).toHaveLength(1_200);
     const engine = new FeatureEngine();
-    expect(engine.ingest(candles)).toBe(candles.length);
-    expect(engine.last).toMatchObject({ t: candles.at(-1)!.t, n: candles.length });
+    expect(engine.ingest(candles)).toBe(1_200);
+    const reference = new FeatureEngine();
+    reference.ingest(Array.from({ length: 1_200 }, (_, s) => {
+      const p = 100 + s % 7, t = T0 + s * 1_000;
+      return { t, o: p, h: p, l: p, c: p, v: 1, qv: p, n: 1, tbv: 1, closeTime: t + 999 };
+    }));
+    const incremental = new FeatureEngine();
+    for (let i = 0; i < candles.length; i += 17) incremental.ingest(candles.slice(i, i + 17));
+    expect(engine.last).toEqual(reference.last);
+    expect(incremental.last).toEqual(reference.last);
+    expect(engine.last).toMatchObject({ t: candles.at(-1)!.t, n: 400 }); // FeatureEngine's bounded candle history
     expect(Number.isFinite(engine.last!.ema20) && Number.isFinite(engine.last!.rsi14) && Number.isFinite(engine.last!.atr14)).toBe(true);
     expect(engine.last!.takerBuyRatio).toBeCloseTo(1, 9); // every fixture trade is a taker buy
   });

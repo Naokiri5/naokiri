@@ -1,3 +1,4 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { cashBalance, ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, monitorPositions, executeExit, closeAllPositions } from '../src/exec/oms.js';
+import { monitorPositions, executeExit, closeAllPositions } from '../src/exec/oms.js';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import { paperSettlementCursor } from '../src/exec/fillEvents.js';
 import { acquireOrRenewLease, LeaseLostError } from '../src/ops/lease.js';
@@ -34,7 +35,7 @@ describe('protection incidents', () => {
   beforeEach(() => {
     freshDb(); market.reset(); ({ inst: { id }, last } = seedInstrument('ETHUSDT', { seed: 2 }) as any);
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
   });
 
   it('provider outage: keeps the position open, opens one incident, alerts once and blocks new entries on the instrument', () => {
@@ -54,7 +55,7 @@ describe('protection incidents', () => {
     const denied = riskFor(next.inst.id, next.last);
     expect(denied.decision).toBe('DENY');
     expect(denied.reasonCodes).toContain(`PROTECTION_INCIDENT_OPEN:${incident}`);
-    expect(submitEntry(report(next.inst.id, next.last), 'bot')).toMatchObject({ ok: false,
+    expect(submitFixtureEntry(report(next.inst.id, next.last), 'bot')).toMatchObject({ ok: false,
       reason: expect.stringContaining(`PROTECTION_INCIDENT_OPEN:${incident}`) });
     expect(openPositions()).toHaveLength(1);
 
@@ -104,7 +105,7 @@ describe('protection incidents', () => {
       const checkAt = 1_900_000_000_000;
       const first = openPositions()[0];
       const second = seedInstrument('SOLUSDT', { seed: 4 });
-      const secondEntry = submitEntry(report(second.inst.id, second.last), 'bot');
+      const secondEntry = submitFixtureEntry(report(second.inst.id, second.last), 'bot');
       expect(secondEntry.ok).toBe(true);
       run('UPDATE positions SET targets=?, opened_at=1 WHERE id=?', targets, first.id);
       setBook(id, last * 0.96, checkAt);
@@ -182,7 +183,7 @@ describe('protection incidents survive a restart', () => {
     closeDb(); openDb(dbPath); market.reset();
     const { inst, last } = seedInstrument('ETHUSDT', { seed: 2 }) as any;
     seedStrategies(); promoteStrategiesWithEvidence(); acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
-    expect(submitEntry(report(inst.id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(inst.id, last), 'bot').ok).toBe(true);
     stale(inst.id); monitorPositions();
     closeDb(); openDb(dbPath); // restart
     expect(listIncidents()[0]).toMatchObject({ status: 'OPEN', instrument: inst.id });

@@ -1,10 +1,11 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, executeExit } from '../src/exec/oms.js';
+import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
 import { linkClosedTrades } from '../src/ditas/tradeOutcomes.js';
 import { evidenceCoverage, classifyDecisionEvidence } from '../src/ditas/evidenceCoverage.js';
@@ -47,7 +48,7 @@ describe('EVIDENCE Omega coverage', () => {
       d.id, d.candidateId, id, 'crypto', 'LONG', d.strategy.id, d.decision, 70, 'ALLOW', consensusId, Date.now(), J(d));
     if (o.ditas !== false) recordOpportunity({ kind: 'DECISION', instrumentId: id, strategyId: d.strategy.id, dedupeKey: `decision:${d.id}`, reason: 'test', report: d });
     if (o.trade) {
-      const entry = submitEntry(d, 'bot', undefined, fence);
+      const entry = submitFixtureEntry(d, 'bot', undefined, fence);
       expect(entry, `entry refused: ${JSON.stringify(entry)}`).toMatchObject({ ok: true });
       const p = openPositions()[0];
       setBook(id, last * 1.01);

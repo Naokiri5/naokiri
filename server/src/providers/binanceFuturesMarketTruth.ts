@@ -76,7 +76,7 @@ export interface FuturesTruthObservation {
     depthAt: number; tradeAt: number;
     bestBidFp: string; bestAskFp: string;
     /** Only fully observed, finalized one-second bars, not session-level CVD. */
-    bars: { startMs: number; endMs: number; trades: number; buyBaseFp: string; sellBaseFp: string; deltaBaseFp: string }[];
+    bars: { startMs: number; endMs: number; trades: number; buyBaseFp: string; sellBaseFp: string; deltaBaseFp: string; openFp: string; closeFp: string; highFp: string; lowFp: string; vwapFp: string }[];
   };
 }
 const observation = (symbol: FuturesResearchSymbol, startedAt: number, now: number, status: FuturesTruthObservation['status'],
@@ -164,7 +164,7 @@ export class FuturesMarketTruthWindow {
       if (at > eventAt || at < this.startedAt || first > last || at < this.tradeAt ||
           (this.lastTradeId !== null && id !== this.lastTradeId + 1)) throw new Error('TRADE_SEQUENCE_GAP');
       if (this.tradeEvents >= MAX_TRADES) throw new Error('TRADE_SAMPLE_LIMIT');
-      const trade: TradeEvent = { instrumentId: futuresResearchInstrumentId(this.symbol), eventId: 'agg:' + id,
+      const trade: TradeEvent = { instrumentId: futuresResearchInstrumentId(this.symbol), eventId: 'agg:' + String(id).padStart(16, '0'),
         eventTimeMs: at, priceFp: exact(row.p), baseQtyFp: exact(row.q), aggressor: row.m ? 'sell' : 'buy', finality: 'final' };
       if (this.bars.ingest(trade, now).status !== 'ACCEPTED') throw new Error('TRADE_BAR_REJECTED');
       this.lastTradeId = id;
@@ -180,10 +180,11 @@ export class FuturesMarketTruthWindow {
       return observation(this.symbol, this.startedAt, now, 'UNAVAILABLE', 'INSUFFICIENT_FRESH_CONTINUITY');
     this.bars.advance(now);
     const bars = this.bars.finalBars(1_000).filter(bar =>
-      bar.startMs >= this.firstTradeAt && bar.endMs <= this.tradeAt && !bar.quality.feedGap &&
+      bar.startMs >= this.firstTradeAt && bar.endMs <= this.tradeAt && bar.trades > 0 && !bar.quality.feedGap &&
       !bar.quality.invalidated && bar.quality.provisionalTrades === 0).map(bar => {
       const sell = bar.baseVolumeFp - bar.buyBaseFp;
       return { startMs: bar.startMs, endMs: bar.endMs, trades: bar.trades,
+        openFp: bar.openFp!.toString(), closeFp: bar.closeFp!.toString(), highFp: bar.highFp!.toString(), lowFp: bar.lowFp!.toString(), vwapFp: bar.vwapFp!.toString(),
         buyBaseFp: bar.buyBaseFp.toString(), sellBaseFp: sell.toString(), deltaBaseFp: (bar.buyBaseFp - sell).toString() };
     });
     const result = observation(this.symbol, this.startedAt, now, 'OBSERVED', null, {

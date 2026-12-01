@@ -1,4 +1,4 @@
-import { INTERVAL_MS, type Candle, type Interval } from '../market/types.js';
+import { INTERVAL_MS, validCandleValues, type Candle, type Interval } from '../market/types.js';
 
 export interface Detection {
   instrument: string; timeframe: Interval; detectedAt: number; kind: string;
@@ -19,7 +19,7 @@ export function validateCandles(candles: readonly Candle[], timeframe: Interval,
   if (!candles.length) issues.add('no closed candles');
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
-    if (![c.t, c.o, c.h, c.l, c.c, c.v].every(Number.isFinite) || c.t < 0 || Math.min(c.o, c.h, c.l, c.c) <= 0 || c.v < 0 || c.l > Math.min(c.o, c.c) || c.h < Math.max(c.o, c.c) || c.h < c.l) issues.add('invalid OHLCV');
+    if (!validCandleValues(c)) issues.add('invalid OHLCV');
     if (c.t + duration > asOf || (c.closeTime != null && (!Number.isFinite(c.closeTime) || c.closeTime >= asOf))) issues.add('future or forming candle');
     if (i && c.t - candles[i - 1].t !== duration) issues.add('duplicate, unordered or missing candles');
   }

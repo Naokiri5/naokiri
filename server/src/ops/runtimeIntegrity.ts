@@ -8,7 +8,8 @@
  * gate denies new entries while the latest result failed, is malformed, or has not been refreshed within
  * RUNTIME_INTEGRITY_MAX_AGE_MS. Exits, protection and monitoring never pass through the gate and are never affected.
  *
- * A missing result does not deny (the process has not taken over yet, or this is a test database). Anyone able to
+ * An offline evaluation can run without an online proof. Online entries and readiness require
+ * the current lease-generation proof. Anyone able to
  * write the database can also forge the stored result: this detects faults, it is not a defence against an attacker.
  */
 import { tx } from '../db/db.js';
@@ -24,7 +25,7 @@ export const RUNTIME_INTEGRITY_RETRY_MS = 5 * 60_000;
 /** Three missed runs of slack before a stalled background lane is treated as an unverified database. */
 export const RUNTIME_INTEGRITY_MAX_AGE_MS = 3 * RUNTIME_INTEGRITY_INTERVAL_MS;
 
-export interface RuntimeIntegrityRecord { checkedAt: number; ok: boolean; failed: { name: string; detail: string }[]; source: 'takeover' | 'runtime' }
+export interface RuntimeIntegrityRecord { checkedAt: number; ok: boolean; failed: { name: string; detail: string }[]; source: 'takeover' | 'runtime'; fence?: LeaseFence }
 export interface RuntimeIntegrityStatus { ok: boolean; reasons: string[]; record: RuntimeIntegrityRecord | null }
 
 const isFailedCheck = (f: unknown): f is { name: string; detail: string } =>
@@ -34,6 +35,12 @@ const isRecord = (v: unknown): v is RuntimeIntegrityRecord => {
   const r = v as Partial<Record<keyof RuntimeIntegrityRecord, unknown>>;
   if (!Number.isSafeInteger(r.checkedAt) || (r.checkedAt as number) <= 0 || typeof r.ok !== 'boolean') return false;
   if ((r.source !== 'takeover' && r.source !== 'runtime') || !Array.isArray(r.failed) || !r.failed.every(isFailedCheck)) return false;
+  if (r.fence !== undefined) {
+    const f = r.fence as Partial<LeaseFence> | null;
+    if (!f || f.name !== 'engine' || typeof f.holder !== 'string' || !f.holder ||
+        !Number.isSafeInteger(f.acquired_at) || !Number.isSafeInteger(f.epoch) || f.epoch! < 1 ||
+        f.acquired_at! <= 0 || f.acquired_at! > (r.checkedAt as number)) return false;
+  }
   return r.ok ? r.failed.length === 0 : r.failed.length > 0;
 };
 
@@ -45,6 +52,7 @@ function readRecord(): { record: RuntimeIntegrityRecord | null; invalid: boolean
 /** Stores a completed integrity result (from takeover or the background lane) under the engine write fence. */
 export function storeIntegrityResult(result: ReturnType<typeof takeoverIntegrity>, source: RuntimeIntegrityRecord['source'], nowTs = Date.now(), fence?: LeaseFence): RuntimeIntegrityRecord {
   const record: RuntimeIntegrityRecord = { checkedAt: nowTs, ok: result.ok, source,
+    ...(fence ? { fence: { name: fence.name, holder: fence.holder, acquired_at: fence.acquired_at, epoch: fence.epoch } } : {}),
     failed: result.checks.filter((c) => !c.ok).map((c) => ({ name: c.name, detail: String(c.detail).slice(0, 300) })) };
   if (!record.ok && !record.failed.length) record.failed.push({ name: 'integrity', detail: 'check reported failure without a failed check' });
   tx(() => { assertWriteFence(fence); setSetting(RUNTIME_INTEGRITY_KEY, record); });
@@ -52,9 +60,15 @@ export function storeIntegrityResult(result: ReturnType<typeof takeoverIntegrity
 }
 
 /** True when the background lane should re-run the checks: no result yet, or the last one is older than the interval (sooner after a failure). */
-export function runtimeIntegrityDue(nowTs = Date.now()): boolean {
+function matchesProof(record: RuntimeIntegrityRecord | null, fence: LeaseFence) {
+  const f = record?.fence;
+  return !!f && f.name === fence.name && f.holder === fence.holder && f.acquired_at === fence.acquired_at &&
+    f.epoch === fence.epoch && record!.checkedAt >= fence.acquired_at;
+}
+
+export function runtimeIntegrityDue(nowTs = Date.now(), fence?: LeaseFence): boolean {
   const { record } = readRecord();
-  if (!record || record.checkedAt > nowTs) return true;
+  if (!record || record.checkedAt > nowTs || (fence && !matchesProof(record, fence))) return true;
   return nowTs - record.checkedAt >= (record.ok ? RUNTIME_INTEGRITY_INTERVAL_MS : RUNTIME_INTEGRITY_RETRY_MS);
 }
 
@@ -63,7 +77,7 @@ export function runtimeIntegrityDue(nowTs = Date.now()): boolean {
  * and store the result. A check that throws is stored as a failure: a check that cannot run is not a clean result.
  */
 export function refreshRuntimeIntegrity(run: typeof takeoverIntegrity, nowTs = Date.now(), fence?: LeaseFence): RuntimeIntegrityRecord | null {
-  if (!runtimeIntegrityDue(nowTs)) return null;
+  if (!runtimeIntegrityDue(nowTs, fence)) return null;
   let result: ReturnType<typeof takeoverIntegrity>;
   try { result = run(); }
   catch (error) { result = { ok: false, checks: [{ name: 'integrity', ok: false, detail: `check failed: ${String((error as Error)?.message ?? error).slice(0, 200)}` }] }; }
@@ -71,10 +85,12 @@ export function refreshRuntimeIntegrity(run: typeof takeoverIntegrity, nowTs = D
 }
 
 /** What the risk gate consults on every entry evaluation. Cheap: one settings read. */
-export function runtimeIntegrityStatus(nowTs = Date.now()): RuntimeIntegrityStatus {
+export function runtimeIntegrityStatus(nowTs = Date.now(), fence?: LeaseFence): RuntimeIntegrityStatus {
   const { record, invalid } = readRecord();
   const reasons: string[] = [];
+  if (!Number.isSafeInteger(nowTs) || nowTs <= 0) reasons.push('RUNTIME_INTEGRITY_INVALID: invalid evaluation clock');
   if (invalid) reasons.push('RUNTIME_INTEGRITY_INVALID: stored integrity result is malformed');
+  if (fence && !matchesProof(record, fence)) reasons.push('RUNTIME_INTEGRITY_GENERATION_UNVERIFIED: current engine has no verified integrity result');
   if (record && !record.ok) reasons.push(`RUNTIME_INTEGRITY_FAILED: ${record.failed.map((f) => `${f.name} (${f.detail})`).join('; ').slice(0, 400)}`);
   if (record && record.checkedAt > nowTs) reasons.push('RUNTIME_INTEGRITY_INVALID: integrity result is dated in the future');
   else if (record && nowTs - record.checkedAt > RUNTIME_INTEGRITY_MAX_AGE_MS)
