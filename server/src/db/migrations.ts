@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 /** Ordered, append-only migrations. Never edit a shipped migration — add a new one. */
@@ -263,3 +264,11 @@ export function migrate(db: DatabaseSync, target = MIGRATIONS.length) {
   }
 }
 export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** Checksums of the current revision's canonical SQL replay bytes, not proof of historically applied SQL. */
+export function canonicalMigrationChecksums(target = SCHEMA_VERSION) {
+  if (!Number.isSafeInteger(target) || target < 1 || target > SCHEMA_VERSION) throw new Error('Invalid canonical migration target');
+  return MIGRATIONS.slice(0, target).map((sql, index) => ({
+    version: index + 1, sha256: createHash('sha256').update(sql, 'utf8').digest('hex'),
+  }));
+}

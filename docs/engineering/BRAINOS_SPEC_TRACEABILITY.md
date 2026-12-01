@@ -399,3 +399,37 @@ complete canonical PostgreSQL write-path migration with atomic capital invariant
 (3) continuous normalized market truth and replay/latency evidence; (4) authentic external venue read/reconciliation
 and pessimistic simulator validation; (5) research/shadow comparison of learning and FAST/DEEP routes without
 self-promoting or bypassing risk; (6) independently review the existing release gates before any LIVE decision.
+
+## 7. Phase 2–5 runtime qualification reconciliation — 2026-12-01 (PR #140)
+
+Baseline `804173d`. The nine engineering PDFs and three interactive diagrams supplied with this increment
+describe a proposed PostgreSQL-backed, continuously hosted system, not an existing production runtime.
+Use existing authorities and append-only compatibility; no additional order router, money ledger,
+instrument registry, release gate, signer, or hosting platform.
+
+| Source brief | Canonical integration and explicit boundary |
+|---|---|
+| Phase 2 engineering specification + Market Stream & QCI visualizer | `market/fabric.ts` quarantines an inconsistent normalized Spot depth snapshot at the exchange sequence, including an older request arriving late. Neither side can execute until a strictly newer valid snapshot; identical normalized snapshots may refresh. The existing REST snapshot path is not a continuous WebSocket gap-recovery or multi-venue certificate. Full exchange instrument lifecycle, quantities, and raw Token-2022 attestation still require their own qualified integration. |
+| Phase 2 QCI handoff | `qci/committedEvidence.ts` persists the hash of a cryptographically random receipt inside the immutable consensus digest before commit. Only a timely commit returns the receipt to the decision engine. Both canonical decision and OMS approval/entry require the actual matching receipt plus the existing digest, scope, freshness, lease and risk checks. A slow-but-durable row remains forensic-only, even after restart; existing pending approvals without receipts cannot authorize entry. No new exit gate. |
+| Phase 3 specification + Attribution & Qualification visualizer | `ditas/tradeOutcomes.ts` checks each canonical single-fill OMS order's principal and fee against exact 8-decimal ledger units, checks REAL-to-unit agreement, rejects unexpected or offsetting rows and records exact net units. The position's existing REAL PnL is checked using the named absolute money tolerance. Summaries exclude corrupted records. `workers/reliability.ts` requires the original entry-time committed decision proof and unique known worker votes for reliability evidence, including existing optional SUPPORT discounts. Historic v1 outcomes are immutable; exact-unit certification applies prospectively (presence of ledgerNetUnits), not retrospectively to older VERIFIED rows. No newly invented calibrated probability, slippage decomposition, self-promotion, genome or training authority. |
+| Advisory-locked migration runner + migration/credential Vitest suite | Add a transaction-scoped nonblocking advisory lock to the existing isolated `ops/postgresMigration.ts` rehearsal importer, before DDL. Receipt contains ordered SHA-256 hashes of the current revision's replay SQL, not proof of the bytes historically applied to SQLite. Embedded dry-run and real PG16 independent-session contention are separate regression requirements. No new destructive database reset, generic target URL, live credential, production migration or runtime activation. |
+| PostgreSQL firewall repository and shutdown implementation | Existing lease fencing, runtime-integrity latch, recovery and protection scheduling remain authoritative. Transaction and shutdown certainty regressions are retained. No unqualified PostgreSQL financial writer or external signer state repository. |
+| Signing firewall and readiness implementation | Existing `ops/readiness.ts`, runtime integrity, and canonical mode lock stay authoritative. No external signing implementation, private venue credential audit, or LIVE activation. Future isolated signer review would require actual reconciled venue/execution evidence and independent authorization. |
+| Main entrypoint and hosting manifest | Retain existing Node server entrypoint and Vercel-only hosting policy. No alternate Railway service or parallel heartbeat/supervisor. Continuous production-grade runtime is still blocked by durable shared-write and scheduler/protection evidence. |
+| Phase 4–5 engineering specification + release gate CLI + Release Gate Evaluator visualizer | Retain the existing G01–G14 release gate, three-seed P0 and prospective PAPER soak tooling. Add exact named regressions for the new safety checks to P0 and a required PG16 lock contention assertion to the real-database inventory. The mock G01–G12 evaluator and its synthetic telemetry are not a soak certificate. No automatic LIVE unlock/canary, fabricated manifest, deploy or change to owner control. |
+
+### Canonical acceptance order
+
+1. All exact-revision verification and real PG16 assertions pass; existing unresolved reviews and
+   production/browser preview evidence must be resolved before merging.
+2. Complete the PostgreSQL financial write path and atomic capital/fencing/restart recovery
+   qualification; use the existing OMS, not another financial authority.
+3. Qualify continuous market continuity, registry eligibility, provider health, replay and a durable
+   autonomous PAPER scheduler with an independent protection path.
+4. Collect actual prospective 14-day PAPER observations, reconciled final state, latency and fault drills.
+5. Validate strategy versions on out-of-sample/replay evidence and real PAPER sample requirements;
+   FAST/DEEP remain separate research qualification boundaries until their own risk and execution
+   contracts are verified. Manual owner control and all release gates remain in force.
+
+**Release status:** HOLD. Code and synthetic assertions are not hosted uptime, a production PostgreSQL
+writer, a private-venue reconciliation certificate, strategy profitability, nor authorization to trade LIVE.

@@ -18,6 +18,8 @@ import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import { SUPPORT_DISCOUNT_KEY, type StoredSupportDiscounts, type SupportDiscount } from '../qci/supportDiscount.js';
 import { WORKERS } from './registry.js';
 import { wilsonInterval } from '../ditas/evaluation.js';
+import { decisionEvidenceDenial } from '../decision/commitment.js';
+import type { DecisionReport } from '../decision/engine.js';
 import { MIN_OUTCOME_SAMPLE, verifyTradeOutcomes } from '../ditas/tradeOutcomes.js';
 
 interface StoredPacket { worker_id: string; worker_version?: string; stance: 'SUPPORT' | 'OPPOSE' | 'ABSTAIN'; dependency_group: string }
@@ -28,16 +30,33 @@ const interval = (hits: number, n: number): Interval | null => (n > 0 ? wilsonIn
 
 /** Directional votes on verified closed trades. A stance is "correct" when SUPPORT met a net win or OPPOSE a net loss. */
 function verifiedVotes() {
-  const rows = all<{ position_id: string; net_pnl: number; record: string | null }>(`SELECT t.position_id, t.net_pnl, c.record FROM ditas_trade_outcomes t
+  const rows = all<{ position_id: string; net_pnl: number; opened_at: number; decision_report: string; record: string | null }>(`SELECT t.position_id, t.net_pnl, t.opened_at, d.report AS decision_report, c.record FROM ditas_trade_outcomes t
     JOIN decisions d ON d.id=t.decision_id LEFT JOIN consensus_records c ON c.id=d.consensus_id
     WHERE t.settlement='VERIFIED' ORDER BY t.closed_at, t.position_id`);
   const tampered = new Set(verifyTradeOutcomes().tampered);
   const votes: Vote[] = [];
   let tradesWithPackets = 0, tradesWithoutPackets = 0, wins = 0;
+  const workersById = new Map(WORKERS.map(w => [w.id, w]));
   for (const row of rows) {
     if (tampered.has(row.position_id)) continue; // an altered record is never evidence
-    const packets = row.record ? P<{ packets?: StoredPacket[] }>(row.record).packets : undefined;
-    if (!Array.isArray(packets)) { tradesWithoutPackets++; continue; }
+    // Reuse the canonical proof at original entry time, never today's expiry.
+    // Legacy or altered records cannot drive automatic discounts.
+    let packets: StoredPacket[] | undefined;
+    try {
+      const report = P<DecisionReport>(row.decision_report);
+      if (!decisionEvidenceDenial(report, row.opened_at) && row.record)
+        packets = P<{ packets?: StoredPacket[] }>(row.record).packets;
+    } catch { /* untrusted/compacted historical evidence */ }
+    const seen = new Set<string>();
+    const valid = Array.isArray(packets) && packets.length > 0 && packets.every(p => {
+      if (!p || typeof p.worker_id !== 'string' || seen.has(p.worker_id) ||
+          typeof p.worker_version !== 'string' || !p.worker_version ||
+          !['SUPPORT', 'OPPOSE', 'ABSTAIN'].includes(p.stance) ||
+          workersById.get(p.worker_id)?.dependencyGroup !== p.dependency_group) return false;
+      seen.add(p.worker_id);
+      return true;
+    });
+    if (!valid || !packets || !Number.isFinite(row.net_pnl)) { tradesWithoutPackets++; continue; }
     const trade = tradesWithPackets++;
     const won = row.net_pnl > 0; if (won) wins++;
     for (const p of packets) if (p.stance === 'SUPPORT' || p.stance === 'OPPOSE') votes.push({ trade, workerId: p.worker_id, workerVersion: p.worker_version ?? null, group: p.dependency_group, stance: p.stance, won });
@@ -103,6 +122,7 @@ export function workerReliability() {
     supportDiscountRule: 'Optional SUPPORT is scored as ABSTAIN when at least the minimum sample of supports has a 95% win-rate upper bound below the base win-rate lower bound. Mandatory workers, OPPOSE and vetoes are never discounted.',
     automaticWeightChange: false as const, tradingAuthority: false as const,
     limitations: [
+      'Only intact committed decision packets at original entry time count; legacy or ambiguous records are excluded.',
       'Only trades that were executed are evaluated, so every vote comes from decisions QCI allowed; accuracy on rejected opportunities is not measured.',
       'A worker stance is long-only evidence scored against the net paper result, after costs.',
       'Workers in one dependency group share an input and are not independent confirmations; compare groups, not worker counts.',

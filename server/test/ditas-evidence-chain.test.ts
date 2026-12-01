@@ -5,6 +5,7 @@ import { market } from '../src/market/store.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
+import { fromUnits, checkedUnits } from '../src/portfolio/money.js';
 import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
 import { linkClosedTrades, type TradeOutcomePayload } from '../src/ditas/tradeOutcomes.js';
@@ -72,10 +73,10 @@ describe('trade evidence chain', () => {
     expect(chain.orders.map((o) => [o.purpose, o.status])).toEqual([['ENTRY', 'FILLED'], ['PROTECTIVE_STOP', 'CANCELLED'], ['EXIT_TEST', 'FILLED']]);
     expect(chain.fills).toHaveLength(2);
     expect(chain.fills.every((f) => chain.orders.some((o) => o.id === f.orderId))).toBe(true);
-    const ledgerNet = chain.ledger.reduce((s, l) => s + l.amount, 0);
+    const ledgerNet = fromUnits(chain.ledger.reduce((s, l) => s + checkedUnits(l.amountUnits), 0));
     expect(chain.settledOutcome).toMatchObject({ settlement: 'VERIFIED', hashVerified: true });
-    expect(chain.settledOutcome!.netPnl).toBeCloseTo(ledgerNet, 9);
-    expect(chain.position!.realizedPnl).toBeCloseTo(ledgerNet, 9);
+    expect(chain.settledOutcome!.netPnl).toBe(ledgerNet);
+    expect(chain.position!.realizedPnl).toBeCloseTo(ledgerNet, 6);
     expect(chain.reflection).toMatchObject({ outcome: 'WIN', evidence: 'SINGLE_TRADE_DOES_NOT_CHANGE_STRATEGY' });
   });
 

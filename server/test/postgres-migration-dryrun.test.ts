@@ -8,6 +8,7 @@ import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { writeMigrationInventory } from '../src/ops/migrationInventory.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
+import { canonicalMigrationChecksums } from '../src/db/migrations.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 
 const schema = 'mia_rehearsal_dryrun';
@@ -37,12 +38,28 @@ describe('PostgreSQL full dry run and transaction certainty', () => {
   });
   const existingSchema = () => query('SELECT schema_name FROM information_schema.schemata WHERE schema_name=$1', [schema]);
 
+  it('fails closed before schema creation if the advisory lock is not acquired', async () => {
+    let createAttempted = false;
+    const denied: PgQuery = async (sql, params) => {
+      if (sql.startsWith('SELECT pg_try_advisory_xact_lock')) return [{ locked: false }];
+      if (sql.startsWith('CREATE SCHEMA')) createAttempted = true;
+      return query(sql, params);
+    };
+    await expect(importPostgresSnapshot(stage, schema, denied)).rejects.toThrow(/rehearsal advisory lock/);
+    expect(createAttempted).toBe(false);
+    expect(await existingSchema()).toEqual([]);
+    expect(await importPostgresSnapshot(stage, schema, query, { dryRun: true })).toMatchObject({ destinationVerified: true, persisted: false });
+  }, 60_000);
+
   it('runs a real verified import, leaves no schema, can repeat identically and never overwrites a committed target', async () => {
     const inventory = writeMigrationInventory(stage);
     const first = await importPostgresSnapshot(stage, schema, query, { dryRun: true });
     expect(first).toMatchObject({ dryRun: true, persisted: false, destinationVerified: true, runtimeActivated: false, productionReady: false });
     const expected = inventory.tables.filter(t => t.kind === 'data').map(({ name, rows, dataSha256 }) => ({ name, rows, dataSha256 }));
     expect(first.verifiedTables).toEqual(expected);
+    expect(first.canonicalMigrationChecksums).toEqual(canonicalMigrationChecksums(first.sourceSchema));
+    expect(first.canonicalMigrationChecksums.map(x => x.version)).toEqual(Array.from({ length: first.sourceSchema }, (_, i) => i + 1));
+    expect(first.canonicalMigrationChecksums.every(x => /^[0-9a-f]{64}$/.test(x.sha256))).toBe(true);
     expect(first.sequences.find(s => s.table === 'chat')).toMatchObject({ lastValue: '3', called: true });
     expect(await existingSchema()).toEqual([]);
 

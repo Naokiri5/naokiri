@@ -93,6 +93,18 @@ describe('worker reliability from verified outcomes', () => {
     expect(g.stanceAccuracy!.rate).toBeCloseTo(0.5, 12);
   });
 
+  it('excludes altered consensus packets and duplicate worker votes from automatic reliability evidence', () => {
+    trade(true, [packet(loner, 'SUPPORT')]);
+    trade(false, [packet(loner, 'SUPPORT'), packet(loner, 'OPPOSE')]);
+    trade(true, [packet(loner, 'SUPPORT')]);
+    linkClosedTrades(Date.now() + 1);
+    const first = get<{ id: string }>("SELECT id FROM consensus_records WHERE json_array_length(record,'$.packets')=1 LIMIT 1")!.id;
+    run("UPDATE consensus_records SET record=json_set(record,'$.packets[0].stance','OPPOSE') WHERE id=?", first);
+    const r = workerReliability();
+    expect(r.sample).toMatchObject({ verifiedTradesWithEvidence: 1, verifiedTradesWithoutEvidence: 2 });
+    expect(r.workers.find(w => w.id === loner.id)!.votes).toBe(1);
+  });
+
   it('stays NEEDS_EVIDENCE below the minimum sample', () => {
     for (let i = 0; i < 4; i++) trade(i % 2 === 0, [packet(loner, 'SUPPORT')]);
     linkClosedTrades(Date.now() + 1);

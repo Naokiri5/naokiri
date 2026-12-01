@@ -45,6 +45,8 @@ export interface ConsensusRecord {
   schema_version: '1.0'; consensus_id: string; candidate_id: string; event_id: string; instrument_id: string; strategy_id: string;
   /** New committed records bind strategy revision and pre-QCI evidence snapshot. */
   strategy_version?: string; memory_snapshot_id?: string;
+  /** Issued only to the caller after a timely durable commit; never stored in the raw consensus row. */
+  commit_receipt?: string;
   state: ConsensusState; reason_codes: string[];
   created_at: string; expires_at: string; analysis_ms: number;
   /** v1 records predate support discounts; v2 discounts measured-unreliable SUPPORT; v3 retains opposing fractions. */

@@ -12,6 +12,7 @@
  */
 import { all, get, run, tx, J, P } from '../db/db.js';
 import { sha256 } from '../core/util.js';
+import { checkedUnits, fromUnits, toUnits, MONEY_TOLERANCE } from '../portfolio/money.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { assertWriteFence, LeaseLostError, type LeaseFence } from '../ops/lease.js';
 import { entryReference, entrySlippage } from './execution.js';
@@ -24,7 +25,7 @@ export type SettlementStatus = 'VERIFIED' | 'MISMATCH';
 
 interface OrderRow { id: string; side: string; purpose: string; status: string }
 interface FillRow { qty: number; price: number; fee: number; ts: number }
-interface LedgerRow { kind: string; amount: number }
+interface LedgerRow { kind: string; amount: number; amount_units: unknown }
 
 export interface TradeOutcome {
   positionId: string; decisionId: string | null; strategy: string; strategyVersion: string | null; instrument: string;
@@ -37,7 +38,7 @@ export interface TradeOutcomePayload {
   snapshotId: string | null;
   execution: { entryOrderIds: string[]; exitOrderIds: string[]; entryQty: number; exitQty: number; entryAvgPrice: number | null; exitAvgPrice: number | null;
     entryNotional: number; exitProceeds: number; fees: number; entrySlippageBps: number | null; exitReason: string | null; holdMs: number };
-  settlement: { status: SettlementStatus; issues: string[]; ledgerNet: number; recordedPnl: number };
+  settlement: { status: SettlementStatus; issues: string[]; ledgerNet: number; recordedPnl: number; ledgerNetUnits?: number | null };
   attribution: { grossPnl: number; costs: number; netR: number | null; maxFavorableR: number; maxAdverseR: number;
     movedFavourably: boolean; costsRemovedEdge: boolean; reachedOneRBeforeStop: boolean; lossBeyondPlannedRisk: boolean };
   evidence: 'SINGLE_TRADE_DOES_NOT_CHANGE_STRATEGY';
@@ -53,26 +54,52 @@ export function buildTradeOutcome(p: PositionRow, linkedAt: number): Omit<TradeO
   const orders = all<OrderRow>("SELECT id, side, purpose, status FROM orders WHERE position_id=? AND account=? AND status='FILLED' ORDER BY created_at, id", p.id, PAPER_ACCOUNT);
   const entries = orders.filter((o) => o.purpose === 'ENTRY' && o.side === 'BUY');
   const exits = orders.filter((o) => o.purpose.startsWith('EXIT_') && o.side === 'SELL');
-  const fillsOf = (os: OrderRow[]) => os.flatMap((o) => all<FillRow>('SELECT qty, price, fee, ts FROM fills WHERE order_id=? ORDER BY ts, id', o.id));
-  const entryFills = fillsOf(entries), exitFills = fillsOf(exits);
-  const ledger = orders.flatMap((o) => all<LedgerRow>('SELECT kind, amount FROM ledger_entries WHERE ref=? AND account=?', o.id, PAPER_ACCOUNT));
-
+  const orderEvidence = orders.map((o) => ({ o,
+    fills: all<FillRow>('SELECT qty, price, fee, ts FROM fills WHERE order_id=? ORDER BY ts, id', o.id),
+    ledger: all<LedgerRow>('SELECT kind, amount, amount_units FROM ledger_entries WHERE ref=? AND account=?', o.id, PAPER_ACCOUNT) }));
+  const entryFills = orderEvidence.filter(({ o }) => entries.includes(o)).flatMap(({ fills }) => fills);
+  const exitFills = orderEvidence.filter(({ o }) => exits.includes(o)).flatMap(({ fills }) => fills);
   const entryQty = sum(entryFills, (f) => f.qty), exitQty = sum(exitFills, (f) => f.qty);
   const entryNotional = sum(entryFills, (f) => f.qty * f.price), exitProceeds = sum(exitFills, (f) => f.qty * f.price);
   const fees = sum([...entryFills, ...exitFills], (f) => f.fee);
-  const ledgerNet = sum(ledger, (l) => l.amount);
-  const kindTotal = (kind: string) => sum(ledger.filter((l) => l.kind === kind), (l) => l.amount);
 
-  // Settlement is verified only when fills, ledger and the position's recorded PnL all agree.
-  const tolerance = 1e-6 * Math.max(1, entryNotional);
+  // Verify each canonical OMS fill/debit/credit/fee separately before summing integer cash units.
+  // Offset errors or extra rows must not disappear into an aggregate by kind.
   const issues: string[] = [];
   if (!entries.length || !entryFills.length) issues.push('NO_ENTRY_FILL');
   if (!exits.length || !exitFills.length) issues.push('NO_EXIT_FILL');
   if (Math.abs(entryQty - exitQty) > 1e-9 * Math.max(1, entryQty)) issues.push(`QTY_UNBALANCED entry ${entryQty} exit ${exitQty}`);
-  if (Math.abs(kindTotal('BUY') + entryNotional) > tolerance) issues.push('LEDGER_BUY_MISMATCH');
-  if (Math.abs(kindTotal('SELL') - exitProceeds) > tolerance) issues.push('LEDGER_SELL_MISMATCH');
-  if (Math.abs(kindTotal('FEE') + fees) > tolerance) issues.push('LEDGER_FEE_MISMATCH');
-  if (Math.abs(ledgerNet - p.realized_pnl) > tolerance) issues.push('RECORDED_PNL_MISMATCH');
+  if (orders.length !== entries.length + exits.length) issues.push('UNEXPECTED_ORDER');
+  let total = 0n;
+  let validUnits = true;
+  for (const { o, fills, ledger } of orderEvidence) {
+    const validFill = fills.length === 1 && fills.every((f) => Number.isFinite(f.qty) && f.qty > 0 &&
+      Number.isFinite(f.price) && f.price > 0 && Number.isFinite(f.fee) && f.fee >= 0);
+    if (!validFill) issues.push(`INVALID_ORDER_FILL:${o.id}`);
+    for (const row of ledger) {
+      try {
+        const units = checkedUnits(row.amount_units);
+        total += BigInt(units);
+        if (toUnits(row.amount) !== units) issues.push(`LEDGER_UNIT_MISMATCH:${o.id}`);
+      } catch { validUnits = false; issues.push(`INVALID_LEDGER_UNITS:${o.id}`); }
+    }
+    if (ledger.length !== 2) issues.push(`UNEXPECTED_LEDGER_ROWS:${o.id}`);
+    if (!validFill || !['BUY', 'SELL'].includes(o.side)) continue;
+    const fill = fills[0];
+    for (const [kind, amount] of [[o.side, fill.qty * fill.price * (o.side === 'BUY' ? -1 : 1)], ['FEE', -fill.fee]] as const) {
+      const rows = ledger.filter((row) => row.kind === kind);
+      try {
+        if (rows.length !== 1 || checkedUnits(rows[0].amount_units) !== toUnits(amount))
+          issues.push(`LEDGER_${kind}_MISMATCH`);
+      } catch { issues.push(`LEDGER_${kind}_MISMATCH`); }
+    }
+  }
+  let ledgerNetUnits: number | null = null;
+  try { if (validUnits) ledgerNetUnits = checkedUnits(total); }
+  catch { issues.push('LEDGER_TOTAL_OUT_OF_RANGE'); }
+  const ledgerNet = ledgerNetUnits === null ? 0 : fromUnits(ledgerNetUnits);
+  // Position PnL remains a legacy REAL; allow only the named absolute rounding tolerance (not notional-scaled).
+  if (ledgerNetUnits === null || Math.abs(ledgerNet - p.realized_pnl) > MONEY_TOLERANCE) issues.push('RECORDED_PNL_MISMATCH');
   if (![ledgerNet, entryNotional, exitProceeds, fees, p.realized_pnl].every(Number.isFinite)) issues.push('NON_FINITE_VALUE');
   const settlement: SettlementStatus = issues.length ? 'MISMATCH' : 'VERIFIED';
 
@@ -96,7 +123,7 @@ export function buildTradeOutcome(p: PositionRow, linkedAt: number): Omit<TradeO
     execution: { entryOrderIds: entries.map((o) => o.id), exitOrderIds: exits.map((o) => o.id), entryQty, exitQty, entryAvgPrice,
       exitAvgPrice: exitQty > 0 ? exitProceeds / exitQty : null, entryNotional, exitProceeds, fees,
       entrySlippageBps: entrySlippage(entryAvgPrice, entryRef), exitReason: p.exit_reason, holdMs: (p.closed_at ?? linkedAt) - p.opened_at },
-    settlement: { status: settlement, issues, ledgerNet, recordedPnl: p.realized_pnl },
+    settlement: { status: settlement, issues, ledgerNet, ledgerNetUnits, recordedPnl: p.realized_pnl },
     attribution: { grossPnl, costs: fees, netR, maxFavorableR: p.mfe, maxAdverseR: p.mae, movedFavourably: p.mfe > 0,
       costsRemovedEdge: grossPnl > 0 && netPnl <= 0, reachedOneRBeforeStop: p.exit_reason === 'STOP' && p.mfe >= 1,
       lossBeyondPlannedRisk: netR !== null && netR < -1 },
@@ -216,8 +243,16 @@ export function verifyTradeOutcomes() {
  * status says so, and nothing here promotes, suspends or resizes a strategy.
  */
 export function strategyOutcomeSummary() {
-  const rows = all<{ strategy: string; strategy_version: string | null; net_pnl: number; net_r: number | null; payload: string }>(
-    "SELECT strategy, strategy_version, net_pnl, net_r, payload FROM ditas_trade_outcomes WHERE settlement='VERIFIED' ORDER BY closed_at, position_id");
+  const candidates = all<Parameters<typeof storedContentHash>[0] & { hash: string }>(
+    "SELECT * FROM ditas_trade_outcomes WHERE settlement='VERIFIED' ORDER BY closed_at, position_id");
+  const rows = candidates.filter((r) => {
+    try {
+      if (storedContentHash(r) !== r.hash || !Number.isFinite(r.net_pnl)) return false;
+      const payload = P<TradeOutcomePayload>(r.payload);
+      return payload?.schema === TRADE_OUTCOME_SCHEMA && payload.settlement?.status === 'VERIFIED' &&
+        payload.attribution != null && typeof payload.attribution === 'object';
+    } catch { return false; }
+  });
   const groups = new Map<string, typeof rows>();
   for (const r of rows) { const k = J([r.strategy, r.strategy_version]); groups.set(k, [...(groups.get(k) ?? []), r]); }
   const strategies = [...groups.values()].map((g) => {
@@ -235,7 +270,7 @@ export function strategyOutcomeSummary() {
     };
   });
   const mismatched = get<{ n: number }>("SELECT COUNT(*) n FROM ditas_trade_outcomes WHERE settlement='MISMATCH'")!.n;
-  return { minimumSample: MIN_OUTCOME_SAMPLE, strategies, mismatchedSettlements: mismatched,
+  return { minimumSample: MIN_OUTCOME_SAMPLE, strategies, mismatchedSettlements: mismatched, excludedUntrustedRecords: candidates.length - rows.length,
     automaticPromotion: false as const, tradingAuthority: false as const,
     limitations: ['Paper OMS records only.', 'Per-trade attribution is factual; it does not separate a good decision that lost from a poor one.',
       'Summaries are not calibrated probabilities and do not change strategy state.'] };

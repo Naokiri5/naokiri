@@ -8,7 +8,7 @@ import { EvidencePacket } from '../src/qci/schemas.js';
 import { sign } from '../src/core/signing.js';
 import { market } from '../src/market/store.js';
 import { get, getDb } from '../src/db/db.js';
-import { commitConsensus } from '../src/qci/committedEvidence.js';
+import { commitConsensus, committedConsensus } from '../src/qci/committedEvidence.js';
 import { decide } from '../src/decision/engine.js';
 import type { Candidate } from '../src/workers/types.js';
 
@@ -146,7 +146,7 @@ describe('QCI (Part 29)', () => {
   it('refuses to emit a verdict when a successful synchronous write exceeds the commit budget', async () => {
     const { inst, last } = seedInstrument('XRPUSDT', { seed: 9 });
     const initial = await runConsensus(buildContext(candidate(inst.id, last)));
-    const rec = { ...initial, consensus_id: initial.consensus_id + '_slow', candidate_id: initial.candidate_id + '_slow' };
+    const rec = { ...initial, state: 'STRONG_CONSENSUS' as const, consensus_id: initial.consensus_id + '_slow', candidate_id: initial.candidate_id + '_slow' };
     const db = getDb();
     const timeout = db.prepare('PRAGMA busy_timeout').get();
     const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValue(351);
@@ -154,9 +154,28 @@ describe('QCI (Part 29)', () => {
       expect(() => commitConsensus(rec, [])).toThrow('QCI_EVIDENCE_NOT_DURABLY_COMMITTED');
     } finally { clock.mockRestore(); }
     // The completed synchronous write can remain as forensic evidence; no decision was emitted.
-    expect(get('SELECT id FROM consensus_records WHERE id=?', rec.consensus_id)).toBeDefined();
+    const row = get<{ record: string }>('SELECT record FROM consensus_records WHERE id=?', rec.consensus_id)!;
+    expect(row).toBeDefined();
+    const stored = JSON.parse(row.record);
+    expect(stored.commit_receipt).toBeUndefined();
+    expect(stored.receipt_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(committedConsensus(rec.consensus_id, Date.now())).toBeNull();
+    expect(committedConsensus(rec.consensus_id, Date.now(), stored.receipt_hash)).toBeNull();
+    expect(committedConsensus(rec.consensus_id, Date.now(), initial.commit_receipt)).toBeNull();
     expect(get('SELECT id FROM decisions WHERE candidate_id=?', rec.candidate_id)).toBeUndefined();
     expect(db.prepare('PRAGMA busy_timeout').get()).toEqual(timeout);
+  });
+  it('requires the exact timely receipt for strong consensus and rejects cross-record or expired receipts', async () => {
+    const { inst, last } = seedInstrument('XRPUSDT', { seed: 9 });
+    const initial = await runConsensus(buildContext(candidate(inst.id, last)));
+    const rec = { ...initial, state: 'STRONG_CONSENSUS' as const, consensus_id: initial.consensus_id + '_timely' };
+    const receipt = commitConsensus(rec, []);
+    const stored = JSON.parse(get<{ record: string }>('SELECT record FROM consensus_records WHERE id=?', rec.consensus_id)!.record);
+    expect(stored.commit_receipt).toBeUndefined();
+    expect(committedConsensus(rec.consensus_id, Date.now(), receipt)).toMatchObject({ hash: stored.evidence_hash });
+    expect(committedConsensus(rec.consensus_id, Date.now(), initial.commit_receipt)).toBeNull();
+    expect(committedConsensus(rec.consensus_id, Date.parse(rec.expires_at), receipt)).toBeNull();
+    expect(committedConsensus(rec.consensus_id, Date.now(), stored.receipt_hash)).toBeNull();
   });
   it('produces a consensus record with explicit state, expiry, and calibration label', async () => {
     const { inst, last } = seedInstrument('XRPUSDT', { seed: 9 });

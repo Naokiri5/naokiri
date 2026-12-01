@@ -143,7 +143,7 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
     domains: agg.domains, dependency_groups: agg.groups, weighted_support: round3(agg.weightedSupport), weighted_opposition: round3(agg.weightedOpposition),
     vetoes, challenge, support_discounts: discounted, missing_inputs: missing, coordinator_version: COORDINATOR_VERSION, trace_id: ctx.candidate.traceId,
   };
-  commitConsensus(rec, packets);
+  rec.commit_receipt = commitConsensus(rec, packets);
   return rec;
 }
 export const isExpired = (r: ConsensusRecord, nowTs = Date.now()) => {

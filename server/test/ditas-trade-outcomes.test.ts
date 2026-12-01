@@ -5,6 +5,7 @@ import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
+import { fromUnits } from '../src/portfolio/money.js';
 import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
 import { all, get, run, J, closeDb } from '../src/db/db.js';
@@ -46,13 +47,14 @@ describe('closed-trade learning linker', () => {
     expect(linkClosedTrades(Date.now() + 1)).toEqual({ linked: 1, verified: 1, mismatched: 0, failed: [] });
     const [outcome] = tradeOutcomes();
     const position = get<any>('SELECT * FROM positions WHERE id=?', positionId);
-    const ledgerNet = get<{ n: number }>(`SELECT SUM(amount) n FROM ledger_entries WHERE ref IN (SELECT id FROM orders WHERE position_id=?)`, positionId)!.n;
+    const ledgerNet = get<{ n: number }>(`SELECT SUM(amount_units) n FROM ledger_entries WHERE ref IN (SELECT id FROM orders WHERE position_id=?)`, positionId)!.n;
     expect(outcome).toMatchObject({ positionId, decisionId: decision.id, strategy: 'trend_pullback', strategyVersion: '1.0.0', instrument: id,
       decisionEventId: event!.id, settlement: 'VERIFIED' });
     expect(outcome.payload.snapshotId).toBe(event!.snapshotId);
-    expect(outcome.netPnl).toBeCloseTo(position.realized_pnl, 9);
-    expect(outcome.netPnl).toBeCloseTo(ledgerNet, 9);
-    expect(outcome.netR).toBeCloseTo(position.realized_pnl / position.planned_risk, 9);
+    expect(outcome.netPnl).toBeCloseTo(position.realized_pnl, 6);
+    expect(outcome.netPnl).toBe(fromUnits(ledgerNet));
+    expect(outcome.payload.settlement.ledgerNetUnits).toBe(ledgerNet);
+    expect(outcome.netR).toBe(fromUnits(ledgerNet) / position.planned_risk);
     expect(outcome.payload.decision).toMatchObject({ id: decision.id, score: 70, regime: 'TREND_UP', entryRef: last, consensus: { state: 'STRONG_CONSENSUS' } });
     expect(outcome.payload.execution).toMatchObject({ exitReason: 'TEST', entryOrderIds: [expect.any(String)], exitOrderIds: [expect.any(String)] });
     expect(outcome.payload.execution.entryQty).toBeCloseTo(outcome.payload.execution.exitQty, 12);
@@ -100,12 +102,31 @@ describe('closed-trade learning linker', () => {
     expect(strategyOutcomeSummary()).toMatchObject({ strategies: [], mismatchedSettlements: 1 });
   });
 
+  it('detects offsetting one-unit discrepancies even when the aggregate is unchanged', () => {
+    const { positionId } = closedTrade(id, last);
+    run("UPDATE ledger_entries SET amount_units=amount_units+1 WHERE kind='BUY' AND ref IN (SELECT id FROM orders WHERE position_id=?)", positionId);
+    run("UPDATE ledger_entries SET amount_units=amount_units-1 WHERE kind='SELL' AND ref IN (SELECT id FROM orders WHERE position_id=?)", positionId);
+    expect(linkClosedTrades(Date.now() + 1)).toMatchObject({ mismatched: 1, verified: 0 });
+    expect(tradeOutcomes()[0].payload.settlement.issues).toEqual(expect.arrayContaining(['LEDGER_BUY_MISMATCH', 'LEDGER_SELL_MISMATCH']));
+    expect(strategyOutcomeSummary().strategies).toEqual([]);
+  });
+
+  it('rejects offsetting extra ledger rows even when net cash and kind totals are unchanged', () => {
+    const { positionId } = closedTrade(id, last);
+    const exitOrder = get<{ id: string }>("SELECT id FROM orders WHERE position_id=? AND purpose LIKE 'EXIT_%'", positionId)!.id;
+    ledger(PAPER_ACCOUNT, 'SELL', 1, exitOrder);
+    ledger(PAPER_ACCOUNT, 'SELL', -1, exitOrder);
+    expect(linkClosedTrades(Date.now() + 1)).toMatchObject({ mismatched: 1, verified: 0 });
+    expect(tradeOutcomes()[0].payload.settlement.issues).toContain('LEDGER_SELL_MISMATCH');
+  });
+
   it('detects a record altered after linking', () => {
     const { positionId } = closedTrade(id, last);
     linkClosedTrades(Date.now() + 1);
     run('DROP TRIGGER ditas_trade_outcomes_no_update');
     run('UPDATE ditas_trade_outcomes SET net_pnl=net_pnl+100 WHERE position_id=?', positionId);
     expect(verifyTradeOutcomes()).toEqual({ ok: false, checked: 1, tampered: [positionId] });
+    expect(strategyOutcomeSummary()).toMatchObject({ strategies: [], excludedUntrustedRecords: 1 });
   });
 
   it('writes nothing without the engine lease', () => {

@@ -7,7 +7,7 @@ import pg from 'pg';
 import { freshDb } from './helpers.js';
 import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
-import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
+import { importPostgresSnapshot, POSTGRES_REHEARSAL_MIGRATION_LOCK, type PgQuery } from '../src/ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
@@ -78,6 +78,20 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       if (root) rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('fences competing migration rehearsals before DDL and releases the transaction lock on rollback', async () => {
+    const target = 'mia_rehearsal_lock_' + randomUUID().replace(/-/g, '').slice(0, 20);
+    await a('BEGIN');
+    try {
+      expect(await a('SELECT pg_try_advisory_xact_lock($1::bigint) AS locked', [POSTGRES_REHEARSAL_MIGRATION_LOCK])).toEqual([{ locked: true }]);
+      await expect(importPostgresSnapshot(join(root!, 'stage'), target, b)).rejects.toThrow(/rehearsal advisory lock/);
+      expect(await b('SELECT to_regnamespace($1)::text AS name', [target])).toEqual([{ name: null }]);
+    } finally { await a('ROLLBACK'); }
+    const report = await importPostgresSnapshot(join(root!, 'stage'), target, b, { dryRun: true });
+    expect(report).toMatchObject({ persisted: false, destinationVerified: true, runtimeActivated: false });
+    expect(report.canonicalMigrationChecksums).toHaveLength(report.sourceSchema);
+    expect(await b('SELECT to_regnamespace($1)::text AS name', [target])).toEqual([{ name: null }]);
+  }, 60_000);
 
   it('serializes competing PAPER allocations across two independent connections', async () => {
     const ownerA = new PostgresPaperAllocation(new PostgresRehearsalSession(a, schema));

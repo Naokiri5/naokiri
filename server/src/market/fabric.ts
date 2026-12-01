@@ -14,11 +14,23 @@ import { config } from '../config.js';
 import { openPositions } from '../portfolio/ledger.js';
 import type { Book } from '../providers/binance.js';
 
-/** Install a book snapshot unless it is older than the one already held (concurrent refreshes can land out of order). */
+/** The same exchange sequence must describe the same normalized levels. Contradiction quarantines both sides
+ * at that sequence, including late-arriving responses, until a strictly newer snapshot arrives. */
 function setBook(id: string, b: Book) {
   const d = market.deep.get(id); if (!d) return;
   const cur = d.book;
-  if (cur && ((b.lastUpdateId != null && cur.lastUpdateId != null && b.lastUpdateId < cur.lastUpdateId) || b.ts < cur.ts)) return;
+  if (cur && b.lastUpdateId != null && cur.lastUpdateId != null) {
+    if (b.lastUpdateId < cur.lastUpdateId) return;
+    if (b.lastUpdateId === cur.lastUpdateId) {
+      const same = (a: Book['bids'], z: Book['bids']) => a.length === z.length &&
+        a.every((level, i) => level[0] === z[i][0] && level[1] === z[i][1]);
+      if (!same(cur.bids, b.bids) || !same(cur.asks, b.asks)) {
+        d.book = { ...cur, bids: [], asks: [], ts: Math.max(cur.ts, b.ts) };
+        return;
+      }
+    }
+  }
+  if (cur && b.ts < cur.ts) return;
   d.book = b;
 }
 

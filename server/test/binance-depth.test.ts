@@ -64,6 +64,47 @@ describe('Binance spot depth ingress', () => {
     expect(walkBook(depth(), 'sell', 2)).toMatchObject({ filledFully: true, avgPrice: 99.5 });
   });
 
+  it('quarantines contradictory same-sequence snapshots, including an older request arriving late', async () => {
+    const { inst } = seedInstrument('ETHUSDT');
+    const book = () => market.deep.get(inst.id)!.book;
+    let resolveOlder!: (response: Response) => void;
+    fetchDepth.mockImplementationOnce(() => new Promise((resolve) => { resolveOlder = resolve; }));
+    const older = refreshBooks([inst.id]);
+    vi.setSystemTime(now + 1_000);
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 10 }));
+    await refreshBooks([inst.id]);
+    expect(bookFreshForExecution(book())).toBe(true);
+    resolveOlder(Response.json({ ...snapshot, bids: [['100', '2'], ['99', '1']], lastUpdateId: 10 }));
+    await older;
+    expect(book()).toMatchObject({ lastUpdateId: 10, ts: now + 1_000, bids: [], asks: [] });
+    expect(walkBook(book(), 'buy', 1)).toBeNull();
+    expect(walkBook(book(), 'sell', 1)).toBeNull();
+
+    vi.setSystemTime(now + 2_000);
+    for (const lastUpdateId of [9, 10, 10]) {
+      fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId }));
+      await refreshBooks([inst.id]);
+      expect(bookFreshForExecution(book())).toBe(false);
+    }
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 11 }));
+    await refreshBooks([inst.id]);
+    expect(bookFreshForExecution(book())).toBe(true);
+  });
+
+  it('renews identical normalized snapshots but invalidates a newer same-sequence contradiction', async () => {
+    const { inst } = seedInstrument('ETHUSDT');
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 10 }));
+    await refreshBooks([inst.id]);
+    vi.setSystemTime(now + 1_000);
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, bids: [['100.0', '1.00'], ['99', '1']], lastUpdateId: 10 }));
+    await refreshBooks([inst.id]);
+    expect(market.deep.get(inst.id)!.book).toMatchObject({ ts: now + 1_000, lastUpdateId: 10 });
+    expect(bookFreshForExecution(market.deep.get(inst.id)!.book)).toBe(true);
+    fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, asks: [['101', '2'], ['102', '1']], lastUpdateId: 10 }));
+    await refreshBooks([inst.id]);
+    expect(bookFreshForExecution(market.deep.get(inst.id)!.book)).toBe(false);
+  });
+
   it('keeps the previous timestamp when the depth request fails at the transport', async () => {
     const { inst } = seedInstrument('ETHUSDT');
     fetchDepth.mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 10 }));

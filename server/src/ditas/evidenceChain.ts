@@ -27,7 +27,7 @@ export interface EvidenceChain {
   snapshot: { eventId: string; snapshotId: string | null } | null;
   orders: { id: string; purpose: string; side: string; status: string; qty: number; avgPrice: number | null; fees: number }[];
   fills: { id: string; orderId: string; qty: number; price: number; fee: number; ts: number }[];
-  ledger: { kind: string; amount: number; ref: string }[];
+  ledger: { kind: string; amount: number; amountUnits: number | null; ref: string }[];
   position: { status: string; qty: number; entryPrice: number; exitPrice: number | null; realizedPnl: number; exitReason: string | null } | null;
   settledOutcome: { positionId: string; settlement: string; netPnl: number; netR: number | null; hash: string; hashVerified: boolean } | null;
   reflection: Reflection | null;
@@ -42,7 +42,7 @@ export function reconstructTradeChain(positionId: string): EvidenceChain | null 
   const orders = all<any>('SELECT * FROM orders WHERE position_id=? AND account=? ORDER BY created_at, id', positionId, PAPER_ACCOUNT)
     .sort((a, b) => a.created_at - b.created_at || stage(a.purpose) - stage(b.purpose));
   const fills = orders.flatMap((o) => all<any>('SELECT * FROM fills WHERE order_id=? ORDER BY ts, id', o.id));
-  const ledger = orders.flatMap((o) => all<any>('SELECT kind, amount, ref FROM ledger_entries WHERE ref=? AND account=? ORDER BY ts, id', o.id, PAPER_ACCOUNT));
+  const ledger = orders.flatMap((o) => all<any>('SELECT kind, amount, amount_units AS amountUnits, ref FROM ledger_entries WHERE ref=? AND account=? ORDER BY ts, id', o.id, PAPER_ACCOUNT));
   const events = all<{ detail: string }>("SELECT detail FROM audit_log WHERE action=? AND json_extract(detail,'$.payload.positionId')=? ORDER BY id", FILL_EVENT, positionId)
     .map((r) => P<FillEvent>(r.detail));
 

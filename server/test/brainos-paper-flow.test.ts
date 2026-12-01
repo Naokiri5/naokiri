@@ -56,7 +56,7 @@ async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, c
     domains: observed.domains.map(domain => ({ ...domain, score: 1, support: 1, oppose: 0, abstain: 0 })),
     consensus_id: observed.consensus_id + '_fixture',
   };
-  commitConsensus(favorable, []);
+  favorable.commit_receipt = commitConsensus(favorable, []);
   const report = decide(candidate, context, favorable, { trades: 100, expectancyR: 0.2 }, 0, source, checkpoint);
   expect(report).toMatchObject({ decision: 'PAPER_TRADE', risk: { decision: 'ALLOW' } });
   return report;

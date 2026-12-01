@@ -32,10 +32,10 @@ export function seedFixtureEntryEvidence(report: DecisionReport) {
     vetoes: [], challenge: [], missing_inputs: [], coordinator_version: 'synthetic-fixture',
   };
   if (old) run('DELETE FROM consensus_records WHERE id=?', consensusId);
-  commitConsensus(summary, packets);
-  const proof = committedConsensus(consensusId, Date.now());
+  const commitReceipt = commitConsensus(summary, packets);
+  const proof = committedConsensus(consensusId, Date.now(), commitReceipt);
   if (!proof) throw new Error('synthetic consensus fixture did not commit');
-  report.consensus = { ...report.consensus, id: consensusId, evidenceHash: proof.hash };
+  report.consensus = { ...report.consensus, id: consensusId, evidenceHash: proof.hash, commitReceipt };
   report.evidenceHash = decisionEvidenceHash(report);
   const existing = get('SELECT id FROM decisions WHERE id=?', report.id);
   if (existing) run('UPDATE decisions SET consensus_id=?,report=? WHERE id=?', consensusId, J(report), report.id);

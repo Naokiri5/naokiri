@@ -28,6 +28,7 @@ function settledTrades(netRs: number[], version = strategy.version) {
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, `c_${id}`, PAPER_ACCOUNT, 'binance-paper', 'crypto:binance:ETHUSDT', side, 'MARKET', 1, 'FILLED', purpose, pos, purpose === 'ENTRY' ? dec : null, 1, price, at, at);
       run('INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES (?,?,?,?,?,?,?)', `fil_${id}`, id, 1, price, 0, 'TAKER', at);
       ledger(PAPER_ACCOUNT, side === 'BUY' ? 'BUY' : 'SELL', side === 'BUY' ? -100 : 100 + pnl, id, 'test', at);
+      ledger(PAPER_ACCOUNT, 'FEE', 0, id, 'test', at);
     }
   });
   expect(linkClosedTrades(Date.now())).toMatchObject({ linked: netRs.length, verified: netRs.length });

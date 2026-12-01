@@ -90,7 +90,7 @@ describe('Canonical decision and risk mode parity (Phase B)', () => {
       weighted_opposition: 0,
       domains: observed.domains.map(d => ({ ...d, score: 1, support: 1, oppose: 0, abstain: 0 })),
     };
-    commitConsensus(favorable, []);
+    favorable.commit_receipt = commitConsensus(favorable, []);
     return favorable;
   }
 

@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { migrate, SCHEMA_VERSION } from '../db/migrations.js';
+import { migrate, SCHEMA_VERSION, canonicalMigrationChecksums } from '../db/migrations.js';
 import { createTableDigest, openVerifiedStagedSnapshot, quoteIdentifier as q,
   snapshotSchema, snapshotTables, tableColumns, type Column } from './migrationInventory.js';
 
@@ -8,6 +8,8 @@ import { createTableDigest, openVerifiedStagedSnapshot, quoteIdentifier as q,
 export type PgQuery = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 export interface PostgresMigrationOptions { dryRun?: boolean }
 const schemaPattern = /^mia_rehearsal_[a-z][a-z0-9_]{0,35}$/;
+/** Reserved MIA rehearsal importer key; transaction-scoped in the target database. */
+export const POSTGRES_REHEARSAL_MIGRATION_LOCK = '5570751022402413648';
 const supported = new Set([15, 16, 17, 18]);
 const autoIdentity = /\bINTEGER\s+PRIMARY KEY\s+AUTOINCREMENT\b/i;
 const sqlHash = (rows: unknown) => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
@@ -167,6 +169,10 @@ export async function importPostgresSnapshot(directory: string, schema: string, 
     await query('BEGIN'); transaction = true;
     const version = Number((await query('SHOW server_version_num'))[0]?.server_version_num);
     if (!Number.isInteger(version) || version < 160000) throw new Error('PostgreSQL 16+ required');
+    phase = 'rehearsal advisory lock';
+    const lock = (await query('SELECT pg_try_advisory_xact_lock($1::bigint) AS locked', [POSTGRES_REHEARSAL_MIGRATION_LOCK]))[0];
+    if (lock?.locked !== true) throw new Error('Rehearsal migration lock unavailable');
+    phase = 'target transaction';
     await query(`CREATE SCHEMA ${safeName(schema)}`);
     await query(`REVOKE ALL ON SCHEMA ${safeName(schema)} FROM PUBLIC`);
     await query(`SET LOCAL search_path TO ${safeName(schema)}, pg_catalog`);
@@ -214,7 +220,7 @@ export async function importPostgresSnapshot(directory: string, schema: string, 
     phase = 'source recheck';
     checkSnapshot();
     const report = { format:'mia-postgres-rehearsal-v1', sourceSchema:marker.schema, sourceDatabaseSha256:marker.stagedDatabaseSha256,
-      schemaSha256:catalog.trustedHash, schema, verifiedTables, sequences, derivedIndexesToRebuild:catalog.derived,
+      schemaSha256:catalog.trustedHash, canonicalMigrationChecksums:canonicalMigrationChecksums(marker.schema), schema, verifiedTables, sequences, derivedIndexesToRebuild:catalog.derived,
       destinationVerified:true, dryRun, persisted:!dryRun, productionReady:false, evidenceKeyVerified:false, runtimeActivated:false };
     phase = 'receipt';
     await query('CREATE TABLE mia_migration_receipt (source_database_sha256 TEXT PRIMARY KEY, receipt JSONB NOT NULL)');
