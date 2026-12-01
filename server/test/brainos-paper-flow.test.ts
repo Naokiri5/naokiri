@@ -382,7 +382,16 @@ describe('Atomic PAPER bundle execution through the canonical OMS', () => {
         WHERE p.id=o.position_id ORDER BY ordinal`);
       expect(linked).toEqual(result.receipt.legs.map(l => ({ orderId: l.orderId, positionId: l.positionId })));
       const reconciliation = new PostgresPaperReconciliation(new PostgresRehearsalSession(query, schema));
-      expect(await reconciliation.check()).toEqual({ ok: true, ledger: reconcile(), fillEvidenceMismatches: fillEvidenceMismatches() });
+      expect(await reconciliation.check()).toMatchObject({ ok: true, ledger: reconcile(), fillEvidenceMismatches: fillEvidenceMismatches() });
+      // The canonical active stop is required even when the financial sums reconcile.
+      const positionId = result.receipt.legs[0].positionId;
+      await query(`UPDATE ${schema}.orders SET status='CANCELLED' WHERE position_id=$1 AND status='ACTIVE'`, [positionId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, fillEvidenceMismatches:0, missingProtection:1 });
+      await query(`UPDATE ${schema}.orders SET status='ACTIVE' WHERE position_id=$1 AND purpose='PROTECTIVE_STOP'`, [positionId]);
+      await query(`UPDATE ${schema}.orders SET status='SUBMITTED' WHERE position_id=$1 AND status='ACTIVE'`, [positionId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, unresolvedOrders:1, missingProtection:1 });
+      await query(`UPDATE ${schema}.orders SET status='ACTIVE' WHERE position_id=$1 AND purpose='PROTECTIVE_STOP'`, [positionId]);
+      expect(await reconciliation.check()).toMatchObject({ ok:true, unresolvedOrders:0, missingProtection:0 });
       await query(`UPDATE ${schema}.positions SET qty=qty/2 WHERE id=$1`, [result.receipt.legs[0].positionId]);
       await query(`UPDATE ${schema}.orders SET qty=qty/2 WHERE position_id=$1 AND status='ACTIVE'`, [result.receipt.legs[0].positionId]);
       expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, fillEvidenceMismatches:1 });

@@ -11,7 +11,7 @@ export interface DataQuality {
   sources: string[]; independentSources: number; maxDeviationPct: number | null;
   issues: string[];
 }
-const MAX_EXEC_BOOK_AGE_MS = 60_000;
+export const MAX_EXEC_BOOK_AGE_MS = 60_000;
 const configuredExecBookAgeMs = Number(process.env.MIA_MAX_EXEC_BOOK_AGE_MS);
 // Configuration may tighten the hard limit. A malformed value keeps the default and lets protection run.
 const maxExecBookAgeMs = Number.isSafeInteger(configuredExecBookAgeMs) && configuredExecBookAgeMs > 0

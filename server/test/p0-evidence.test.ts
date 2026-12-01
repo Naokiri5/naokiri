@@ -80,6 +80,10 @@ describe('three-pass P0 evidence contract', () => {
       expect(result.stdout).toContain('offline P0 only');
       expect(result.stderr).toContain('BOUNDED_LIVE is hard-locked');
       expect(existsSync(sentinel)).toBe(false);
+      const invalidStage = spawnSync('bash', ['scripts/promote-live-bounded.sh', dir, sha, dir, '1'], options);
+      expect(invalidStage.status).toBe(1);
+      expect(invalidStage.stderr).toContain('PAPER soak evidence rejected');
+      expect(existsSync(sentinel)).toBe(false);
       writeFileSync(join(dir, 'p0-13702.json'), '{}');
       const invalid = run();
       expect(invalid.status).toBe(1);

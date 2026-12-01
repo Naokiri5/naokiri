@@ -22,6 +22,8 @@ import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
  * Intentionally accept ONLY the ephemeral loopback CI fixture, never a remote/production DSN.
  */
 const configured = process.env.MIA_TEST_POSTGRES_URL;
+if (process.env.MIA_REQUIRE_POSTGRES_TESTS === '1' && !configured)
+  throw new Error('Dedicated PostgreSQL 16 verification requires MIA_TEST_POSTGRES_URL');
 function testUrl() {
   const url = new URL(configured ?? '');
   if (url.protocol !== 'postgresql:' || url.hostname !== '127.0.0.1' ||
@@ -44,6 +46,9 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     await first.connect(); await second.connect();
     a = async (sql, params = []) => (await first!.query(sql, params)).rows;
     b = async (sql, params = []) => (await second!.query(sql, params)).rows;
+    const version = Number((await a('SHOW server_version_num'))[0].server_version_num);
+    expect(version).toBeGreaterThanOrEqual(160000);
+    expect(version).toBeLessThan(170000);
     expect((await a('SELECT pg_backend_pid() AS pid'))[0].pid).not.toBe((await b('SELECT pg_backend_pid() AS pid'))[0].pid);
     freshDb(false);
     ledger(PAPER_ACCOUNT, 'DEPOSIT', 123.45, 'synthetic-ci');
@@ -162,4 +167,71 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     ]);
     await leasesB.release(successor);
   });
+  it('denies unresolved orders in the same consistent rehearsal reconciliation without modifying them', async () => {
+    const reconciliation = new PostgresPaperReconciliation(new PostgresRehearsalSession(a, schema));
+    expect(await reconciliation.check()).toMatchObject({ ok:true, unresolvedOrders:0, missingProtection:0 });
+    const id = 'fixture-unresolved';
+    await b(`INSERT INTO "${schema}".orders(id,client_order_id,account,venue,instrument,side,type,qty,status,purpose,created_at,updated_at)
+      VALUES($1,$1,$2,'binance-paper','fixture','BUY','MARKET',1,'SUBMITTED','ENTRY',1,1)`, [id, PAPER_ACCOUNT]);
+    try {
+      expect(await reconciliation.check()).toMatchObject({ ok:false, ledger:{ok:true}, fillEvidenceMismatches:0, unresolvedOrders:1 });
+      expect(await b(`SELECT status FROM "${schema}".orders WHERE id=$1`, [id])).toEqual([{status:'SUBMITTED'}]);
+    } finally { await b(`DELETE FROM "${schema}".orders WHERE id=$1`, [id]); }
+    expect(await reconciliation.check()).toMatchObject({ ok:true, unresolvedOrders:0, auditIntact:true });
+    const tail = (await b(`SELECT id, hash FROM "${schema}".audit_log ORDER BY id DESC LIMIT 1`))[0];
+    await b(`UPDATE "${schema}".audit_log SET hash='corrupt-fixture' WHERE id=$1`, [tail.id]);
+    try { expect(await reconciliation.check()).toMatchObject({ok:false, auditIntact:false, ledger:{ok:true}}); }
+    finally { await b(`UPDATE "${schema}".audit_log SET hash=$1 WHERE id=$2`, [tail.hash, tail.id]); }
+    expect(await reconciliation.check()).toMatchObject({ok:true, auditIntact:true});
+  });
+
+  it('serializes eight competing exact cash withdrawals on eight real PostgreSQL connections', async () => {
+    const clients = Array.from({length:8}, () => new pg.Client({ connectionString:testUrl(), connectionTimeoutMillis:5000, statement_timeout:20000 }));
+    try {
+      await Promise.all(clients.map(c => c.connect()));
+      const pids = await Promise.all(clients.map(async c => (await c.query('SELECT pg_backend_pid() AS pid')).rows[0].pid));
+      expect(new Set(pids).size).toBe(8);
+      const balance = async () => BigInt(String((await a(`SELECT SUM(amount_units)::text AS cash FROM "${schema}".ledger_entries WHERE account=$1`, [PAPER_ACCOUNT]))[0].cash));
+      const before = await balance();
+      const amountUnits = (before / 3n / 1_000_000n) * 1_000_000n;
+      expect(amountUnits).toBeGreaterThan(0n);
+      expect(before / amountUnits).toBe(3n);
+      const outcomes = await Promise.allSettled(clients.map(client => {
+        const query: PgQuery = async (sql, params = []) => (await client.query(sql, params)).rows;
+        return new PostgresPaperAllocation(new PostgresRehearsalSession(query, schema)).change({
+          direction:'WITHDRAW', amount:Number(amountUnits)/100_000_000, requestId:randomUUID(),
+        });
+      }));
+      expect(outcomes.filter(r=>r.status==='fulfilled')).toHaveLength(3);
+      const denials=outcomes.filter(r=>r.status==='rejected');
+      expect(denials).toHaveLength(5);
+      for (const denial of denials) expect(String(denial.reason)).toContain('available paper cash');
+      expect(await balance()).toBe(before-3n*amountUnits);
+      expect(verifyAuditChain(await a(`SELECT * FROM "${schema}".audit_log ORDER BY id`)).ok).toBe(true);
+      expect(await new PostgresPaperReconciliation(new PostgresRehearsalSession(a, schema)).check()).toMatchObject({ok:true});
+    } finally { await Promise.allSettled(clients.map(c=>c.end())); }
+  }, 60_000);
+
+  it('reconciles lost commit acknowledgement exactly once through an independent connection', async () => {
+    const independent = new PostgresPaperAllocation(new PostgresRehearsalSession(b, schema));
+    await independent.change({direction:'DEPOSIT',amount:10,requestId:randomUUID()});
+    const request = {direction:'WITHDRAW' as const,amount:1,requestId:randomUUID()};
+    const lostAck: PgQuery = async (sql, params) => {
+      const rows = await a(sql, params);
+      if (sql === 'COMMIT') throw new Error('injected acknowledgement loss after actual COMMIT');
+      return rows;
+    };
+    const uncertain = new PostgresPaperAllocation(new PostgresRehearsalSession(lostAck, schema));
+    await expect(uncertain.change(request)).rejects.toThrow(/outcome unconfirmed/);
+    await expect(uncertain.change(request)).rejects.toThrow(/discard this connection/);
+    const receipt = await independent.change(request);
+    expect(receipt.replayed).toBe(true);
+    expect(await b(`SELECT amount_units::text FROM "${schema}".ledger_entries WHERE id=$1`, [receipt.ledgerId]))
+      .toEqual([{amount_units:'-100000000'}]);
+    expect(await b(`SELECT COUNT(*)::text AS n FROM "${schema}".audit_log WHERE action='bot.allocation' AND detail::jsonb->>'requestId'=$1`, [request.requestId]))
+      .toEqual([{n:'1'}]);
+    expect(verifyAuditChain(await b(`SELECT * FROM "${schema}".audit_log ORDER BY id`)).ok).toBe(true);
+    expect(await new PostgresPaperReconciliation(new PostgresRehearsalSession(b, schema)).check()).toMatchObject({ok:true});
+  });
+
 });

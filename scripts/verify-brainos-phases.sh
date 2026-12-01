@@ -56,6 +56,7 @@ fi
 p0_files="$(run_offline node --import tsx server/src/qa/verify-p0-evidence.ts files)"
 [[ -n "$p0_files" ]] || { echo "Missing P0 file list" >&2; exit 1; }
 mapfile -t test_files <<< "$p0_files"
+step promotion-shell-syntax bash -n scripts/promote-live-bounded.sh
 step feature-ingest-latency node --import tsx scripts/benchmark-feature-ingest.mjs
 (
   cd server

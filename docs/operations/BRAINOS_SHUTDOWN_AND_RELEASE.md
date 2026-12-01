@@ -60,3 +60,59 @@ The full existing G09 emergency test predicate requires the additional exact P0 
 No shell environment owner flag, arbitrary ARM/ROLLBACK_CMD, manifest digest, or successful CI run can grant execution or mutate Vercel settings. Do not substitute 72 hours of offline results for the existing G10 paper soak (at least 30 days and 50 trades) or bypass the other release requirements. A future real LIVE implementation needs a separate reviewed change and authentic deployment/owner authorization, reconciliation, external risk/security certification, and a tested rollback to a supported runtime mode. No real funds or sessions are modified by this preflight.
 
 Refer to [Deployment guide](../DEPLOYMENT_GUIDE.md) for Vercel, [Security](../SECURITY.md) for auth and [existing integration architecture](../engineering/MIA6_BRAINOS_INTEGRATION.md) for canonical execution. The preview/web UI does not acquire trading authorization.
+
+## Phase 06 prospective PAPER observation window
+
+The existing leader's periodic integrity pass (30 minutes) now appends a fenced
+audit observation when explicitly opted in with `MIA_PAPER_SOAK_REVISION` set to the
+actual lowercase 40-character deployed revision. This label is not an independent
+deployment attestation. Use the existing owner-authorized SPOT_PAPER session,
+not an operator bypass; its mandate must cover the full observation window
+(with start-time sampling slack; e.g. 360 hours). No new scheduler or trade path
+is created. A stale protection checkpoint, readiness/integrity failure, control
+change, invalid mandate, or failed reconciliation is not healthy evidence.
+A missing pass is not backfilled. Do not restart or change the session/revision
+to claim a complete window from disjoint samples.
+
+Using the existing encrypted backup and staged restore procedure, evaluate the
+isolated snapshot (not the active database):
+
+```bash
+MIA_OFFLINE=1 MIA_AUTH_MODE=passphrase node --import tsx server/src/qa/verify-paper-soak.ts \
+  /path/to/staged-restore EXPECTED_SHA SESSION_VERSION
+```
+
+The verifier rejects an invalid staged snapshot, mismatched persisted opening
+mandate, malformed/tampered audit chain, unhealthy observation, changed revision,
+session or fence, duplicated checkpoint or gap over 45 minutes. The first and
+last healthy observations must span at least 14 days. Exit zero means only that
+the sampled window is complete; the report always sets `certified:false` and
+`liveAllowed:false`. Validate actual deployment identity, uninterrupted
+operation, external evidence and G01–G14 independently. G10's 30-day/50-trade
+requirement is unchanged. Tests with simulated dates are not certification.
+
+## PostgreSQL 16 rehearsal and Phase 07 preflight
+
+CI's existing isolated PostgreSQL 16 service runs:
+
+```bash
+npm run test:pg16     # requires MIA_TEST_POSTGRES_URL for the dedicated loopback mia_rehearsal_ci fixture
+npm run test:qif-all  # real PG16 rehearsal followed by the full offline phase verification
+```
+
+Both require a clean committed revision. The PG runner strips generic provider
+and production database variables and requires an actual dedicated PostgreSQL
+16 fixture; a missing connection or skipped test fails rather than simulating
+success. It retains JSON/JUnit/logs, checks the exact assertion inventory and
+CI uploads these reports. It tests the existing rehearsal stores only; no
+production PostgreSQL writer, funds, or venue execution is enabled.
+
+The promotion preflight optionally accepts staged Phase 06 evidence:
+
+```bash
+bash scripts/promote-live-bounded.sh /path/to/p0-reports EXPECTED_SHA /path/to/staged-restore SESSION_VERSION
+```
+
+Even a complete observation window and successful offline P0 result cannot
+unlock LIVE. This script always exits nonzero and never deploys or executes
+orders. Release readiness and genuine production evidence remain separate.

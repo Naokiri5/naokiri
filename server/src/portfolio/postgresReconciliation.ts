@@ -1,8 +1,13 @@
+import { verifyAuditChain } from '../core/audit.js';
 import { postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { PAPER_ACCOUNT } from './accountIdentity.js';
 import { reconciliationQueries, reconciliationVerdict } from './reconciliationContract.js';
 
+import { PAPER_STOP_TYPE, VENUE } from '../exec/paperOrders.js';
+import { paperRecoveryQueries } from '../exec/recoveryContract.js';
+
 const sql = reconciliationQueries('postgres');
+const recovery = paperRecoveryQueries('postgres');
 const count = (n: unknown) => {
   const value = postgresInteger(n);
   if (value < 0) throw new Error('Invalid reconciliation count');
@@ -33,7 +38,12 @@ export class PostgresPaperReconciliation {
       });
       const positions = (await query(`SELECT n::text FROM (${sql.positionEvidence}) t`, [PAPER_ACCOUNT, PAPER_ACCOUNT]))[0];
       const fillEvidenceMismatches = count(fillEvidence.n) + count(positions.n);
-      return { ok: ledger.ok && fillEvidenceMismatches === 0, ledger, fillEvidenceMismatches };
+      const args = [PAPER_ACCOUNT, VENUE, PAPER_STOP_TYPE];
+      const unresolvedOrders = count((await query(`SELECT count::text FROM (${recovery.unresolved}) q`, args))[0].count);
+      const missingProtection = count((await query(`SELECT count::text FROM (${recovery.missingStops}) q`, args))[0].count);
+      const auditIntact = verifyAuditChain(await query('SELECT * FROM audit_log ORDER BY id')).ok;
+      return { ok: ledger.ok && fillEvidenceMismatches === 0 && unresolvedOrders === 0 && missingProtection === 0 && auditIntact,
+        ledger, fillEvidenceMismatches, unresolvedOrders, missingProtection, auditIntact };
     });
   }
 }

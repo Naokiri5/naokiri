@@ -313,3 +313,21 @@ margin/liquidation system, and shared transactional PostgreSQL financial writer
 are not present and are not fabricated by this increment. Hosted Vercel/Privy/
 Cloudflare verification, prospective PAPER soak, strategy qualification and LIVE
 release requirements remain open. LIVE stays locked.
+
+## Phase 06 / Phase 07 prospective evidence and PostgreSQL rehearsal
+
+Baseline: `b92bc92`. Reconcile the 20 certification, CLI, migration, test,
+CI, release and runbook briefs into the existing implementations.
+
+| Brief group | Canonical implementation | Boundary |
+|---|---|---|
+| Phase 06 unattended PAPER soak and verifier/CLI tests | `ops/paperSoak.ts` samples after the existing fenced integrity pass. `qa/paperSoakEvidence.ts` and `qa/verify-paper-soak.ts` validate audit chain, mandate, revision, timestamps and sample continuity on an isolated staged restore. | Fourteen days of prospective observations, not retrospective seed data, continuous uptime, or external certification. Existing G10 still requires at least 30 days and 50 trades. |
+| PostgreSQL migration, seed, concurrency, Vitest and compose/runner briefs | Existing migrations, verified staged import, rehearsal schema and isolation guard retained. Shared `exec/recoveryContract.ts` predicates align SQLite readiness and PG reconciliation. Real PG16 tests exercise concurrent connections, unknown orders, audit integrity and lost COMMIT acknowledgement. | No second loss/reservation ledger, no generic DATABASE_URL, no fabricated seed, no production writer, no additional Docker/deployment requirement. |
+| Operator CLI, integration wiring, Phase 07 release gate and promotion script | Existing owner session authority, P0 evidence verifier, hard mode lock and non-mutating promotion preflight preserved; optional staged soak verification added. | No synthetic certificate, environment flag, operator shell or unsigned digest grants LIVE or resets an emergency latch. No new venue adapter or alternate OMS. |
+| QIF CI jobs, root scripts and unit/integration briefs | Extend existing CI, exact P0 assertion inventory and PG16 service job; `npm run test:pg16` and `npm run test:qif-all` use the same PG rehearsal runner with strict no-skip evidence. | PG test evidence must come from real version 16, not PGlite or an omitted service. Reports are offline evidence, not authorization. |
+
+**HOLD:** Do not merge into the production release solely on these changes.
+The canonical autonomous PAPER path is preserved, with new prospective monitoring
+and stronger reconciliation. The actual observation window, external venue and
+signer, authoritative shared financial writer, strategy qualification, production
+fault/latency evidence, deployment validation and all LIVE release gates remain open.

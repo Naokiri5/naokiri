@@ -46,6 +46,24 @@ const joeTests: readonly TestRef[] = [
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   ...[
+    'rejects direct owner-context LIVE activation with no optional gate callback',
+    'rejects direct LIVE activation even if the supplied callback incorrectly approves',
+    'treats legacy stored LIVE mode as observe and keeps risk-reducing controls available',
+  ].map(title => ({ file: 'server/test/mode-live-lock.test.ts', fullName: `canonical mode authority: LIVE remains fail-closed ${title}` })),
+  { file: 'server/test/pg16-evidence.test.ts', fullName: 'dedicated PostgreSQL 16 test evidence requires every real PostgreSQL assertion and rejects zero-test or skipped-run success' },
+  { file: 'server/test/p0-evidence.test.ts', fullName: 'three-pass P0 evidence contract the promotion script refuses even valid P0 evidence and cannot run arm or rollback hooks' },
+  ...[
+    'recognizes a complete sampled 14-day window without certifying or enabling LIVE',
+    'rejects missing, future, tampered and wrong-session evidence',
+    'uses an actual sampled window, not caller-supplied elapsed time',
+  ].map(title => ({ file: 'server/test/paper-soak.test.ts', fullName: `prospective PAPER soak evidence ${title}` })),
+  ...[
+    'appends exactly one fenced observation from an actual authorized PAPER session without financial writes',
+    'records unhealthy protection rather than fabricating a healthy sample',
+    'audits a staged encrypted backup without opening or modifying the active database',
+    'never records an offline, unlabeled, or lost-fence sample',
+  ].map(title => ({ file: 'server/test/paper-soak.test.ts', fullName: `fenced PAPER soak observation writer ${title}` })),
+  ...[
     'does not extend healthy protection beyond the monitor deadline',
     'keeps stalled learning in flight and rejects stale attempt completion after reset',
     'clears prior evidence on a new run, failure or deferral and never grants authority',

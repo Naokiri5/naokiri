@@ -32,6 +32,8 @@ import { claimLaneCheckpoint, finishLaneCheckpoint, type LaneClaim } from '../op
 import { checkScanStall, protectionIntervalMs, staleAfter } from '../ops/readiness.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { takeoverIntegrity } from '../ops/integrity.js';
+import { readSnapshot } from '../db/db.js';
+import { recordPaperSoakObservation } from '../ops/paperSoak.js';
 import { refreshRuntimeIntegrity, runtimeIntegrityDue, runtimeIntegrityStatus, storeIntegrityResult } from '../ops/runtimeIntegrity.js';
 import { isShuttingDown } from '../ops/shutdown.js';
 import { drainExpiredMandate, durableSessionStatus, finishDurableClose, recoverDurableSessionAfterTakeover } from '../ops/durableSession.js';
@@ -411,7 +413,11 @@ async function runtimeIntegrityPass(lease: LeaseFence) {
   const wasOk = runtimeIntegrityStatus().record?.ok;
   const t0 = performance.now();
   try {
-    const record = refreshRuntimeIntegrity(takeoverIntegrity, Date.now(), lease);
+    const record = refreshRuntimeIntegrity(() => readSnapshot(takeoverIntegrity), Date.now(), lease);
+    if (record) {
+      try { recordPaperSoakObservation(lease, botStatus); }
+      catch { botStatus.lastError = 'paper-soak: observation not recorded'; }
+    }
     if (record && !record.ok && wasOk !== false) {
       const failed = record.failed.map((f) => f.name).join(', ');
       try {

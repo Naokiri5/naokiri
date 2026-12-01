@@ -1,12 +1,12 @@
 import { storageBlocksEntries, storageStatus } from './storage.js';
-import { all, get, isDbOpen, readSnapshot } from '../db/db.js';
+import { get, isDbOpen, readSnapshot } from '../db/db.js';
 import { SCHEMA_VERSION } from '../db/migrations.js';
 import { providers } from '../providers/http.js';
 import { currentPolicy } from '../risk/policy.js';
 import { notify } from '../notify/notify.js';
 import { journal } from '../journal/journal.js';
 import { config } from '../config.js';
-import { canonicalActiveStop, unreconciledPaperOrders } from '../exec/recovery.js';
+import { missingPaperStops, unreconciledPaperOrders } from '../exec/recovery.js';
 import { openPositionIncidentForAccount } from '../exec/incidents.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { isShuttingDown } from './shutdown.js';
@@ -64,8 +64,7 @@ export function readiness(e: EngineView, nowTs = Date.now()) {
       checks.push(unreconciledPaperOrders()
         ? { name: 'paper recovery', status: 'fail', detail: 'paper orders require reconciliation' }
         : { name: 'paper recovery', status: 'pass', detail: 'no unresolved paper orders' });
-      const open = all<{ id: string }>("SELECT id FROM positions WHERE account=? AND status='OPEN'", PAPER_ACCOUNT);
-      if (openPositionIncidentForAccount(PAPER_ACCOUNT) || open.some(p => !canonicalActiveStop(p.id))) {
+      if (openPositionIncidentForAccount(PAPER_ACCOUNT) || missingPaperStops() > 0) {
         checks.push({ name: 'position protection', status: 'fail', detail: 'open paper positions have unverified protection' });
       }
     });
