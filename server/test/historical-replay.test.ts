@@ -38,20 +38,20 @@ describe('compressed historical tape evidence', () => {
     expect(await collect(file, { startTsMs: 10, endTsMs: 10, venues: new Set(['BINANCE_SPOT']) })).toEqual(rows.slice(0, 2));
   });
   it.each([
-    { ...book(10), tsMs: '10' },
-    { ...book(10), tsMs: 1.5 },
-    { ...book(10), venue: 'UNKNOWN' },
-    { ...book(10), bidFp: 200n * fp },
-    { ...book(10), askQtyFp: -1n },
-    { ...book(10), bidQtyFp: -1n },
-    { ...book(10), availableTopQtyFp: 1n },
-    { ...book(10), askFp: 100 },
-    { ...book(10), askFp: '0x100' },
-    { ...book(10), type: 'UNKNOWN' },
-    { ...launch, mintAuthorityRevoked: 'false' },
-    { ...launch, top10HolderBps: 10_001 },
-    { type: 'FUNDING_TICK', tsMs: 10, venue: 'BINANCE_SPOT', symbol: 'BTCUSDT', fundingRateBpsFp: '1' },
-  ])('rejects invalid typed evidence', async invalid => {
+    ['string timestamp', { ...book(10), tsMs: '10' }],
+    ['fractional timestamp', { ...book(10), tsMs: 1.5 }],
+    ['unknown venue', { ...book(10), venue: 'UNKNOWN' }],
+    ['crossed book', { ...book(10), bidFp: 200n * fp }],
+    ['negative ask quantity', { ...book(10), askQtyFp: -1n }],
+    ['negative bid quantity', { ...book(10), bidQtyFp: -1n }],
+    ['unexpected top quantity', { ...book(10), availableTopQtyFp: 1n }],
+    ['numeric fixed-point price', { ...book(10), askFp: 100 }],
+    ['hex fixed-point price', { ...book(10), askFp: '0x100' }],
+    ['unknown event type', { ...book(10), type: 'UNKNOWN' }],
+    ['string boolean', { ...launch, mintAuthorityRevoked: 'false' }],
+    ['out-of-range holder concentration', { ...launch, top10HolderBps: 10_001 }],
+    ['funding event on spot venue', { type: 'FUNDING_TICK', tsMs: 10, venue: 'BINANCE_SPOT', symbol: 'BTCUSDT', fundingRateBpsFp: '1' }],
+  ] as const)('rejects invalid typed evidence: %s', async (_label, invalid) => {
     writeFileSync(file, gzipSync(encode(invalid)));
     await expect(collect(file)).rejects.toThrow('TAPE_INVALID_EVENT');
   });
@@ -155,6 +155,7 @@ describe('trade-evidence replay (live/replay parity)', () => {
     const seen: TradeEvidenceAssessment[] = [];
     const first = await replayTradeEvidence(streamCompressedMarketTape(file), options, (row) => seen.push(row));
     const second = await replayTradeEvidence(streamCompressedMarketTape(file), options);
+    expect(second).toEqual(first);
     expect(second.determinismHash).toBe(first.determinismHash);
     expect(first).toMatchObject({ tradingAuthority: false, evidence: 'RESEARCH_UNVERIFIED_TAPE', policyVersion: 'volume-spike.v1' });
     expect(first.ingest).toEqual({ ACCEPTED: first.trades });

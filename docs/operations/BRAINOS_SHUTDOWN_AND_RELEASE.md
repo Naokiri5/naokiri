@@ -85,9 +85,20 @@ MIA_OFFLINE=1 MIA_AUTH_MODE=passphrase node --import tsx server/src/qa/verify-pa
 The verifier rejects an invalid staged snapshot, mismatched persisted opening
 mandate, malformed/tampered audit chain, unhealthy observation, changed revision,
 session or fence, duplicated checkpoint or gap over 45 minutes. The first and
-last healthy observations must span at least 14 days. Exit zero means only that
-the sampled window is complete; the report always sets `certified:false` and
-`liveAllowed:false`. Validate actual deployment identity, uninterrupted
+last healthy observations must span at least 14 days. The verifier also independently reconciles the final restored ledger, fills,
+orders, positions and canonical protective stops using the runtime's queries.
+The snapshot must retain unpaused raw PAPER control (capture before changing
+mode or pausing; a later backup may not qualify). It reports historical
+`observationWindowComplete` separately from `evidenceAccepted`, aggregate
+`snapshotIntegrity`, `mandateMatched`, `paperControl`, explicit failure reasons
+and a reproducible `manifestSha256` over the canonical JSON body. No output file
+is written by the CLI; stdout may be retained privately. An incomplete or
+inconsistent valid snapshot emits a diagnostic report and exits nonzero; an
+unreadable or unsafe snapshot exits nonzero without a report. Exit zero means only
+that the sampled window and final snapshot checks passed; the report always
+sets `certified:false` and `liveAllowed:false` and leaves full-run decision replay,
+latency and external fault drills NOT_CERTIFIED. The digest is not a signature.
+Validate actual deployment identity, uninterrupted
 operation, external evidence and G01–G14 independently. G10's 30-day/50-trade
 requirement is unchanged. Tests with simulated dates are not certification.
 

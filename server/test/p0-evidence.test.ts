@@ -56,6 +56,28 @@ describe('three-pass P0 evidence contract', () => {
     expect(verifyP0Evidence(SHA, manifest, ['not-json!', raw[1], raw[2]]).ok).toBe(false);
   });
 
+  it('rejects omission of each canonical offline fault regression independently', () => {
+    // Actual repository regression names, not caller-provided FI-01..FI-07 success booleans.
+    const titles = [
+      'uses separate routed read-only sockets and closes both on lease loss, ignoring late hydration',
+      'rejects an unbridgeable or empty depth snapshot and a buffer overflow',
+      'withholds sparse or expired samples and never extrapolates incomplete bars',
+      'two strategies share one aggregate paper risk budget across processes',
+      'counts a pending approval with a fill row as unresolved even when filled_qty is still 0',
+      'denies new exposure immediately when a stop is missing, before an incident is written',
+      'keeps checking positions while the scanner waits on deep market data',
+    ];
+    for (const title of titles) {
+      const required = P0_REQUIRED_TESTS.find(ref => ref.fullName.endsWith(' ' + title));
+      expect(required, title).toBeDefined();
+      const reports = sample(), victim = reports[1];
+      const suite = victim.testResults.find(s => s.name === required!.file)!;
+      suite.assertionResults = suite.assertionResults.filter(a => a.fullName !== required!.fullName);
+      victim.numTotalTests--; victim.numPassedTests--;
+      // Keep counters and digest valid: the exact missing assertion itself must deny.
+      expect(verify(reports).ok, title).toBe(false);
+    }
+  });
   it('rejects unrelated skipped tests even when every critical assertion passed', () => {
     const reports = sample(), r = reports[0];
     r.testResults[0].assertionResults.push({ fullName: 'unrelated skipped test', status: 'skipped' });

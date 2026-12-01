@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { latencyReport, record, resetLatency, timed } from '../src/core/latency.js';
 
 afterEach(resetLatency);
+
 describe('canonical QHEF latency window', () => {
   it('keeps exactly the latest 2000 observations with the existing percentile convention', () => {
     for (let i = 0; i < 4500; i++) record('fixture.hot', i);
@@ -17,6 +18,16 @@ describe('canonical QHEF latency window', () => {
     ]);
     resetLatency(); expect(latencyReport()).toEqual([]);
     record('fixture.a', 7); expect(latencyReport()[0].max).toBe(7);
+  });
+  it('classifies missing and over-budget decision p95 without replacing the canonical sampler', async () => {
+    const { qhefReport } = await import('../src/qhef/qhef.js');
+    const decisionBudget = () => qhefReport().budgets.find(b => b.stage === 'decision.engine');
+    expect(decisionBudget()).toMatchObject({ samples: 0, p95: null, status: 'NO_DATA', budgetMs: 100 });
+    for (let i = 0; i < 20; i++) record('decision.engine', i < 18 ? 30 : 100);
+    expect(decisionBudget()).toMatchObject({ samples:20, p95:100, status:'WITHIN_BUDGET' });
+    resetLatency();
+    for (let i = 0; i < 20; i++) record('decision.engine', i < 18 ? 30 : 145);
+    expect(decisionBudget()).toMatchObject({ samples:20, p95:145, status:'OVER_BUDGET' });
   });
   it('records asynchronous work and failed operations without swallowing errors', async () => {
     expect(await timed('fixture.ok', async () => 42)).toBe(42);

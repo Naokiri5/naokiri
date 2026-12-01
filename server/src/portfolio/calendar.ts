@@ -1,6 +1,6 @@
-import { all, get, readSnapshot } from '../db/db.js';
+import { all, getDb, readSnapshot } from '../db/db.js';
 import { PAPER_ACCOUNT } from './ledger.js';
-import { reconciliationQueries, reconciliationVerdict } from './reconciliationContract.js';
+import { reconcileSqliteSnapshot, sqliteFillEvidenceMismatches } from './sqliteReconciliation.js';
 import { getSetting } from '../core/settings.js';
 
 /** Part 27 profit calendar — a projection over closed positions; NOT a second PnL source of truth. */
@@ -29,22 +29,12 @@ export function calendar(month: string /* YYYY-MM */, account = PAPER_ACCOUNT) {
 
 /** Independent reconciliation: positions' realized PnL vs ledger cash flows for the same orders. */
 /** One verdict from one database snapshot: every aggregate below reads the same committed state. */
-export function reconcile(account = PAPER_ACCOUNT) { return readSnapshot(() => reconcileSnapshot(account)); }
-const reconcileSql = reconciliationQueries('sqlite');
-function reconcileSnapshot(account: string) {
-  const closed = get<{ s: number; n: number }>(reconcileSql.closed, account)!;
-  const flows = get<{ s: number }>(reconcileSql.flows, account)!;
-  const cash = get<{ s: unknown; missing: unknown; diverged: unknown }>(reconcileSql.cash, account)!;
-  const mismatched = get<{ n: number }>(reconcileSql.mismatched, account)!.n;
-  const orphanPrincipal = get<{ n: number }>(reconcileSql.orphanPrincipal, account)!.n;
-  return reconciliationVerdict({ positionsRealized: closed.s, ledgerFlows: flows.s, closedPositions: closed.n,
-    cashUnits: cash.s, unitsMissing: cash.missing, unitsDivergence: cash.diverged,
-    mismatchedClosedPositions: mismatched, orphanPrincipalEntries: orphanPrincipal });
+export function reconcile(account = PAPER_ACCOUNT) {
+  return readSnapshot(() => reconcileSqliteSnapshot(getDb(), account));
 }
 
 /** G05: filled orders must match their linked positions, quantities, prices, fees and principal ledger movements.
  * Non-filled orders must have no execution evidence. */
 export function fillEvidenceMismatches(account = PAPER_ACCOUNT): number {
-  return readSnapshot(() => get<{ n: number }>(reconcileSql.fillEvidence, account, account)!.n +
-    get<{ n: number }>(reconcileSql.positionEvidence, account, account)!.n);
+  return readSnapshot(() => sqliteFillEvidenceMismatches(getDb(), account));
 }

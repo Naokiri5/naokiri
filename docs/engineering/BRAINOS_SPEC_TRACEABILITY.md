@@ -331,3 +331,25 @@ The canonical autonomous PAPER path is preserved, with new prospective monitorin
 and stronger reconciliation. The actual observation window, external venue and
 signer, authoritative shared financial writer, strategy qualification, production
 fault/latency evidence, deployment validation and all LIVE release gates remain open.
+
+### Phase 06 follow-up — certification regression suite
+
+Baseline `969185f`; the supplied `certifyPaper14d.test.ts` draft targets a
+different PostgreSQL futures ledger and certification API. Do not create that
+schema or a synthetic `CERTIFIED_PASS` authority. The equivalent coverage belongs
+in the existing tests under `server/test/`.
+
+| Draft requirement | Implemented canonical regression | Limit |
+|---|---|---|
+| Ledger drift, duplicates, orphaned/ambiguous execution and LIVE lock | `paper-soak.test.ts` verifies actual encrypted staged SQLite snapshots, reusing the runtime ledger/fill queries and canonical recovery predicates. Existing unique order IDs, concurrent OMS/PG16 tests and mode-lock tests remain mandatory. | No hypothetical futures margin/reservation ledger or external exchange acknowledgement. |
+| 100% replay parity and mismatches | `decision-mode-parity.test.ts` reruns the real decision engine on fixed ENTER/WAIT/REJECT fixtures, compares the full report excluding the generated ID and asserts no financial writes. `historical-replay.test.ts` compares the entire deterministic tape report and direct trade-bar builder digest. | Not replay of every decision or fill in a real 14-day run. |
+| Warm decision p95 ≤100 ms | `latency.test.ts` exercises the real QHEF rolling-window decision-stage budget at missing, boundary and over-budget observations, using synthetic timings. | Not a measured full-run or external network latency certificate. |
+| FI-01 through FI-07 | Existing P0 tests cover analogous **offline** read-only stream loss, invalid depth, incomplete flow, concurrent PAPER capital admission, unknown execution evidence, missing stop, and protection during blocked scans. The P0 verifier is regression-tested with each exact required assertion individually omitted. | The proposed real hosted futures connection, margin, ambiguous venue and independent REFLEX drills have not been executed. |
+| Reproducible SHA-256 manifest | `qa/paperSoakSnapshot.ts` now emits aggregate final-snapshot integrity, mandate and raw PAPER-control verdicts, failure reasons and a reproducible canonical SHA-256 digest; exact CLI bytes and no mutation tested. | A content digest is not an authenticated certificate or an execution grant. |
+
+The added assertions are mandatory in the existing three-seed P0 inventory.
+`observationWindowComplete` describes historical samples, while `evidenceAccepted`
+also requires the staged final ledger/order/position/stop reconciliation, matching
+opening mandate and unpaused PAPER control. No changes to modes, admission,
+execution, risk policy, scheduler, deployment, or database schema. HOLD on LIVE
+and production cutover remains in force.

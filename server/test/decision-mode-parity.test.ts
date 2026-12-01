@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { closeDb } from '../src/db/db.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeDb, all } from '../src/db/db.js';
 import { freshDb, seedInstrument } from './helpers.js';
 import { market } from '../src/market/store.js';
 import { buildContext } from '../src/market/scanner.js';
@@ -10,7 +10,8 @@ import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { getControl, updateControl } from '../src/core/mode.js';
 import { setSetting } from '../src/core/settings.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
-import type { Candidate } from '../src/workers/types.js';
+import { payloadHash } from '../src/fabric/contracts.js';
+import type { Candidate, WorkerContext } from '../src/workers/types.js';
 
 /**
  * Real canonical decision + risk services, seeded with deterministic market fixtures.
@@ -33,7 +34,7 @@ describe('Canonical decision and risk mode parity (Phase B)', () => {
     updateControl('owner', { mode: 'PAPER' });
   });
 
-  afterEach(() => { closeDb(); market.reset(); });
+  afterEach(() => { vi.useRealTimers(); closeDb(); market.reset(); });
 
   const proposal = (id: string, last: number) => ({
     instrumentId: id, strategyId: 'trend_pullback', side: 'buy' as const,
@@ -76,22 +77,51 @@ describe('Canonical decision and risk mode parity (Phase B)', () => {
     expect(evaluateRisk(input, now).reasonCodes).toContain('EMERGENCY_STOP_ACTIVE');
   });
 
-  it('never emits a PAPER_TRADE or executable report for a persisted uncertified LIVE mode', async () => {
-    const cand = candidate(instrumentId, price);
-    const ctx = buildContext(cand);
-    expect(ctx.quality.status).not.toBe('FAIL');
-    expect(ctx.safety.eligibleForAutomation).toBe(true);
-
-    // Run the actual worker/QCI coordinator; force favorable consensus in a
-    // test fixture so the mode-permission branch is definitely exercised.
+  async function favorableConsensus(ctx: WorkerContext) {
+    // Real worker/QCI computation with a deliberately favorable deterministic fixture override.
     const observed = await runConsensus(ctx);
-    const favorable = {
+    return {
       ...observed,
       state: 'STRONG_CONSENSUS' as const,
       expires_at: new Date(Date.now() + 60_000).toISOString(),
       weighted_opposition: 0,
       domains: observed.domains.map(d => ({ ...d, score: 1, support: 1, oppose: 0, abstain: 0 })),
     };
+  }
+
+  it('recomputes identical decision evidence for ENTER, WAIT and REJECT fixtures without executing orders', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const cand = candidate(instrumentId, price), ctx = buildContext(cand);
+    const favorable = await favorableConsensus(ctx);
+    const stats = { trades: 100, expectancyR: 0.2 };
+    const cases = [
+      { state: 'STRONG_CONSENSUS' as const, expected: 'ENTER' },
+      { state: 'NO_QUORUM' as const, expected: 'WAIT' },
+      { state: 'VETOED' as const, expected: 'REJECT' },
+    ];
+    const ledgerBefore = all('SELECT * FROM ledger_entries');
+    const ordersBefore = all('SELECT * FROM orders');
+    for (const { state, expected } of cases) {
+      const consensus = { ...favorable, state };
+      const { id: firstId, ...first } = decide(cand, ctx, consensus, stats, 0);
+      const { id: secondId, ...second } = decide(cand, ctx, consensus, stats, 0);
+      expect(firstId).not.toBe(secondId); // independently recorded decisions, not the same row
+      expect(first.finalDecision).toBe(expected);
+      expect(second).toEqual(first);
+      expect(payloadHash(second)).toBe(payloadHash(first));
+    }
+    expect(all('SELECT * FROM ledger_entries')).toEqual(ledgerBefore);
+    expect(all('SELECT * FROM orders')).toEqual(ordersBefore);
+    expect(all('SELECT * FROM fills')).toHaveLength(0);
+  });
+
+  it('never emits a PAPER_TRADE or executable report for a persisted uncertified LIVE mode', async () => {
+    const cand = candidate(instrumentId, price);
+    const ctx = buildContext(cand);
+    expect(ctx.quality.status).not.toBe('FAIL');
+    expect(ctx.safety.eligibleForAutomation).toBe(true);
+
+    const favorable = await favorableConsensus(ctx);
     const stats = { trades: 100, expectancyR: 0.2 };
     const paper = decide(cand, ctx, favorable, stats, 0);
     expect(paper.opportunity.score).toBeGreaterThan(DEFAULT_POLICY.minOpportunityScore);
