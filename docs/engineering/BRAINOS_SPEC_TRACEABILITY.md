@@ -475,3 +475,10 @@ eventually consistent KV alone is not authoritative exactly-once incident state.
 **Release status: HOLD.** No continuous production runtime, 30-day qualifying run,
 external fault/restore or alert evidence, or LIVE permission is inferred from synthetic
 tests. Keep the existing release gate, canonical economic authority and operator limits.
+
+Verification follow-up: preserve strict P0 duplicate-name rejection by uniquely
+naming every parameterized security fixture. Address the dependency audit's
+transitive `ws` advisory with a scoped `viem > ws` patch override rather than
+upgrading or downgrading the wallet/authentication stack wholesale; the lock
+retains unrelated packages unchanged. Clean reinstall, dependency audit and all
+offline verification are required on the final revision.

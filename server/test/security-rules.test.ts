@@ -133,7 +133,7 @@ describe('each rule catches a deliberate violation', () => {
     ['MIA-SEC-011', { 'workers/w.ts': "import { evaluateRisk } from '../risk/gate.js';\nimport { ledger } from '../portfolio/ledger.js';\nledger(); evaluateRisk();", 'risk/gate.ts': 'export function evaluateRisk() {}', 'portfolio/ledger.ts': 'export function ledger() {}' }],
     ['MIA-SEC-012', { 'news/feed.ts': "import './relay.js';", 'news/relay.ts': "import { submitEntry } from '../exec/oms.js';", 'exec/oms.ts': 'export function submitEntry() {}' }],
     ['MIA-SEC-013', { 'qci/fixture.ts': 'const query = `UPDATE orders SET status=? WHERE id=?`; export { query };' }],
-  ] as const)('%s', (rule, files) => {
+  ] as const)('%s — fixture %#', (rule, files) => {
     expect(RULES[rule](tree(files)).length).toBeGreaterThan(0);
   });
 });
