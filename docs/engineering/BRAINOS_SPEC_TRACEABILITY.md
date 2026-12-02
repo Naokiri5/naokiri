@@ -506,7 +506,7 @@ template heads only; dynamically constructed SQL still relies on code review and
 | Incumbent SQLite writer | Financial tables | PostgreSQL rehearsal counterpart | Open work package |
 |---|---|---|---|
 | `exec/oms.ts` | orders, fills, positions, paper_bundle_receipts, paper_bundle_legs; ledger via `ledger` | none | F6.02/F6.05 entry, exit, approval, bundle, fill, settlement, shared account lock, durable reservation |
-| `exec/incidents.ts` | protection_incidents | none | F6.02 incident latch must commit with the OMS transaction it guards |
+| `exec/incidents.ts` | protection_incidents | `exec/postgresIncidents.ts` (shared `exec/incidentContract.ts`) | F6.02 not yet inside the PostgreSQL OMS exit transaction; F6.06 alert delivery via durable outbox |
 | `risk/policy.ts` | risk_policy_versions | none | F6.02/F6.04 policy versions, environment/account scope |
 | `portfolio/ledger.ts` | ledger_entries | `portfolio/postgresAllocation.ts` (allocation only) | F6.02 OMS BUY/SELL/FEE entries and settings-held portfolio marks unported |
 | `portfolio/allocation.ts` | ledger via `appendLedgerEntry` | `portfolio/postgresAllocation.ts` | F6.02/F6.03 table locks instead of the common account-row lock |
@@ -516,8 +516,9 @@ template heads only; dynamically constructed SQL still relies on code review and
 | `db/migrations.ts` | backfills of brainos_sessions, brainos_session_events, ledger_entries | imported by `ops/postgresMigration.ts` | append-only; not a runtime writer |
 
 Findings:
-- `exec/oms.ts` is the only writer of fills and positions, and with `exec/incidents.ts` and `risk/policy.ts` it has
-  no PostgreSQL port. These three, not the already-rehearsed lease/session/checkpoint modules, are the F6.02 critical path.
+- `exec/oms.ts` is the only writer of fills and positions, and with `risk/policy.ts` it has no PostgreSQL port
+  (`exec/incidents.ts` was ported in the F6.02 slice below). These, not the already-rehearsed lease/session/checkpoint
+  modules, are the F6.02 critical path.
 - `portfolio/ledger.ts checkpointPortfolioMarks` persists account valuation marks through `settings` under the engine
   fence. `settings` is outside `FINANCIAL_TABLES`, so the F6.02 port must carry it explicitly.
 - `ops/durableSession.ts` mutates `orders` (mandate-expiry drain). It is a financial writer and must take the same
@@ -525,3 +526,20 @@ Findings:
 
 Status: F6.01 inventory verified for this revision. No runtime behaviour, schema, writer or deployment changed.
 F6.02-F6.08 remain open; PostgreSQL stays an isolated rehearsal and LIVE remains locked.
+
+## Phase 6 / F6.02 slice 1 - protection-incident latch on PostgreSQL
+
+| Feature | Canonical owner | Status | Evidence | Disposition |
+|---|---|---|---|---|
+| Incident transition rules (open, refresh/re-alert, recover, owner acknowledge) | `exec/incidentContract.ts` (pure, extracted from `exec/incidents.ts`) | verified | `incidents.test.ts`, `api.test.ts` unchanged and passing | extend: one rule set for both stores |
+| SQLite incident writer | `exec/incidents.ts` | verified, behaviour-preserving | same tests; public exports unchanged | reuse; acknowledgement now reads, status-guards (`RECOVERED` only) and audits in one transaction so a concurrent re-open cannot be acknowledged (pre-existing race found in review) |
+| PostgreSQL incident writer | `exec/postgresIncidents.ts` on `PostgresRehearsalSession` | rehearsal-only | `postgres-migration.test.ts` "ports the protection-incident latch": SQLite/PG parity of the full transition sequence, account entry block, closed-position sweep, stale/foreign fence denial, owner 403/404/400/409, audit-chain append and rollback on audit fault, lost COMMIT acknowledgement without duplicate incident | new port; imported by no API, bot or risk module (pinned by the F6.01 inventory) |
+
+Design: detection, recovery and sweep require the current engine fence and use the database clock (lock order lease
+epoch -> lease -> incident rows); acknowledgement locks the incident row then `audit_log`, consistent with the
+allocation port (`ledger_entries` -> `audit_log`). The port returns `alert` instead of notifying, so no network I/O
+happens inside a transaction.
+
+Open before this port gains runtime authority: commit the latch inside the PostgreSQL OMS exit transaction (F6.02);
+deliver alerts through the durable dispatch outbox, because a lost COMMIT acknowledgement makes the retry report
+`alert=false` (F6.06). Independent trading-risk and security reviews found no blockers. LIVE remains locked.

@@ -43,8 +43,8 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
     gap: 'F6.02/F6.05: entry, exit, approval, bundle, fill and settlement have no PostgreSQL port, shared account lock or durable reservation.',
   },
   'exec/incidents.ts': {
-    store: 'sqlite', tables: ['protection_incidents'], pg: null,
-    gap: 'F6.02: protection incident latch has no PostgreSQL port; must commit with the OMS transaction it guards.',
+    store: 'sqlite', tables: ['protection_incidents'], pg: 'exec/postgresIncidents.ts',
+    gap: 'F6.02: PostgreSQL latch shares exec/incidentContract.ts but is not yet committed inside the PostgreSQL OMS exit transaction it guards.',
   },
   'risk/policy.ts': {
     store: 'sqlite', tables: ['risk_policy_versions'], pg: null,
@@ -70,6 +70,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
     store: 'sqlite', tables: ['runtime_leases', 'runtime_lease_epochs'], pg: 'ops/postgresLease.ts',
     gap: 'F6.08: PostgreSQL lease lacks approved roles, TLS/pooling qualification and cutover.',
   },
+  'exec/postgresIncidents.ts': { store: 'postgres', tables: ['protection_incidents'] },
   'ops/postgresDurableSession.ts': { store: 'postgres', tables: ['brainos_sessions', 'brainos_session_events', 'orders'] },
   'ops/postgresLaneCheckpoint.ts': { store: 'postgres', tables: ['brainos_lane_checkpoints', 'brainos_lane_dispatches'] },
   'ops/postgresLease.ts': { store: 'postgres', tables: ['runtime_leases', 'runtime_lease_epochs'] },
@@ -114,7 +115,7 @@ function inventoryViolations(tree: Tree, inventory: Readonly<Record<string, Writ
   // PostgreSQL rehearsal writers stay isolated: only other rehearsal modules may import them.
   const pgWriters = new Set(Object.entries(inventory).filter(([, e]) => e.store === 'postgres').map(([f]) => f));
   for (const f of tree.values()) {
-    if (/^(ops|portfolio)\/postgres[A-Za-z]*\.ts$/.test(f.file)) continue;
+    if (/^(ops|portfolio|exec)\/postgres[A-Za-z]*\.ts$/.test(f.file)) continue;
     for (const r of f.resolved) if (pgWriters.has(r)) problems.push(`${f.file} imports PostgreSQL rehearsal writer ${r}`);
   }
   return problems;
@@ -129,7 +130,7 @@ describe('F6.01 financial writer inventory', () => {
 
   it('records the canonical OMS as the only order/fill/position writer without a PostgreSQL port', () => {
     const unported = Object.entries(FINANCIAL_WRITERS).filter(([, e]) => e.store === 'sqlite' && e.pg === null).map(([f]) => f);
-    expect(sorted(unported)).toEqual(['exec/incidents.ts', 'exec/oms.ts', 'risk/policy.ts']);
+    expect(sorted(unported)).toEqual(['exec/oms.ts', 'risk/policy.ts']);
     const fillWriters = Object.entries(measureWriters(tree)).filter(([, m]) => m.tables.some(t => t === 'fills' || t === 'positions')).map(([f]) => f);
     expect(fillWriters).toEqual(['exec/oms.ts']);
   });
