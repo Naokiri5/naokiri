@@ -1,0 +1,96 @@
+# Project One: MIA AI unified production migration - status report
+
+Date: 2026-12-02. Integration branch: `naokiri/jolly-wozniak-8q7ial` (PR #140). This report records what was
+verified, what was changed, and what remains blocked. It certifies nothing that is not listed as verified.
+
+Status vocabulary: IMPLEMENTED AND VERIFIED, IMPLEMENTED BUT NOT CERTIFIED, IN PROGRESS, BLOCKED,
+NOT IMPLEMENTED, LOCKED.
+
+## 1. Verdict
+
+**Not release-ready. No production cutover, DNS change, Railway retirement or merge to `main` is authorized
+or performed.** This increment repairs the canonical Vercel build, consolidates four finished PRs into #140 and
+records the remaining gates. LIVE remains LOCKED. PAPER remains the default.
+
+## 2. Infrastructure inventory (read-only, 2026-12-02)
+
+| Resource | Observed state |
+|---|---|
+| Vercel `miaai` (canonical) | Root Directory `web`, Node 26.x, no environment variables. Owns `www.miaai.trade` (verified) and `miaai.trade` (307 to www). Every deployment up to `63a1923` was CANCELED by the Ignored Build Step. SSO protection on non-custom-domain deployments. |
+| Vercel `naokiri`, `naokiri-server` | Duplicate frontend/backend projects, still Git-linked. `naokiri` reports "Deployment was blocked"; `naokiri-server` is ignored. Untouched. |
+| Railway project `mia-privy-preview` / service `mia-web-api` | Live, runs a maintenance health server only (no BrainOS). Volume `mia-persistent-data` (500 MB) mounted at `/data`, preserved. Holds the custom domain `www.miaai.trade`. Variable names present: MIA_AUTH_MODE, MIA_DATA_DIR, MIA_HOST, MIA_PORT, MIA_PRIVY_APP_ID, MIA_PRIVY_OWNER_ID, MIA_SECURE_COOKIE, NODE_ENV, PORT (values not read). |
+| Railway project `mia-guardian-paper-staging` | Present, not inspected further; preserved. |
+| Cloudflare DNS | `www.miaai.trade` still targets Railway (per deployment guide; direct DNS resolution was not reachable from this environment). Unchanged. |
+
+## 3. Changes in this increment
+
+| Commit | Change | Status |
+|---|---|---|
+| `e02e2bf`, `36cab2a` | `web/vercel.json` + `web/api/runtime-gate.mjs`: build both workspaces from the monorepo root, serve `web/dist` with an SPA fallback that never captures `/api`, answer every `/api/*` with an uncacheable `503 runtime_not_certified` (PAPER, LIVE LOCKED). `ignoreCommand` uses the verified docs-only preview helper, replacing the dashboard setting that cancelled every build. Static CSP kept identical to the server's Privy policy (`server/test/vercel-static-csp.test.ts`). `scripts/vercel-config.test.mjs` runs in `npm run verify:infrastructure`. | IMPLEMENTED AND VERIFIED (preview) |
+| merges `4d3381e`, `4b4f823`, `3679ad4`, `b5c461b` | PRs #142, #127, #111, #88 integrated (see register). | IMPLEMENTED; verification results in section 6 |
+
+Live preview evidence for `36cab2a` (deployment `dpl_D11CjvJ3yZDLAZXsUJkZKK2QBPnK`, state READY):
+`/api/auth/state` returned 503 `runtime_not_certified` with `no-store` and the exact commit SHA; `/autopilot`
+returned the MIA shell (200); a missing `/assets/*` returned 404; every response carried the CSP, `nosniff`,
+`X-Frame-Options: DENY`, `no-referrer` and HSTS. This is the first successful `miaai` build for this branch.
+It is an inert placeholder: sign-in, portfolio and Autopilot are unavailable on Vercel by design.
+
+## 4. PR reconciliation register (108 open PRs, against #140)
+
+| Classification | PRs |
+|---|---|
+| MERGED | #144, #139 (via #137) |
+| ALREADY INCORPORATED (close as incorporated) | #137, #135, #134, #132, #130, #129, #128, #136, #131, #118, #119, #121, #6 |
+| READY FOR MERGE -> integrated into #140 in this increment | #142, #127, #111, #88 |
+| NEEDS REPAIR (rebase onto #140; append-only migration renumbering where noted) | #126, #123, #124, #125, #117, #114, #109 (migration), #106 (migration, OMS), #112, #113, #110 (2 tests fail against QCI evidence verification) |
+| BLOCKED (retired or non-Vercel hosting) | #138 (adds railway.json, Dockerfile and a commit retiring Vercel; its landing commit `e4cc0f6` could be cherry-picked alone if the owner prefers V5 over the integrated Brand V4), #116 (Dockerfile, docker-compose, container CI) |
+| SUPERSEDED | #141 (Railway deploy), #120 (old audit docs), #61, #58, #79, #21, #19, #15, #14, #8, #28, #26, #27, and the old unified/Omega/Guardian/Nexus stacks #18, #22-25, #29-37, #39-41, #43-48, #50-53, #55-57, #59, #62-76, #80-87, #89-95, #97-98, #100-101 |
+
+No PR was closed or commented on. Closing incorporated/superseded PRs is an owner action.
+
+## 5. Capability status
+
+| Capability | Status | Evidence / root cause |
+|---|---|---|
+| Canonical Vercel build of exact commit | IMPLEMENTED AND VERIFIED (preview) | Section 3. Production promotion not performed. |
+| Vercel API backend | BLOCKED | `server/src/config.ts` refuses serverless by design: SQLite WAL, process timers, single-host leases, in-memory SSE. |
+| PostgreSQL financial storage | IN PROGRESS | Rehearsal modules exist (`ops/postgres*`, `portfolio/postgresAllocation.ts`, `postgresReconciliation.ts`, `exec/postgresIncidents.ts`); OMS, ledger and risk policy remain SQLite-only (F6.01 inventory, gaps F6.02-F6.05). No approved hosted PostgreSQL target is provisioned. |
+| Durable BrainOS execution (no open browser) | BLOCKED | Lanes are `setInterval` in `bot/bot.ts`; `PostgresLaneCheckpoints` exists but no bounded invocation route. Hosting feasibility (guide, 2026-11-30): Hobby Workflow event quota and Schedules cadence cannot sustain 15 s protection; Daemons need plan/quota confirmation. Owner decision required; no purchase made. |
+| Independent REFLEX protection on Vercel | BLOCKED | Same root cause as above. |
+| Privy wallet authentication | IMPLEMENTED BUT NOT CERTIFIED on Vercel | Code unchanged and preserved; CSP mirrored on the static host. Owner DID binding lives in the Railway `/data` database; no migration performed. Privy Dashboard origin for `https://www.miaai.trade` not changed. |
+| Data migration from Railway `/data` | BLOCKED | Requires a verified encrypted snapshot via the existing backup tool (`MIA_BACKUP_KEY` not confirmed set) and an approved PostgreSQL target. Volume preserved. |
+| Cloudflare DNS to Vercel | NOT IMPLEMENTED (by policy) | Requires a certified candidate and owner cutover approval. |
+| 7-14 day unattended PAPER soak | NOT IMPLEMENTED | Cannot start before durable runtime and protection exist. Never simulated. |
+| LIVE trading, withdrawals, wallet signing | LOCKED | Unchanged. |
+
+## 6. Verification
+
+Commands run on `36cab2a`: `npm ci`, `npm run typecheck` (pass), `npm run build` (pass),
+`npm test` (server 1776 passed / 11 skipped; web 70 passed), `npm run verify:infrastructure` (pass),
+`npm run scan:secrets` (clean). Independent security review of the Vercel slice: no critical/high findings;
+all five recommendations applied. Results for the integrated head are recorded in the PR description update.
+
+## 7. Next slices (in order)
+
+1. PostgreSQL OMS/ledger/risk-policy port behind the shared account-row lock and lease fence (F6.02-F6.05),
+   SQLite remains default; paired SQLite/PG replay equality, partial/rejected fill, retry and idempotency tests.
+2. Bounded-invocation lane runner: authenticated, idempotent `/api/jobs` claim via `PostgresLeases` +
+   `PostgresLaneCheckpoints`, one lane per invocation within a time budget, protection lane independent.
+3. Serverless API split against PostgreSQL with resumable event cursor replacing in-memory SSE.
+4. Hosted rehearsal (owner-approved PostgreSQL), data import and semantic reconciliation, Privy origin,
+   then the unattended PAPER soak, then an owner-approved cutover.
+
+## 8. Owner decisions required
+
+1. Approve a PostgreSQL 16+ provider (Vercel Marketplace or other) and plan; none is provisioned.
+2. Choose the continuous protection runtime (Vercel Daemons plan/quota, or a supervised PAPER window).
+3. Set `MIA_BACKUP_KEY` on the source and authorize the encrypted snapshot of `/data`.
+4. Close incorporated/superseded PRs; choose Brand V4 (integrated) or V5 landing from #138.
+5. Later, at cutover only: DNS switch, Privy production origin, production promotion, retirement of the
+   duplicate Vercel projects and the source service. Backups and the `/data` volume stay until then.
+
+## Backup and rollback
+
+Nothing destructive was done. Rolling back this increment: revert the four merge commits and/or delete
+`web/vercel.json` and `web/api/`; the dashboard returns to its prior behavior. Railway, DNS, Privy and the
+duplicate Vercel projects are unchanged.
