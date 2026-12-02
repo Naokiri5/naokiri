@@ -19,6 +19,7 @@ import type { LeaseFence } from '../src/ops/leaseContract.js';
 import { openPaperSpotSession } from '../src/ops/durableSession.js';
 import type { EngineView } from '../src/ops/readiness.js';
 import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
+import { laneCheckpoint } from '../src/ops/laneCheckpoint.js';
 import { strategyConfigVersion } from '../src/ops/tradingMandate.js';
 import { classifyEntryScope } from '../src/ops/tradingMandate.js';
 import { market } from '../src/market/store.js';
@@ -105,9 +106,11 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const lease = acquireOrRenewLease('engine', 'pg-entry-holder', 3_600_000)!;
     fence = { name: lease.name, holder: lease.holder, acquired_at: lease.acquired_at, epoch: lease.epoch };
     seedProtectionCheckpoint(fence);
-    // Read the clock after the checkpoint, so the protection proof is never later than the session open.
+    // The engine's monitor heartbeat must belong to the completed checkpoint (protectionCheckpointMatchesMonitor),
+    // and the session opens after it: deterministic under any scheduling delay.
+    const monitorAt = Number(laneCheckpoint('protection')!.finished_at);
     const now = Date.now();
-    const engine: EngineView = { running: true, role: 'LEADER', startedAt: now - 1_000, lastTickerAt: now, lastScanAt: now, lastMonitorAt: now, monitorFailing: false };
+    const engine: EngineView = { running: true, role: 'LEADER', startedAt: now - 1_000, lastTickerAt: now, lastScanAt: now, lastMonitorAt: monitorAt, monitorFailing: false };
     storeIntegrityResult({ ok: true, checks: [] }, 'takeover', now, fence);
     try { config.offline = false; expect(openPaperSpotSession(engine, fence, { capitalCeiling: 5_000, durationHours: 24 }, now)).toMatchObject({ state: 'RUNNING' }); }
     finally { config.offline = offline; }
