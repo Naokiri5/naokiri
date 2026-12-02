@@ -40,7 +40,7 @@ interface WriterEntry {
 const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'exec/oms.ts': {
     store: 'sqlite', tables: ['orders', 'fills', 'positions', 'paper_bundle_receipts', 'paper_bundle_legs'], via: ['ledger'], pg: null,
-    gap: 'F6.02/F6.05: entry, exit, approval, bundle, fill and settlement have no PostgreSQL port, shared account lock or durable reservation.',
+    gap: 'F6.02/F6.05: only exit settlement has a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); entry, approval, bundle and reservation are unported, and there is no shared account lock or single-writer switch.',
   },
   'exec/incidents.ts': {
     store: 'sqlite', tables: ['protection_incidents'], pg: 'exec/postgresIncidents.ts',
@@ -71,6 +71,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
     gap: 'F6.08: PostgreSQL lease lacks approved roles, TLS/pooling qualification and cutover.',
   },
   'exec/postgresIncidents.ts': { store: 'postgres', tables: ['protection_incidents'] },
+  'exec/postgresSettlement.ts': { store: 'postgres', tables: ['fills', 'ledger_entries', 'orders', 'positions'] },
   'ops/postgresDurableSession.ts': { store: 'postgres', tables: ['brainos_sessions', 'brainos_session_events', 'orders'] },
   'ops/postgresLaneCheckpoint.ts': { store: 'postgres', tables: ['brainos_lane_checkpoints', 'brainos_lane_dispatches'] },
   'ops/postgresLease.ts': { store: 'postgres', tables: ['runtime_leases', 'runtime_lease_epochs'] },
@@ -128,11 +129,12 @@ describe('F6.01 financial writer inventory', () => {
     expect(inventoryViolations(tree, FINANCIAL_WRITERS)).toEqual([]);
   });
 
-  it('records the canonical OMS as the only order/fill/position writer without a PostgreSQL port', () => {
+  it('records the canonical OMS as the only runtime order/fill/position writer; PostgreSQL covers exit settlement in rehearsal only', () => {
     const unported = Object.entries(FINANCIAL_WRITERS).filter(([, e]) => e.store === 'sqlite' && e.pg === null).map(([f]) => f);
     expect(sorted(unported)).toEqual(['exec/oms.ts', 'risk/policy.ts']);
     const fillWriters = Object.entries(measureWriters(tree)).filter(([, m]) => m.tables.some(t => t === 'fills' || t === 'positions')).map(([f]) => f);
-    expect(fillWriters).toEqual(['exec/oms.ts']);
+    expect(fillWriters.filter(f => FINANCIAL_WRITERS[f]?.store === 'sqlite')).toEqual(['exec/oms.ts']);
+    expect(sorted(fillWriters)).toEqual(['exec/oms.ts', 'exec/postgresSettlement.ts']);
   });
 
   it('scans a meaningful tree', () => { expect(tree.size).toBeGreaterThan(100); });

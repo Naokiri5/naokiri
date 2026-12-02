@@ -27,6 +27,7 @@ import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '
 import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
 import { PAPER_STOP_TYPE, UNFILLED_APPROVAL, VENUE } from './paperOrders.js';
+import { planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
 export { VENUE };
 
 /**
@@ -83,7 +84,6 @@ const activeStopParams = (p: PositionRow) => [p.id, PAPER_ACCOUNT, `stop-${p.id}
 
 export interface SimFill { price: number; impactBps: number; spreadBps: number | null; bookAgeMs: number | null; quoteAgeMs: number; basis: 'BOOK' | 'BOOK_PARTIAL' | 'QUOTE_BUFFERED' }
 type Deferred = (() => void)[];
-const floorStep = (q: number, step: number) => (step > 0 ? Number((Math.floor(q / step + 1e-9) * step).toFixed(12)) : q);
 
 /** A quote is usable only when its age is finite, non-negative (not future-dated) and within the execution limit. */
 export const quoteAgeOk = (ts: number | undefined, nowTs: number) => { const age = nowTs - Number(ts); return Number.isFinite(age) && age >= 0 && age <= QUALITY_LIMITS.maxExecQuoteAgeMs; };
@@ -689,12 +689,9 @@ function flagUnprotected(p: PositionRow, why: string) { reportUnprotected(p, why
  */
 function applyExit(positionId: string, wantQty: number, reason: string, fr: number, nowTs: number, after: Deferred, consumedQty = 0) {
   const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT);
-  if (!p || p.status !== 'OPEN' || p.direction !== 'LONG' || !(p.qty > 0) || !Number.isFinite(p.qty)) return null;
-  const inst = market.instruments.get(p.instrument); const step = inst?.stepSize ?? 0;
-  let qty = floorStep(Math.min(wantQty, p.qty), step);
-  let remaining = Number((p.qty - qty).toFixed(12));
-  // A remainder smaller than one lot (or the venue minimum) could never be sold later: close it with this fill.
-  if (remaining < Math.max(step, inst?.minQty ?? 0, 1e-12) - 1e-12) { qty = p.qty; remaining = 0; }
+  if (!settleableExitPosition(p)) return null;
+  const inst = market.instruments.get(p.instrument);
+  const { qty, remaining } = sizeExitQuantity(p.qty, wantQty, inst?.stepSize ?? 0, inst?.minQty ?? 0);
   if (!(qty > 0)) return { price: 0, pnl: 0, closed: false, qty: 0 }; // slice below one lot: nothing to sell yet
   const pv = currentPolicy();
   const pol = pv?.policy ?? DEFAULT_POLICY;
@@ -705,16 +702,17 @@ function applyExit(positionId: string, wantQty: number, reason: string, fr: numb
   // not — is booked only against a fresh book that absorbs the full size. Otherwise the position stays open and
   // executeExit() raises the protection alert; the data-quality gate then blocks new entries until data recovers.
   if (fill.basis !== 'BOOK') return null;
-  const px = fill.price; const fee = px * qty * fr; const pnl = (px - p.entry_price) * qty - fee; const closed = remaining === 0;
   const seq = get<{ n: number }>("SELECT COUNT(*) n FROM orders WHERE position_id=? AND purpose LIKE 'EXIT_%'", positionId)!.n + 1;
-  // Deterministic client id: a second writer trying to record the same exit hits UNIQUE(client_order_id) and rolls back.
-  const oid = insertOrder({ clientOrderId: `exit-${positionId}-${seq}`, instrument: p.instrument, side: 'SELL', type: 'MARKET', qty, status: 'FILLED', purpose: `EXIT_${reason}`, positionId, at: nowTs });
+  // Shared with the PostgreSQL rehearsal repository (exec/postgresSettlement.ts); arithmetic unchanged.
+  const plan = planExitSettlement({ position: p, qty, remaining, fill, feeRate: fr, reason, seq, at: nowTs });
+  const { price: px, fee, pnl, closed } = plan;
+  const oid = insertOrder({ clientOrderId: plan.clientOrderId, instrument: p.instrument, side: 'SELL', type: 'MARKET', qty, status: 'FILLED', purpose: plan.purpose, positionId, at: nowTs });
   run('UPDATE orders SET filled_qty=?, avg_price=?, fees=? WHERE id=?', qty, px, fee, oid);
   crashpoint('exit.order');
   const fillId = uid('fil');
   run('INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES (?,?,?,?,?,?,?)', fillId, oid, qty, px, fee, 'TAKER', nowTs);
   crashpoint('exit.fill');
-  ledger(PAPER_ACCOUNT, 'SELL', px * qty, oid, `${p.instrument} exit ${reason}`, nowTs); crashpoint('exit.sell'); ledger(PAPER_ACCOUNT, 'FEE', -fee, oid, 'exit fee', nowTs);
+  ledger(PAPER_ACCOUNT, 'SELL', plan.sellAmount, oid, plan.sellNote, nowTs); crashpoint('exit.sell'); ledger(PAPER_ACCOUNT, 'FEE', plan.feeAmount, oid, plan.feeNote, nowTs);
   run('UPDATE positions SET qty=?, realized_pnl=realized_pnl+?, fees=fees+?, status=?, closed_at=?, exit_price=?, exit_reason=? WHERE id=?',
     remaining, pnl, fee, closed ? 'CLOSED' : 'OPEN', closed ? nowTs : null, closed ? px : null, closed ? reason : null, positionId);
   crashpoint('exit.position');
@@ -723,7 +721,7 @@ function applyExit(positionId: string, wantQty: number, reason: string, fr: numb
   crashpoint('exit.stop');
   recordPaperFill({ fillId, orderId: oid, positionId, instrumentId: p.instrument, decisionId: p.decision_id,
     side: 'SELL', qty, price: px, fee, impactBps: fill.impactBps, at: nowTs, closed, strategy: p.strategy,
-    netPnlAfterFill: p.realized_pnl + pnl, policyVersion: pv?.version });
+    netPnlAfterFill: plan.netPnlAfterFill, policyVersion: pv?.version });
   after.push(() => {
     journal('EXIT', `SELL ${qty} ${p.instrument.split(':')[2]} @ ${px.toPrecision(6)} — ${reason}, PnL ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}${fill.basis === 'BOOK' ? '' : ` [${fill.basis}]`}`, positionId, { fill, fee, reason });
     if (closed) autopsy(positionId);

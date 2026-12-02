@@ -229,6 +229,26 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
   any hosted trigger. No route, cron, Vercel function or configuration change was added, and the
   serverless startup refusal in `config.ts` is unchanged.
 
+#### F1 increment 1: exit settlement shared by SQLite and the PostgreSQL rehearsal
+
+- `exec/settlementContract.ts` holds the pure exit settlement: lot sizing (sub-lot remainders close with
+  the fill), fee and PnL arithmetic, the deterministic `exit-<position>-<seq>` client order id, ledger
+  amounts and notes. It refuses any fill whose basis is not a fresh full `BOOK` fill (invariant #4).
+  `exec/oms.ts` `applyExit` uses it with unchanged SQL, write order, crash points and arithmetic.
+- `exec/fillEvents.ts` exposes the pure `buildPaperFillEvent`; `recordPaperFill` keeps its reads.
+- `exec/postgresSettlement.ts` is the rehearsal-only PostgreSQL exit unit of work on
+  `PostgresRehearsalSession` (schema-locked to `mia_rehearsal_*`): engine fence, position `FOR UPDATE`,
+  policy, the caller's synchronous book pricing, the shared plan, ledger then audit table locks (same
+  order as the allocation port), the fill event appended to the audit chain, and a second fence check
+  before `COMMIT`. Nothing in the runtime imports it; SQLite remains the only authoritative writer.
+- `test/settlement-paired.test.ts` imports a verified backup of a real open position into PGlite and
+  settles the same exit in both stores: orders, fills, ledger units, position, protective stop and the
+  fill event must match (store-generated ids and the audit row clock excluded). It also covers partial
+  exits with the next deterministic sequence, refusal of missing or non-`BOOK` fills, duplicate delivery,
+  rollback on lease loss inside the unit and session poisoning on a lost `COMMIT` acknowledgement.
+- Still open for F1/F2: entry (with competing-entry overspend protection under a shared account lock),
+  approvals, bundles, policy and marks; CI PostgreSQL 16 concurrency for settlement; the single-writer switch.
+
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 
 - The incumbent authenticated PAPER allocation route now locks, validates exact cash units and appends the ledger and audit record in one SQLite transaction. Optional UUID `requestId` supports audited matching-intent replay; conflicting reuse is rejected. Unkeyed legacy requests are still accepted as separate new requests (the existing UI does not persist a retry key). An HTTP retry with an uncertain outcome must reuse the original UUID, never create a new one. These are simulated allocations, not Privy wallet movements.
