@@ -5,6 +5,7 @@ import { journal } from '../journal/journal.js';
 import { audit } from '../core/audit.js';
 import { bus } from '../core/bus.js';
 import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
+import { IncidentError, incidentReason, INCIDENT_ACK_ACTION, planAcknowledge, planReport, type Incident } from './incidentContract.js';
 
 /**
  * Persistent protection incidents (CLAUDE.md invariant #4). When an open paper position cannot be evaluated or exited
@@ -13,11 +14,7 @@ import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
  * REALERT_MS, moves to RECOVERED when executable data returns, and stays visible until the owner acknowledges it.
  * While an open position has an OPEN incident the risk gate refuses new entries across its account.
  */
-export type IncidentStatus = 'OPEN' | 'RECOVERED' | 'ACKNOWLEDGED';
-export interface Incident { id: string; position_id: string; instrument: string; status: IncidentStatus; reason: string; opened_at: number; last_seen_at: number;
-  last_notified_at: number; occurrences: number; recovered_at: number | null; acknowledged_at: number | null; acknowledged_by: string | null; ack_note: string | null }
-export const REALERT_MS = 600_000;
-export class IncidentError extends Error { constructor(msg: string, public statusCode = 409) { super(msg); } }
+export { IncidentError, REALERT_MS, type Incident, type IncidentStatus } from './incidentContract.js';
 
 const active = (positionId: string) => get<Incident>("SELECT * FROM protection_incidents WHERE position_id=? AND status IN ('OPEN','RECOVERED')", positionId);
 
@@ -26,15 +23,16 @@ export function reportUnprotected(p: { id: string; instrument: string }, reason:
   let alert = false; let id: string;
   tx(() => {
     assertWriteFence(fence);
-    const cur = active(p.id);
-    if (!cur) {
-      id = uid('inc'); alert = true;
+    const plan = planReport(active(p.id), nowTs);
+    alert = plan.alert;
+    if (plan.kind === 'open') {
+      id = uid('inc');
       run(`INSERT INTO protection_incidents(id,position_id,instrument,status,reason,opened_at,last_seen_at,last_notified_at,occurrences) VALUES (?,?,?,?,?,?,?,?,1)`,
-        id, p.id, p.instrument, 'OPEN', reason.slice(0, 300), nowTs, nowTs, nowTs);
+        id, p.id, p.instrument, 'OPEN', incidentReason(reason), nowTs, nowTs, nowTs);
     } else {
-      id = cur.id; alert = cur.status === 'RECOVERED' || nowTs - cur.last_notified_at >= REALERT_MS;
+      id = plan.id;
       run(`UPDATE protection_incidents SET status='OPEN', reason=?, last_seen_at=?, occurrences=occurrences+1, recovered_at=NULL, last_notified_at=? WHERE id=?`,
-        reason.slice(0, 300), nowTs, alert ? nowTs : cur.last_notified_at, id);
+        incidentReason(reason), nowTs, plan.lastNotifiedAt, id);
     }
   });
   if (alert) {
@@ -70,18 +68,17 @@ export function listIncidents(includeAcknowledged = false, limit = 100) {
   return all<Incident>(`SELECT * FROM protection_incidents ${includeAcknowledged ? '' : "WHERE status IN ('OPEN','RECOVERED')"} ORDER BY opened_at DESC LIMIT ?`, Math.min(500, Math.max(1, limit)));
 }
 /**
- * Owner acknowledgement. An OPEN incident (problem still present) can be acknowledged only with a note describing
- * the action taken; acknowledging does not remove the entry block, which lifts only when data recovers.
+ * Owner acknowledgement of a RECOVERED incident, with a note describing the action taken. An OPEN incident cannot be
+ * acknowledged, and acknowledging never lifts the entry block, which lifts only when data recovers. The read, the
+ * status-guarded update and the audit record share one transaction, so a concurrent re-open cannot be acknowledged.
  */
 export function acknowledgeIncident(actor: string, id: string, note: string, nowTs = Date.now()) {
-  if (actor !== 'owner') throw new IncidentError('only the owner may acknowledge protection incidents', 403);
-  const inc = get<Incident>('SELECT * FROM protection_incidents WHERE id=?', id); if (!inc) throw new IncidentError('incident not found', 404);
-  if (inc.status === 'ACKNOWLEDGED') return inc;
-  if (inc.status === 'OPEN') throw new IncidentError('incident is still OPEN: the position cannot be exited yet. Restore market data or close the position manually once a fresh book is available, then acknowledge.');
-  if (!note.trim()) throw new IncidentError('a note describing the operator action is required', 400);
-  tx(() => { // acknowledgement and its audit record commit together
-    run("UPDATE protection_incidents SET status='ACKNOWLEDGED', acknowledged_at=?, acknowledged_by=?, ack_note=? WHERE id=?", nowTs, actor, note.slice(0, 1000), id);
-    audit(actor, 'risk.incident.ack', { id, positionId: inc.position_id, note: note.slice(0, 200) });
+  return tx(() => {
+    const plan = planAcknowledge(actor, actor === 'owner' ? get<Incident>('SELECT * FROM protection_incidents WHERE id=?', id) : undefined, note);
+    if (plan.kind === 'noop') return plan.incident;
+    const r = run("UPDATE protection_incidents SET status='ACKNOWLEDGED', acknowledged_at=?, acknowledged_by=?, ack_note=? WHERE id=? AND status='RECOVERED'", nowTs, actor, plan.note, id);
+    if (Number(r.changes) !== 1) throw new IncidentError('incident changed while acknowledging; reload and retry');
+    audit(actor, INCIDENT_ACK_ACTION, plan.auditDetail);
+    return get<Incident>('SELECT * FROM protection_incidents WHERE id=?', id)!;
   });
-  return get<Incident>('SELECT * FROM protection_incidents WHERE id=?', id)!;
 }

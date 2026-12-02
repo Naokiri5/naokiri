@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { importClosure, scanTree, type FileScan } from './ast-scan.js';
+import { FINANCIAL_TABLES, importClosure, scanTree, type FileScan } from './ast-scan.js';
 
 type Tree = Map<string, FileScan>;
 const SERVER = fileURLToPath(new URL('../src/', import.meta.url));
@@ -21,7 +21,6 @@ const MUTATORS = ['submitEntry', 'submitPaperBundle', 'executeExit', 'closePosit
   'decideApproval', 'cancelPendingEntries', 'ledger', 'appendLedgerEntry', 'changePaperAllocation', 'PostgresPaperAllocation', 'acceptPolicy', 'setStrategyStatus', 'updateControl', 'monitorPositions'];
 const SIGNERS = ['Keypair', 'signTransaction', 'signAllTransactions', 'sendTransaction', 'sendRawTransaction', 'signMessage', 'signTypedData', 'mnemonicToSeed', 'fromSecretKey'];
 const SIGNING_PACKAGES = ['@solana/web3.js', 'ethers', 'viem', 'web3', 'tweetnacl', 'bip39', '@privy-io/server-auth', '@privy-io/node'];
-const FINANCIAL_TABLES = new Set(['orders', 'fills', 'positions', 'ledger_entries', 'risk_policy_versions', 'brainos_sessions', 'runtime_leases', 'runtime_lease_epochs', 'brainos_session_events', 'brainos_lane_checkpoints', 'brainos_lane_dispatches', 'protection_incidents', 'paper_bundle_receipts', 'paper_bundle_legs']);
 
 const importsOf = (f: FileScan, names: readonly string[]) =>
   [...f.importedNames].flatMap(([from, ns]) => ns.filter((n) => names.includes(n)).map((n) => `${f.file} imports ${n} from ${from}`));

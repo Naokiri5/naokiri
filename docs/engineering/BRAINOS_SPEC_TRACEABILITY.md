@@ -493,3 +493,53 @@ Phase 8: the existing leader-owned USD-M public research sampler now bounds dept
 Remaining: F06 transactional canonical PostgreSQL write-path conversion and environment-scoped accounting, R07 durable hosted runtime and independently measured REFLEX cadence, I08 qualified end-to-end strategy/market integration, S09 external durable incident delivery/recovery, Q10 real TESTNET and prospective PAPER qualification. No alternate deployment, exchange credentials, signing, real orders or LIVE activation. This increment does not claim all 30 packages are complete.
 
 Phase 9 source increment: the existing nonce-bound watchdog probe now has a portable atomic incident state store, schedule-slot deduplication, and recovery requiring two distinct advancing protection and integrity checkpoints after the last failure. The new external Cloudflare Durable Object adapter uses a single transaction for incident state, after the read-only probe (never performs network I/O inside a retried transaction). It retains only the current incident and last resolved summary. The existing signed endpoint remains unchanged. The adapter has no public Worker fetch handler, financial authority, credentials beyond the dedicated monitoring key, deployed cron, alert delivery or deployment configuration. Five deterministic regression cases are included in the existing P0 inventory, including the internal scheduled binding. Actual Cloudflare deployment, configuration, delivered-alert outbox/retry, separate monitor-of-monitor, and hosted evidence remain pending. No external action is authorized by the state.
+
+## Phase 6 / F6.01 - financial writer inventory (owner map)
+
+Source of truth: `server/test/financial-writer-inventory.test.ts`. It statically measures every `server/src` module
+that writes a financial table (the shared `FINANCIAL_TABLES` set in `server/test/ast-scan.ts`), directly through
+static SQL or indirectly through the canonical ledger helpers `ledger` / `appendLedgerEntry`, and compares the
+result with the inventory in both directions. A new, moved or removed writer fails CI until this map is updated.
+PostgreSQL rehearsal writers may only be imported by other rehearsal modules. Limits: static SQL literals and
+template heads only; dynamically constructed SQL still relies on code review and runtime controls.
+
+| Incumbent SQLite writer | Financial tables | PostgreSQL rehearsal counterpart | Open work package |
+|---|---|---|---|
+| `exec/oms.ts` | orders, fills, positions, paper_bundle_receipts, paper_bundle_legs; ledger via `ledger` | none | F6.02/F6.05 entry, exit, approval, bundle, fill, settlement, shared account lock, durable reservation |
+| `exec/incidents.ts` | protection_incidents | `exec/postgresIncidents.ts` (shared `exec/incidentContract.ts`) | F6.02 not yet inside the PostgreSQL OMS exit transaction; F6.06 alert delivery via durable outbox |
+| `risk/policy.ts` | risk_policy_versions | none | F6.02/F6.04 policy versions, environment/account scope |
+| `portfolio/ledger.ts` | ledger_entries | `portfolio/postgresAllocation.ts` (allocation only) | F6.02 OMS BUY/SELL/FEE entries and settings-held portfolio marks unported |
+| `portfolio/allocation.ts` | ledger via `appendLedgerEntry` | `portfolio/postgresAllocation.ts` | F6.02/F6.03 table locks instead of the common account-row lock |
+| `ops/durableSession.ts` | brainos_sessions, brainos_session_events, orders (drain cancel) | `ops/postgresDurableSession.ts` | F6.03/F6.04 drain outside the shared account lock order; no scope |
+| `ops/laneCheckpoint.ts` | brainos_lane_checkpoints | `ops/postgresLaneCheckpoint.ts` (+ brainos_lane_dispatches) | F6.06 no hosted transport consumes the outbox |
+| `ops/lease.ts` | runtime_leases, runtime_lease_epochs | `ops/postgresLease.ts` | F6.08 roles, TLS/pooling, cutover |
+| `db/migrations.ts` | backfills of brainos_sessions, brainos_session_events, ledger_entries | imported by `ops/postgresMigration.ts` | append-only; not a runtime writer |
+
+Findings:
+- `exec/oms.ts` is the only writer of fills and positions, and with `risk/policy.ts` it has no PostgreSQL port
+  (`exec/incidents.ts` was ported in the F6.02 slice below). These, not the already-rehearsed lease/session/checkpoint
+  modules, are the F6.02 critical path.
+- `portfolio/ledger.ts checkpointPortfolioMarks` persists account valuation marks through `settings` under the engine
+  fence. `settings` is outside `FINANCIAL_TABLES`, so the F6.02 port must carry it explicitly.
+- `ops/durableSession.ts` mutates `orders` (mandate-expiry drain). It is a financial writer and must take the same
+  account lock order as the OMS once F6.03 lands.
+
+Status: F6.01 inventory verified for this revision. No runtime behaviour, schema, writer or deployment changed.
+F6.02-F6.08 remain open; PostgreSQL stays an isolated rehearsal and LIVE remains locked.
+
+## Phase 6 / F6.02 slice 1 - protection-incident latch on PostgreSQL
+
+| Feature | Canonical owner | Status | Evidence | Disposition |
+|---|---|---|---|---|
+| Incident transition rules (open, refresh/re-alert, recover, owner acknowledge) | `exec/incidentContract.ts` (pure, extracted from `exec/incidents.ts`) | verified | `incidents.test.ts`, `api.test.ts` unchanged and passing | extend: one rule set for both stores |
+| SQLite incident writer | `exec/incidents.ts` | verified, behaviour-preserving | same tests; public exports unchanged | reuse; acknowledgement now reads, status-guards (`RECOVERED` only) and audits in one transaction so a concurrent re-open cannot be acknowledged (pre-existing race found in review) |
+| PostgreSQL incident writer | `exec/postgresIncidents.ts` on `PostgresRehearsalSession` | rehearsal-only | `postgres-migration.test.ts` "ports the protection-incident latch": SQLite/PG parity of the full transition sequence, account entry block, closed-position sweep, stale/foreign fence denial, owner 403/404/400/409, audit-chain append and rollback on audit fault, lost COMMIT acknowledgement without duplicate incident | new port; imported by no API, bot or risk module (pinned by the F6.01 inventory) |
+
+Design: detection, recovery and sweep require the current engine fence and use the database clock (lock order lease
+epoch -> lease -> incident rows); acknowledgement locks the incident row then `audit_log`, consistent with the
+allocation port (`ledger_entries` -> `audit_log`). The port returns `alert` instead of notifying, so no network I/O
+happens inside a transaction.
+
+Open before this port gains runtime authority: commit the latch inside the PostgreSQL OMS exit transaction (F6.02);
+deliver alerts through the durable dispatch outbox, because a lost COMMIT acknowledgement makes the retry report
+`alert=false` (F6.06). Independent trading-risk and security reviews found no blockers. LIVE remains locked.

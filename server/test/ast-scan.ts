@@ -7,6 +7,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseSync } from 'rolldown/utils';
 
+/** Tables holding money, orders, positions, risk policy, authority leases or durable session state. Shared by the
+ * security rules and the financial-writer inventory so both audit the same set. */
+export const FINANCIAL_TABLES: ReadonlySet<string> = new Set(['orders', 'fills', 'positions', 'ledger_entries', 'risk_policy_versions', 'brainos_sessions', 'runtime_leases', 'runtime_lease_epochs', 'brainos_session_events', 'brainos_lane_checkpoints', 'brainos_lane_dispatches', 'protection_incidents', 'paper_bundle_receipts', 'paper_bundle_legs']);
+
 type Ast = { type: string; start?: number; [key: string]: any };
 const sourceExt = /\.(?:ts|tsx|mts|js|mjs)$/;
 

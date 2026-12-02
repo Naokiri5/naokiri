@@ -15,6 +15,8 @@ import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
 import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
+import { PostgresProtectionIncidents } from '../src/exec/postgresIncidents.js';
+import { acknowledgeIncident, markRecovered, openPositionIncidentForAccount, reportUnprotected } from '../src/exec/incidents.js';
 import { audit, verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
@@ -264,6 +266,79 @@ describe('verified SQLite to PostgreSQL migration', () => {
     expect(await reconciliation.check()).toMatchObject({ok:false, ledger:{cash:-0.55, unitsMissing:0, unitsDivergence:0}});
     await expect(new PostgresRehearsalSession(query,schema).readSnapshot(q => q('DELETE FROM ledger_entries'))).rejects.toThrow(/read-only/i);
 
+  }, 60_000);
+
+  it('ports the protection-incident latch to PostgreSQL with the same transitions as SQLite', async () => {
+    await importPostgresSnapshot(stage, schema, query);
+    const session = new PostgresRehearsalSession(query, schema);
+    const fence = (await new PostgresLeases(session).acquireOrRenew('engine', 'paper-owner', 60_000))!;
+    const incidents = new PostgresProtectionIncidents(session);
+    const position = (id: string, status: string) => [id, PAPER_ACCOUNT, 'FIX/USDT', 'spot', 'LONG', 'fixture', 1, 1, 0.9, 0.9, '[]', status, 1, 0.1];
+    const insert = 'INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,planned_risk)';
+    for (const [id, status] of [['p-open', 'OPEN'], ['p-closed', 'CLOSED']]) {
+      await query(`${insert.replace('positions', schema + '.positions')} VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, position(id, status));
+      getDb().prepare(`${insert} VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...position(id, status));
+    }
+    const p = { id: 'p-open', instrument: 'FIX/USDT' };
+
+    // Same transition sequence on both stores: open, refresh, recover, re-open, recover, acknowledge.
+    const opened = await incidents.report(fence, p, 'stale book');
+    expect(opened).toMatchObject({ alert: true });
+    expect(await incidents.report(fence, p, 'still stale')).toEqual({ id: opened.id, alert: false, at: expect.any(Number) });
+    expect((await incidents.openPositionIncidentForAccount(PAPER_ACCOUNT))?.id).toBe(opened.id);
+    await expect(incidents.acknowledge('owner', opened.id, 'note')).rejects.toThrow(/still OPEN/);
+    expect(await incidents.markRecovered(fence, p.id)).toBe(true);
+    expect(await incidents.markRecovered(fence, p.id)).toBe(false);
+    expect(await incidents.openPositionIncidentForAccount(PAPER_ACCOUNT)).toBeNull();
+    expect(await incidents.report(fence, p, 'book thin again')).toMatchObject({ id: opened.id, alert: true });
+    expect(await incidents.markRecovered(fence, p.id)).toBe(true);
+    await expect(incidents.acknowledge('agent', opened.id, 'note')).rejects.toMatchObject({ statusCode: 403 });
+    await expect(incidents.acknowledge('owner', 'missing', 'note')).rejects.toMatchObject({ statusCode: 404 });
+    await expect(incidents.acknowledge('owner', opened.id, '  ')).rejects.toMatchObject({ statusCode: 400 });
+
+    const sqliteId = reportUnprotected(p, 'stale book', 1_000);
+    reportUnprotected(p, 'still stale', 2_000);
+    expect(openPositionIncidentForAccount(PAPER_ACCOUNT)?.id).toBe(sqliteId);
+    markRecovered(p.id, 3_000);
+    reportUnprotected(p, 'book thin again', 4_000);
+    markRecovered(p.id, 5_000);
+    const shape = (i: Record<string, unknown>) => ({ position_id: i.position_id, instrument: i.instrument, status: i.status,
+      reason: i.reason, occurrences: Number(i.occurrences), acknowledged_by: i.acknowledged_by, ack_note: i.ack_note });
+    const sqliteAck = acknowledgeIncident('owner', sqliteId, 'operator restored the book feed', 6_000);
+
+    // An audit failure rolls back the acknowledgement; the incident stays RECOVERED.
+    const failing: PgQuery = async (sql, params) => { if (sql.startsWith('INSERT INTO audit_log')) throw new Error('injected audit fault'); return query(sql, params); };
+    await expect(new PostgresProtectionIncidents(new PostgresRehearsalSession(failing, schema))
+      .acknowledge('owner', opened.id, 'operator restored the book feed')).rejects.toThrow('injected audit fault');
+    expect(await query(`SELECT status FROM ${schema}.protection_incidents WHERE id=$1`, [opened.id])).toEqual([{ status: 'RECOVERED' }]);
+
+    const pgAck = await incidents.acknowledge('owner', opened.id, 'operator restored the book feed');
+    expect(shape(pgAck as unknown as Record<string, unknown>)).toEqual(shape(sqliteAck as unknown as Record<string, unknown>));
+    expect(shape(pgAck as unknown as Record<string, unknown>)).toMatchObject({ status: 'ACKNOWLEDGED', occurrences: 3 });
+    expect(await incidents.acknowledge('owner', opened.id, 'again')).toEqual(pgAck);
+    const auditRows = await query(`SELECT * FROM ${schema}.audit_log ORDER BY id`);
+    expect(verifyAuditChain(auditRows)).toMatchObject({ ok: true, entries: 2 });
+    expect(JSON.parse(String(auditRows[1].detail))).toEqual({ id: opened.id, positionId: p.id, note: 'operator restored the book feed' });
+
+    // A closed position cannot stay unprotected; an incident on it never blocks account entries.
+    const closed = await incidents.report(fence, { id: 'p-closed', instrument: 'FIX/USDT' }, 'no book');
+    expect(await incidents.openPositionIncidentForAccount(PAPER_ACCOUNT)).toBeNull();
+    expect(await incidents.sweepClosedPositions(fence)).toBe(1);
+    expect(await query(`SELECT status FROM ${schema}.protection_incidents WHERE id=$1`, [closed.id])).toEqual([{ status: 'RECOVERED' }]);
+
+    // Writes require the current engine generation; a stale or foreign fence changes nothing.
+    await expect(incidents.report({ ...fence, epoch: fence.epoch + 1 }, p, 'stale fence')).rejects.toThrow('Engine lease lost');
+    await expect(incidents.report({ ...fence, name: 'research' }, p, 'wrong lane')).rejects.toThrow('Engine lease required');
+    expect(await query(`SELECT COUNT(*)::text AS n FROM ${schema}.protection_incidents WHERE status<>'ACKNOWLEDGED' AND position_id='p-open'`)).toEqual([{ n: '0' }]);
+
+    // A lost COMMIT acknowledgement poisons the session; a fresh session sees one incident, not a duplicate.
+    const lostAck: PgQuery = async (sql, params) => { const rows = await query(sql, params); if (sql === 'COMMIT') throw new Error('lost ack'); return rows; };
+    const uncertain = new PostgresProtectionIncidents(new PostgresRehearsalSession(lostAck, schema));
+    await expect(uncertain.report(fence, p, 'stale again')).rejects.toThrow(/outcome unconfirmed/);
+    await expect(uncertain.report(fence, p, 'stale again')).rejects.toThrow(/discard/);
+    const again = await new PostgresProtectionIncidents(new PostgresRehearsalSession(query, schema)).report(fence, p, 'stale again');
+    expect(again.alert).toBe(false);
+    expect(await query(`SELECT COUNT(*)::text AS n FROM ${schema}.protection_incidents WHERE status IN ('OPEN','RECOVERED') AND position_id='p-open'`)).toEqual([{ n: '1' }]);
   }, 60_000);
 
   it('poisons a session after an ambiguous commit and refuses aliased concurrent transactions', async () => {
