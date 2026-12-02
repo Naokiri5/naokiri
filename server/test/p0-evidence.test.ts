@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { REPO_ROOT } from '../src/config.js';
 import { P0_REQUIRED_TESTS } from '../src/qa/gates.js';
 import { makeP0Manifest, P0_SEEDS, verifyP0Evidence } from '../src/qa/p0Evidence.js';
+import { makePg16Manifest, PG16_REQUIRED_TESTS } from '../src/qa/pg16Evidence.js';
+import { verifyEngineeringEvidence } from '../src/qa/engineeringEvidence.js';
 
 const SHA = 'a'.repeat(40);
 const files = [...new Set(P0_REQUIRED_TESTS.map(ref => ref.file))];
@@ -54,6 +56,29 @@ describe('three-pass P0 evidence contract', () => {
     expect(verify([reports[0], reports[0], reports[2]]).ok).toBe(false);
     expect(verify([reports[1], reports[0], reports[2]]).ok).toBe(false);
     expect(verifyP0Evidence(SHA, manifest, ['not-json!', raw[1], raw[2]]).ok).toBe(false);
+  });
+
+  it('binds both offline and PostgreSQL evidence to one revision without certifying operation', () => {
+    const reports = encode(sample());
+    const pgReport = {
+      startTime: 1_800_000_000_000, success: true,
+      numTotalTests: PG16_REQUIRED_TESTS.length, numPassedTests: PG16_REQUIRED_TESTS.length,
+      numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+      numTotalTestSuites: 1, numPassedTestSuites: 1, numFailedTestSuites: 0, numPendingTestSuites: 0,
+      testResults: [{ name: PG16_REQUIRED_TESTS[0].file, status: 'passed',
+        assertionResults: PG16_REQUIRED_TESTS.map(ref => ({ fullName: ref.fullName, status: 'passed' })) }],
+    };
+    const report = Buffer.from(JSON.stringify(pgReport));
+    const p0 = { manifest: makeP0Manifest(SHA, reports), reports };
+    const pg16 = { manifest: makePg16Manifest(SHA, report), report };
+    expect(verifyEngineeringEvidence(SHA, p0, pg16)).toMatchObject({
+      ok: true, sha: SHA, certified: false, liveAllowed: false,
+    });
+    expect(verifyEngineeringEvidence(SHA, p0, { ...pg16, manifest: makePg16Manifest('b'.repeat(40), report) }))
+      .toMatchObject({ ok: false, offline: { ok: true }, database: { ok: false }, certified: false, liveAllowed: false });
+    expect(verifyEngineeringEvidence(SHA, p0, { ...pg16, report: Buffer.concat([report, Buffer.from(' ')]) }).ok).toBe(false);
+    expect(verifyEngineeringEvidence(SHA, { ...p0, reports: reports.slice(1) }, pg16).ok).toBe(false);
+    expect(verifyEngineeringEvidence(SHA, p0, { ...pg16, manifest: undefined }).ok).toBe(false);
   });
 
   it('rejects omission of each canonical offline fault regression independently', () => {

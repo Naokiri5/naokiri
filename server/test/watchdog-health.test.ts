@@ -100,6 +100,7 @@ describe('canonical watchdog health', () => {
       expect(res.headers['cache-control']).toBe('no-store');
       expect(await verifyWatchdogHealth(key,nonce,res.json(),T)).toMatchObject({role:'OFFLINE',ready:false});
       expect((await app.inject({method:'GET',url:'/api/orders',headers})).statusCode).toBe(401);
+      expect((await app.inject({method:'GET',url:'/api/session/paper-soak',headers})).statusCode).toBe(401);
       expect((await app.inject({method:'HEAD',url:WATCHDOG_PATH,headers})).statusCode).not.toBe(200);
     } finally {await app.close();}
   });

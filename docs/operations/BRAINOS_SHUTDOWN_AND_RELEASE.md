@@ -127,3 +127,46 @@ bash scripts/promote-live-bounded.sh /path/to/p0-reports EXPECTED_SHA /path/to/s
 Even a complete observation window and successful offline P0 result cannot
 unlock LIVE. This script always exits nonzero and never deploys or executes
 orders. Release readiness and genuine production evidence remain separate.
+
+### Revision-bound engineering artifacts and hosted diagnostics
+
+Both offline P0 and actual isolated PG16 runners reject a tracked or untracked
+(non-ignored) worktree change before recording evidence and verify the checkout
+again at the end. PG16 now records `pg16-manifest.json` with the tested SHA and
+exact report-byte digest; the existing P0 receipt retains all three seeded
+reports. The canonical CI's evidence job downloads the two same-run artifacts
+and verifies both for GitHub's exact tested revision:
+
+```sh
+npm run verify:engineering-evidence -- /path/to/p0/logs /path/to/pg16/logs EXPECTED_SHA
+node --import tsx server/src/qa/verify-pg16-evidence.ts verify /path/to/pg16/logs EXPECTED_SHA
+```
+
+Successful verification means the provided artifacts match the asserted revision,
+digest and required passing assertion inventory. Artifact provenance still
+requires a trusted CI source; this is not cryptographic external attestation,
+actual external fault injection or operational/PAPER/TESTNET/LIVE certification.
+Missing or mismatched artifacts deny the joint result. No production credentials
+or signing key belong in this CI job.
+
+The existing authenticated `GET /api/session/paper-soak` shows a bounded
+recent observation for the current PAPER session. It is not a release
+gate and reports full-window metrics as unavailable until independently verified
+through the staged encrypted snapshot process. The receipt remains non-authorizing.
+
+For an explicitly approved deployed host, with the dedicated monitor credential
+supplied via the private environment (never argv/browser storage), use:
+
+```sh
+npm run verify:post-deploy -- https://<approved-origin> EXPECTED_APP_VERSION EXPECTED_SCHEMA
+```
+
+This GET-only diagnostic uses the canonical public health/readiness routes,
+checks that owner endpoints deny anonymous access and the signed monitor proof,
+and uses the existing nonce/MAC-bound watchdog protocol. It does not authenticate
+as owner, query a production database, or send an order. Exit 1 indicates
+failed/unavailable sampled checks; exit 2 indicates passing sampled checks but
+**BLOCKED** deployment qualification. It cannot verify the deployed Git SHA,
+independent Sentinel hosting/delivery, real hosted PostgreSQL runtime, genuine
+soak or remote LIVE lock. No successful probe bypasses the canonical release
+gates or Vercel startup lock.

@@ -7,7 +7,7 @@ cd "$ROOT"
 [[ -n "${MIA_TEST_POSTGRES_URL:-}" ]] || { echo "PostgreSQL 16 rehearsal requires MIA_TEST_POSTGRES_URL (isolated loopback CI fixture)" >&2; exit 2; }
 HEAD_SHA="$(git rev-parse HEAD)"
 [[ -z "${EXPECTED_SHA:-}" || "$HEAD_SHA" == "$EXPECTED_SHA" ]] || { echo "Unexpected tested commit" >&2; exit 1; }
-[[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "Tracked worktree changes: commit or stash before verification" >&2; exit 1; }
+[[ -z "$(git status --porcelain --untracked-files=all)" ]] || { echo "Worktree changes: commit or stash before verification" >&2; exit 1; }
 umask 077
 WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mia-pg16-verify.XXXXXXXX")"
 mkdir -p "$WORK/data" "$WORK/home" "$WORK/tmp" "$WORK/logs"
@@ -33,4 +33,7 @@ printf 'Tested revision: %s\n' "$HEAD_SHA"
     --reporter=default --reporter=json --outputFile.json="$WORK/logs/pg16.json" \
     --reporter=junit --outputFile.junit="$WORK/logs/pg16.xml" 2>&1 | tee "$WORK/logs/pg16.log"
 )
-run_isolated node --import tsx server/src/qa/verify-pg16-evidence.ts "$WORK/logs/pg16.json" | tee "$WORK/logs/verification.log"
+[[ "$HEAD_SHA" == "$(git rev-parse HEAD)" && -z "$(git status --porcelain --untracked-files=all)" ]] || {
+  echo "Tested checkout changed during PostgreSQL verification" >&2; exit 1;
+}
+run_isolated node --import tsx server/src/qa/verify-pg16-evidence.ts record "$WORK/logs" "$HEAD_SHA" | tee "$WORK/logs/verification.log"

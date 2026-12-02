@@ -72,8 +72,10 @@ export type WatchdogObservation = { status: 'HEALTHY' | 'UNHEALTHY'; health: Wat
   qualificationBreaches: string[]; tradingAuthority: false } |
   { status: 'UNKNOWN'; reason: 'INVALID_CONFIG' | 'TRANSPORT_FAILED' | 'UNVERIFIED_RESPONSE'; tradingAuthority: false };
 
-async function boundedJson(response: Response): Promise<unknown> {
-  if (!response.body || !response.headers.get('content-type')?.startsWith('application/json')) throw new Error('Invalid response');
+/** Shared small machine-response parser; no raw provider payload is persisted. */
+export async function boundedJson(response: Response): Promise<unknown> {
+  if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
+    throw new Error('Invalid response');
   const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', {fatal:true});
   let size = 0, data = '';
   try {

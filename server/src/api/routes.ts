@@ -62,6 +62,7 @@ import { commandStatus } from '../ops/commandStatus.js';
 import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
+import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
 import { all, get, P, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
@@ -179,6 +180,10 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/session/paper-spot', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
     return paperSpotSessionPreflight(botStatus);
+  });
+  app.get('/api/session/paper-soak', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return paperSoakTelemetry();
   });
   app.post('/api/session/paper-spot/run', async (req) => {
     const { capitalCeiling, durationHours, ...proof } = SESSION_RUN.parse(req.body ?? {});

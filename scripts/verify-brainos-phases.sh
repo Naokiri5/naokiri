@@ -13,8 +13,8 @@ HEAD_SHA="$(git rev-parse HEAD)"
 if [[ -n "${EXPECTED_SHA:-}" && "$HEAD_SHA" != "$EXPECTED_SHA" ]]; then
   echo "Unexpected tested commit" >&2; exit 1
 fi
-if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-  echo "Tracked worktree changes: commit or stash before verification" >&2; exit 1
+if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+  echo "Worktree changes (including untracked files): commit or stash before verification" >&2; exit 1
 fi
 node -e 'const [major,minor]=process.versions.node.split(".").map(Number); if(major<22||(major===22&&minor<13))process.exit(1)'
 if [[ ! -f node_modules/vitest/vitest.mjs ]]; then echo "Install dependencies with npm ci first" >&2; exit 1; fi
@@ -69,6 +69,9 @@ step feature-ingest-latency node --import tsx scripts/benchmark-feature-ingest.m
       "${test_files[@]}"
   done
 )
+if [[ "$HEAD_SHA" != "$(git rev-parse HEAD)" || -n "$(git status --porcelain --untracked-files=all)" ]]; then
+  echo "Tested checkout changed during P0 verification" >&2; exit 1
+fi
 step p0-evidence node --import tsx server/src/qa/verify-p0-evidence.ts record "$WORK/logs" "$HEAD_SHA"
 printf "\nOffline verification passed for %s (%s).\n" "$HEAD_SHA" "$mode"
 echo "Not certified: historical profitability, external venue settlement, real Vercel/Privy/Cloudflare, prospective soak or LIVE."

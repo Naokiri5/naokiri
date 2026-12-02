@@ -43,6 +43,26 @@ type PaperSpotPreflight = Pick<Preflight, 'canRun' | 'canClose' | 'checks'> & {
   mandate?: Mandate | null;
   authorization?: { maxCapital: number; minDurationHours: number; maxDurationHours: number };
 };
+type PaperSoakTelemetry = {
+  schemaVersion: 'mia.paper-soak.telemetry.v1';
+  environment: 'PAPER';
+  sessionState: string | null;
+  capturedAt: number;
+  status: 'DISABLED' | 'NO_ACTIVE_SESSION' | 'MANDATE_TOO_SHORT' | 'NO_RECENT_SAMPLE' |
+    'UNVERIFIED_SAMPLE' | 'UNHEALTHY_SAMPLE' | 'STALE_SAMPLE' | 'RECORDED_SAMPLE';
+  detail: string;
+  latestObservationAt: number | null;
+  recordedSampleHealthy: boolean | null;
+  sessionAgeAtObservationMs: number | null;
+  targetObservationHours: number;
+  targetVerifiedClosedTrades: number;
+  continuousOperatingHours: null;
+  verifiedClosedTradeCount: null;
+  independentWatchdogUptimeBps: null;
+  zeroDriftVerified: null;
+  certified: false;
+  liveAllowed: false;
+};
 type PreflightView = { preflight: Preflight | null; error: string | null; reload: () => Promise<void> | void };
 
 const paperSessionLabels: Record<string, string> = {
@@ -74,7 +94,7 @@ const MIND_CARDS: Record<Mind, { icon: 'bolt' | 'layers'; title: string; pathway
 
 function usePreflight(mind: Mind, environment: Environment): PreflightView {
   const { data, error, reload } = useApi<Preflight>(`/api/session/preflight?mind=${mind}&environment=${environment}`,
-    { topics: sessionTopics, every: 30_000, isolatePath: true });
+    { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
   const preflight = !error && data?.schemaVersion === 'mia.session.preflight.v1'
     && data.mind === mind && data.environment === environment ? data : null;
   return { preflight, error, reload };
@@ -171,6 +191,41 @@ function MandateSummary({ paper }: { paper: PaperSpotPreflight }) {
   </div>;
 }
 
+const soakStatusLabels: Record<PaperSoakTelemetry['status'], string> = {
+  DISABLED: 'Recording unavailable', NO_ACTIVE_SESSION: 'No active PAPER session', MANDATE_TOO_SHORT: 'Short mandate',
+  NO_RECENT_SAMPLE: 'No recent sample', UNVERIFIED_SAMPLE: 'Sample unverified', UNHEALTHY_SAMPLE: 'Unhealthy sample',
+  STALE_SAMPLE: 'Sample stale', RECORDED_SAMPLE: 'Recent sample recorded',
+};
+
+function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry | null; error: string | null }) {
+  const heading = useId();
+  const valid = !error && telemetry?.schemaVersion === 'mia.paper-soak.telemetry.v1' && telemetry.environment === 'PAPER' &&
+    telemetry.certified === false && telemetry.liveAllowed === false && telemetry.continuousOperatingHours === null &&
+    telemetry.verifiedClosedTradeCount === null && telemetry.independentWatchdogUptimeBps === null && telemetry.zeroDriftVerified === null &&
+    Object.hasOwn(soakStatusLabels, telemetry.status);
+  const data = valid ? telemetry : null;
+  const age = data?.sessionAgeAtObservationMs;
+  return <section className="mia-mandate" aria-labelledby={heading}>
+    <div className="row between">
+      <h3 id={heading}>Prospective PAPER soak</h3>
+      <Badge v={data ? soakStatusLabels[data.status] : error ? 'Telemetry unavailable' : 'Waiting for telemetry'}
+        tone={data?.status === 'UNHEALTHY_SAMPLE' || data?.status === 'STALE_SAMPLE' || data?.status === 'UNVERIFIED_SAMPLE' || error ? 'b-warn' : 'b-neutral'} />
+    </div>
+    <p className="hint">{data?.detail ?? 'No current sampled evidence is available.'} {data && <Freshness at={data.capturedAt} label="Read" />}</p>
+    {data && <dl className="mia-mandate-summary" aria-label="PAPER observation evidence">
+      <div><dt>Last recorded observation</dt><dd>{data.latestObservationAt !== null
+        ? <Freshness at={data.latestObservationAt} label="Recorded" /> : '—'}</dd></div>
+      <div><dt>Session age at sample (not uptime)</dt><dd>{typeof age === 'number' && Number.isFinite(age) && age >= 0
+        ? `${fmt.num(age / 3_600_000, 2)} h` : '—'}</dd></div>
+      <div><dt>Continuous operation</dt><dd>Not verified · {fmt.num(data.targetObservationHours, 0)} h target</dd></div>
+      <div><dt>Verified closed trades</dt><dd>Not verified · {fmt.num(data.targetVerifiedClosedTrades, 0)} target</dd></div>
+      <div><dt>Independent watchdog uptime</dt><dd>Not verified</dd></div>
+      <div><dt>Zero-drift accounting</dt><dd>Not verified</dd></div>
+    </dl>}
+    <p className="hint">Sample telemetry does not certify continuous operation or authorize trading. Full evidence requires staged qualification. <Link to="/qa">View release gates</Link>.</p>
+  </section>;
+}
+
 function SessionPreflight({ mind, environment, view }: { mind: Mind; environment: Environment; view: PreflightView }) {
   const headingId = useId();
   const reasonId = useId();
@@ -183,7 +238,9 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
   const [actionError, setActionError] = useState('');
   const { preflight, error, reload } = view;
   const paper = useApi<PaperSpotPreflight>(environment === 'PAPER' ? '/api/session/paper-spot' : null,
-    { topics: sessionTopics, every: 30_000, isolatePath: true });
+    { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
+  const soak = useApi<PaperSoakTelemetry>(environment === 'PAPER' ? '/api/session/paper-soak' : null,
+    { topics: ['bot', 'mode'], every: 30_000, isolatePath: true, nonOverlapping: true });
   const paperState = !paper.error && Array.isArray(paper.data?.checks) ? paper.data : null;
   const emergency = preflight?.state === 'EMERGENCY' || paperState?.state === 'EMERGENCY_KILL_SWITCH';
   const paperSessionLabel = paperState && paperSessionLabels[paperState.state];
@@ -217,7 +274,7 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not update the paper session.');
     } finally {
-      await paper.reload();
+      await Promise.all([paper.reload(), reload(), soak.reload()]);
       setPending(false);
     }
   }
@@ -249,6 +306,7 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
       </div>
     </div>
     {environment === 'PAPER' && paperState && <MandateSummary paper={paperState} />}
+    {environment === 'PAPER' && <PaperSoakSummary telemetry={soak.data} error={soak.error} />}
     <details className="mia-session-checklist" open={error ? true : undefined}>
       <summary>Session readiness checklist</summary>
       {paperState && <>
@@ -273,7 +331,7 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
         <Link to="/risk">Review Risk Policy</Link>
         <Link to="/connections">Connection Status</Link>
         {environment === 'PAPER' && <Link to="/qa">Live Readiness</Link>}
-        <button type="button" className="sm" onClick={() => void Promise.all([reload(), paper.reload()])}>Refresh checks</button>
+        <button type="button" className="sm" onClick={() => void Promise.all([reload(), paper.reload(), soak.reload()])}>Refresh checks</button>
       </div>
     </details>
     {showStepUp && <Modal title="Authorize Binance spot paper session" onClose={dismissStepUp}>
@@ -349,7 +407,7 @@ const categories: Record<Activity['kind'], string> = {
 
 export function AutopilotActivity() {
   const { data, error } = useApi<{ activity: Activity[] }>('/api/activity',
-    { topics: ['decision', 'order', 'position', 'notification', 'risk', 'scan'], every: 30_000 });
+    { topics: ['decision', 'order', 'position', 'notification', 'risk', 'scan'], every: 30_000, nonOverlapping: true });
   return <Card title="MIA Activity" className="mia-activity" flush>
     {error ? <Empty>Activity unavailable. <Link to="/connections">Check connections</Link></Empty>
       : data?.activity.length ? <ul className="mia-activity-list">

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeEntryQty, quantityRulesDenial, type QuantityRules } from '../src/risk/quantity.js';
+import { floorToStep, normalizeEntryQty, quantityRulesDenial, type QuantityRules } from '../src/risk/quantity.js';
 
 const RULES: QuantityRules = { stepSize: 0.001, minQty: 0.001, minNotional: 10 };
 const PRICE = 3_000;
@@ -35,6 +35,34 @@ describe('entry quantity normalization', () => {
     expect(normalizeEntryQty(0.003, RULES, PRICE)).toMatchObject({ ok: false, reason: expect.stringMatching(/notional=9.00 < 10/) });
     // The $5 floor applies when the instrument minimum is lower.
     expect(normalizeEntryQty(0.001, { ...RULES, minNotional: 1 }, PRICE)).toMatchObject({ ok: false, reason: expect.stringMatching(/< 5$/) });
+  });
+
+  it('rejects an exact lot floor that would round up when returned as a number', () => {
+    const rules = { stepSize: 3, minQty: 0, minNotional: 0 };
+    // The exact floor is 99999999999999999999, which Number converts back to 1e20.
+    expect(floorToStep(1e20, 3)).toBeNull();
+    expect(normalizeEntryQty(1e20, rules, 1)).toMatchObject({
+      ok: false, qty: 0, reason: 'QTY_INVALID: lot floor cannot round-trip exactly',
+    });
+    // Large representable quantities are still permitted by the normalization helper.
+    expect(floorToStep(2e21, 1)).toBe(2e21);
+  });
+
+  it('compares minimum notional exactly instead of rounding a below-minimum product up', () => {
+    const qty = 0.999999999999;
+    const price = 10.00000000001;
+    expect(qty * price).toBe(10);
+    expect(normalizeEntryQty(qty, { stepSize: 1e-12, minQty: 0, minNotional: 10 }, price))
+      .toMatchObject({ ok: false, qty: 0, reason: expect.stringMatching(/^SIZE_BELOW_VENUE_MINIMUM/) });
+    // Decimal 0.3 × 102 = 30.6; binary multiplication rounds it down.
+    expect(0.3 * 102).toBeLessThan(30.6);
+    expect(normalizeEntryQty(0.3, { stepSize: 0.1, minQty: 0, minNotional: 30.6 }, 102))
+      .toMatchObject({ ok: true, qty: 0.3, units: 3n, scale: 1 });
+  });
+
+  it('rejects a non-finite notional even when quantity and reference price are finite', () => {
+    expect(normalizeEntryQty(1e308, { stepSize: 1, minQty: 0, minNotional: 0 }, 10))
+      .toMatchObject({ ok: false, qty: 0, reason: 'QTY_INVALID: notional is not finite' });
   });
 
   it('rejects a quantity above the venue maximum', () => {

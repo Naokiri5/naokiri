@@ -20,6 +20,8 @@
     "scan:secrets": "node scripts/secret-scan.mjs",
     "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs scripts/vercel-ignore-build.test.mjs scripts/vercel-config.test.mjs && node scripts/check-infrastructure-policy.mjs",
     "test:pg16": "bash scripts/verify-postgres16.sh",
+    "verify:post-deploy": "node --import tsx server/src/qa/verify-post-deploy.ts",
+    "verify:engineering-evidence": "node --import tsx server/src/qa/verify-engineering-evidence.ts",
     "test:qif-all": "npm run test:pg16 && bash scripts/verify-brainos-phases.sh --full"
   },
   "devDependencies": {

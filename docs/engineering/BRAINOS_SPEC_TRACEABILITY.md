@@ -543,3 +543,30 @@ happens inside a transaction.
 Open before this port gains runtime authority: commit the latch inside the PostgreSQL OMS exit transaction (F6.02);
 deliver alerts through the durable dispatch outbox, because a lost COMMIT acknowledgement makes the retry report
 `alert=false` (F6.06). Independent trading-risk and security reviews found no blockers. LIVE remains locked.
+
+## Phase 10 / release evidence, Autopilot telemetry and exact quantity increment
+
+Reconciled the ten new implementation briefs against the actual PR #140 head
+(`63a1923`, including the F6.01 writer inventory and F6.02 rehearsal incident latch).
+The target is a single functional execution authority and an honest release evidence path,
+not an alternate V8 service. The existing Fastify runtime, SQLite PAPER OMS and
+isolated PostgreSQL rehearsal remain the applicable boundaries.
+
+| Brief group | Owner / actual implementation | Disposition and reason |
+|---|---|---|
+| Risk-governed order-request builder (1) | `risk/quantity.ts`, existing gate `risk/gate.ts` and `exec/oms.ts` | Extend exact decimal lot/min-notional normalization, reject non-round-trippable quantities and nonfinite notionals. Do not import a second builder querying absent PG account/passport tables outside the canonical financial transaction, defaulting missing authority or deriving a stop/capital reserve from mid price. External order sizing/verified reservation remains F6.02–F6.05. |
+| CI and artifact generation (2 external QA briefs + CI workflow brief) | `qa/p0Evidence.ts`, `qa/pg16Evidence.ts`, existing `ci.yml`, strict evidence CLI | Bind actual PG16 assertion report bytes to the tested revision; combine P0 + PG16 reports from the same CI run and revision using exact verifier contracts. Reject missing/changed/skipped evidence; never map synthetic assertions or caller-provided booleans to operational fault drills or TESTNET parity. No second CI workflow, certification dispatch, production DB URL or signing keys. |
+| Post-deploy and qualification (3) | `qa/postDeployEvidence.ts`, `qa/verify-post-deploy.ts`, existing signed watchdog; existing staged `qa/verify-paper-soak.ts` | Implement bounded GET-only exact route, health/schema/readiness, authentication separation and nonce-bound sampled watchdog diagnostic. No fabricated PG tick/nonce tables, owner bearer credential, arbitrary external evidence override, signed synthetic certificate, or LIVE unlock. Sampled evidence always leaves hosted qualification BLOCKED. |
+| Telemetry and client (2 remaining CI-title briefs) | `ops/paperSoakTelemetry.ts`, `api/routes.ts`, `web/src/api.ts`, `web/src/pages/AutopilotSession.tsx` | Bounded authenticated read-only current PAPER observation, explicitly distinguish unverified continuity, closed cohort, watchdog uptime and accounting. Connect existing Autopilot refresh/polling with abort and non-overlap semantics. Actual full qualification stays in staged snapshot verifier, not a dashboard metric. |
+| Mount Autopilot (1) | Existing authenticated Autopilot route and canonical API client | Already mounted; preserve Privy, HttpOnly cookie, CSRF, owner step-up and Run/Close. Reject tab-stored owner bearer token and parallel client/authentication authority. |
+
+The P0 and PG16 artifact receipts are integrity/coverage checks, not signed
+attestations. A verifier cannot infer actual prospective time, fault response,
+deployment identity or a protected real venue from synthetic fixtures. See the
+existing shutdown/release runbook for commands. No alternate schema, credentials,
+new execution capability, hosted deployment, environment switch or paid service
+was introduced. This increment improves the safety and verification spine of
+the system. **HOLD:** the production PostgreSQL financial writer, independently
+qualified hosted REFLEX and continuous scheduler, actual external venue and
+watchdog alert delivery, prospective PAPER qualification, and independent LIVE
+certification remain open.
