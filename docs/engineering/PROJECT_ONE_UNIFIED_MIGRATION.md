@@ -123,6 +123,8 @@ order-flow 256-cell cap counts unpublished edge seconds; liquidity condition wor
 consensus freshness omits candle age; a persistently late protection pass keeps entries blocked; transient
 DEADLINE still counts toward quarantine.
 
+**Interface baseline (owner, 2026-12-02):** Atelier V29 "Adaptive Motion", website version 44 (MIA AI V4.0 bear emblem, original wordmark, Horizon City artwork, Overview/Insights/Evidence modes, V29 motion system), with Antigravity as the final design direction. The repository currently holds Atelier V22 + Brand V4 (#142). Version 44 lives in the owner's ChatGPT workspace and is not in this repository; UI work against it is blocked until its source or export is supplied. Do not reconstruct or redesign it from descriptions.
+
 **Blocked on the owner:** hosted PostgreSQL provider/plan; continuous protection runtime (Vercel Daemons plan or
 supervised PAPER window); `MIA_BACKUP_KEY` and encrypted `/data` snapshot; DNS/Privy origin/promotion at cutover.
 
