@@ -1,3 +1,4 @@
+import { recordOpportunity } from '../src/ditas/memory.js';
 import { decisionEvidenceHash } from '../src/decision/commitment.js';
 import { commitConsensus } from '../src/qci/committedEvidence.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -80,7 +81,11 @@ describe('Canonical decision and risk mode parity (Phase B)', () => {
   });
 
   async function favorableConsensus(ctx: WorkerContext) {
-    // Real worker/QCI computation with a deliberately favorable deterministic fixture override.
+    // Real stored worker observation/QCI computation with a deliberately favorable fixture override.
+    const c = ctx.candidate;
+    const proposal = recordOpportunity({ kind: 'PROPOSAL', instrumentId: c.instrumentId, strategyId: c.strategyId,
+      dedupeKey: 'proposal:' + c.id, reason: 'synthetic fixture proposal', candidate: c, ctx });
+    ctx.memorySnapshotId = proposal.snapshotId!;
     const observed = await runConsensus(ctx);
     const favorable = {
       ...observed,

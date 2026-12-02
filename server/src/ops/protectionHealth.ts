@@ -23,7 +23,10 @@ export function currentProtectionCheckpoint(row: LaneCheckpoint | undefined, fen
     sameGeneration(row, fence) && Number.isSafeInteger(row.attempt) && row.attempt > 0 &&
     Number.isSafeInteger(row.started_at) && row.started_at >= fence.acquired_at &&
     row.finished_at !== null && row.finished_at >= row.started_at &&
-    currentProtectionHeartbeat(row.finished_at, false, at);
+    currentProtectionHeartbeat(row.finished_at, false, at) &&
+    // A long-running pass may have evaluated its first position at start.
+    // Completing it late must not renew the freshness of that older evidence.
+    currentProtectionHeartbeat(row.started_at, false, at);
 }
 
 /** Local heartbeat must be from that completed attempt, not a prior generation. */

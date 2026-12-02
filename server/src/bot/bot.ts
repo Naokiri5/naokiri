@@ -30,7 +30,7 @@ import type { DecisionReport } from '../decision/engine.js';
 import { acquireOrRenewLease, ownsLease, releaseLease, LeaseLostError, type LeaseFence } from '../ops/lease.js';
 import { claimLaneCheckpoint, finishLaneCheckpoint, type LaneClaim } from '../ops/laneCheckpoint.js';
 import { checkScanStall, protectionIntervalMs, staleAfter } from '../ops/readiness.js';
-import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
+import { currentProtectionHeartbeat, hasCurrentProtection, protectionMaxAgeMs } from '../ops/protectionHealth.js';
 import { takeoverIntegrity } from '../ops/integrity.js';
 import { readSnapshot } from '../db/db.js';
 import { recordPaperSoakObservation } from '../ops/paperSoak.js';
@@ -221,9 +221,15 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
     await pass(lease);
     if (stillLeader(lease)) {
       const completedAt = Date.now();
+      // Protective exits are never interrupted by this diagnostic deadline.
+      // A delayed or clock-regressed pass cannot, however, certify new risk.
+      if (name === 'protection' && (!currentProtectionHeartbeat(lane.startedAt, false, completedAt) ||
+          performance.now() - started > protectionMaxAgeMs())) throw new Error('protection lane completion exceeded its freshness deadline');
       // Never advertise a successful protection heartbeat if the durable attempt
       // could not be claimed or completed. The actual exit pass above still ran.
       if (!claim || !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('lane checkpoint completion unavailable');
+      if (name === 'protection' && !hasCurrentProtection(lease, Date.now(), completedAt))
+        throw new Error('completed protection checkpoint no longer current');
       lane.completedAt = completedAt; lane.error = null;
       if (name === 'protection') {
         botStatus.lastMonitorAt = completedAt;

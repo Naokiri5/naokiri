@@ -45,6 +45,26 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies retains 100 canonical roles, exact domain/division/capability counts and no execution authority' },
+  { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies freezes metadata and binding trees without breaking evaluator fault injection' },
+  { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies separates policy-only and unavailable roles from predictive evidence' },
+  { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies binds only exact reviewed SPOT/LONG strategies; blocked spot news remains diagnostic only' },
+  { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies uses unambiguous deterministic task identity across context, candidate, worker and version' },
+  { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies rejects registry count, identity, capability, authority and budget tampering at boot validation' },
+  { file: 'server/test/frozen-worker-context.test.ts', fullName: 'canonical frozen worker observation detaches shared feature, candidate and auxiliary data before freezing the enriched observation' },
+  { file: 'server/test/frozen-worker-context.test.ts', fullName: 'canonical frozen worker observation hashes complete allowed observations deterministically and preserves unavailable history' },
+  { file: 'server/test/frozen-worker-context.test.ts', fullName: 'canonical frozen worker observation does not authorize a new context-hashed verdict without a persisted pre-QCI snapshot' },
+  { file: 'server/test/frozen-worker-context.test.ts', fullName: 'canonical frozen worker observation binds a persisted worker observation to the decision and rejects changed inputs or snapshot bytes' },
+  { file: 'server/test/worker-lane-scheduler.test.ts', fullName: 'canonical analytical lane scheduling reserves HOT capacity when WARM work saturates the shared pool' },
+  { file: 'server/test/worker-lane-scheduler.test.ts', fullName: 'canonical analytical lane scheduling bounds waiting work and admits HOT despite WARM queue backpressure' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) excludes policy support and requires independent predictive groups and domains' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) rejects opposing mandatory evidence even when a signed worker does not veto' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) does not schedule blocked providers and does not treat quarantine as a smaller quorum' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) deduplicates concurrent identical work and signs the bounded context identity' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) does not refresh source age by finishing queued analysis later than its captured evidence' },
+  { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) discards a synchronous mandatory evaluator result that completes after its compute budget' },
+  { file: 'server/test/ops-lease-hardening.test.ts', fullName: 'engine lease hardening (additive to holdEngine) settles protective exits but refuses a late protection heartbeat until a timely pass recovers' },
+  { file: 'server/test/ops-readiness.test.ts', fullName: 'readiness probe fails readiness after the start-to-observation protection deadline despite fresh completion' },
   ...[
     'rejects an exact lot floor that would round up when returned as a number',
     'compares minimum notional exactly instead of rounding a below-minimum product up',

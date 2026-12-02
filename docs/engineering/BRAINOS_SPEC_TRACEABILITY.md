@@ -597,3 +597,33 @@ remain unimplemented here by explicit dependency order, not treated as complete.
 The later database branch must be based on the merged main and include genuine
 PG16 tests against the actual transactional writer. PAPER defaults and LIVE locks
 remain unchanged.
+
+## P0 cognitive operations — 100-worker policy, frozen evidence, grouped QCI, protection
+
+The 100-Agent Cognitive Operations architecture, Waves 1–4, integration draft,
+three adversarial reviews, real PG Pool brief, acceptance matrix, master prompt,
+and companion interactive flow were reviewed against PR #140 at `4bfce4d`.
+This is a separate dependent feature branch; the parent remains stabilization-only.
+The briefs' code examples and claimed acceptance status are not verification evidence.
+
+| Requirement / wave | Canonical owner and implementation | Acceptance / remaining gap |
+|---|---|---|
+| 1. Exactly 100 workers; 7 divisions, 11 domains | `workers/registry.ts`, `workers/taskPolicy.ts`, existing cognitive role map | Boot invariant and policy tests: 86 data-driven, 11 provider-blocked, 3 constant-rule; no duplicate registry or new worker IDs. |
+| 2. Explicit non-authority | Immutable per-worker metadata, literal false order/risk/key permissions | No new signer, venue executor, risk override or Trader Joe authority; existing static authority tests retained. |
+| 3. Strategy applicability | Exact reviewed Binance SPOT/LONG strategy ID, version, interval and instrument scope | Existing strategy coverage preserved; optional policy bindings explicit. No invented FAST/DEEP execution strategies, futures short evaluator or blocked-provider activation. |
+| 4. Missing mandatory evidence | Existing dispatch + QCI mandatory gate | Missing, malformed, late, abstaining or opposing mandatory evidence denies strong consensus; veto remains dominant. |
+| 5. Immutable observation and expiry | `market/workerContext.ts`, scanner, DITAS, signed packets, decision commitment | Detach and freeze once before dispatch; exact context digest and task scope; persisted pre-QCI snapshot required for new executable results. Original nonfinite inputs remain unavailable. Clock age includes elapsed queue time; quote/book truth cannot be refreshed by computing. No duplicate indicator engine or mutable cache. |
+| 6. Correlation and policy support | Existing coordinator v4, existing asymmetric support discount | Group mean and fixed minimum full-domain denominator; risk/execution positive support cap zero, adverse evidence retained; at least two globally distinct supportive predictive groups across two domains, mandatory opposition blocks. Quarantined and disabled workers cannot artificially repair quorum. No new consensus authority. |
+| 7. HOT/WARM capacity | One process-wide bounded `workers/laneScheduler.ts` | 16 slots (6 reserved HOT, WARM maximum 10); bounded waiting queues, timer/I/O yield; in-flight identical tasks share work; deterministic task key and fresh signed packet per subsequent analysis. Duplicate concurrent consensus may fail closed on replay. Synchronous JS cannot be interrupted; over-budget result discarded, not claimed as preemptive cancellation. No COLD pool or durable task-cache claim. |
+| 8. Durable idempotency and unknown orders | Existing canonical OMS and PG16 rehearsal schema, lane checkpoints and reconciliation | Three additional genuine-connection fault tests: lease expiry under lock contention, unique client order identity under concurrent writes with unresolved row and unchanged financial rows, lost claim COMMIT acknowledgement. No second OMS/financial writer; actual external unknown-order reconciliation and canonical PG OMS mutation path remain unqualified. |
+| 9. Independent REFLEX | Existing bot protection lane, canonical OMS, `ops/protectionHealth.ts` | Late pass may safely settle existing exposure but cannot certify new entries; freshness measured from start, not just finish; timely next fenced pass recovers. No synthetic stale-price flatten or unqualified futures exits. No CPU isolation or 25 ms SLA claim. |
+| 10. Outcome-linked learning | Existing DITAS, worker reliability and asymmetric support discount | Retain historical source and version; no new cohort promotion or automatic learning authority. |
+| 11. Hosted scheduler, recovery and release | Existing isolated PG16 rehearsal and exact revision P0 + PG16 CI | Additional tests included in canonical manifest. Vercel inert gate and independent external monitoring stay unchanged. Hosted durable runtime/real venue settlement and prospective soak still unresolved. |
+| 12. Mode parity | Existing PAPER authorization, mode and release guards | PAPER protection unchanged or tightened; TESTNET/LIVE remain locked/unqualified. No deployment or permission change. |
+
+Flow: canonical observed feature snapshot -> detached context + DITAS commitment ->
+bounded HOT/WARM execution -> signed policy/task/context identities -> existing QCI
+-> persisted decision and exact snapshot verification -> canonical risk/OMS.
+REFLEX continues through the existing independent timer and financial transaction,
+never waiting for QCI. Exact revision engineering evidence is not trading qualification;
+latency goals (80ms FAST / 25ms protection) are targets, not measured guarantees.
