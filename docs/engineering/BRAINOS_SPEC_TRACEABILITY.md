@@ -570,3 +570,30 @@ the system. **HOLD:** the production PostgreSQL financial writer, independently
 qualified hosted REFLEX and continuous scheduler, actual external venue and
 watchdog alert delivery, prospective PAPER qualification, and independent LIVE
 certification remain open.
+
+
+## Workstream 0 stabilization / P0 follow-on dependency boundary
+
+Eleven new briefs were reconciled against `36cab2a`, the PR #140 head after
+the Phase 10 integration (`dc81e5c`). The two master prompts explicitly require
+Workstream 0 only until #140 is merged and Workstreams 1–3 on a fresh branch from
+that merged main. The six concurrent files (deploy guide, package script,
+infrastructure and CSP tests, static gate and Vercel config) did not change
+DEFEND, HEART, FOUNDATION, or the preceding exact-revision engineering evidence.
+The gate's no-server-import, no-secret and no-storage boundary remains intact.
+
+| Brief(s) | Ownership and disposition |
+|---|---|
+| Phase 10 integration review; Workstream 0 master prompt (2) | Stabilize existing PR #140, use canonical `web/vercel.json` and root-resolving POSIX preview-only ignore helper; build on uncertainty, preserve manual redeploy and production safeguards. Exercise exact configuration from root, web and server in offline tests. Do not revive a second Vercel runtime. |
+| Signed IMMUNE watchdog route (1) | Canonical Fastify machine route only: exact raw method/path, single unambiguous proof and nonce headers, cookie-free external probe and response body disposal. Credential-free inert observation through existing post-deploy verifier; declared Git SHA is not signed deployment attestation. The public inert handler must remain independent from engine/secret/storage. The v1 response nonce is not a durable request-replay registry. Shared nonce store and versioned request expiry are deferred. |
+| Real PG16 fault-injection suites (2) | Tighten exact existing Vitest suite count and required assertion manifest; no invented cases. Current real PG16 suite exercises isolated allocation, lease/checkpoint fencing, migration and reconciliation rehearsals, not the complete order-fault lifecycle. T1, T4–T7 need the canonical durable OMS/intent/fill writer. T2/T3 have rehearsal analogues only. |
+| P0 brief, follow-on master prompt and exact SQL migration (3) | Defer until #140 merges. Extend `ops/postgresLease.ts`, `runtime_lease_epochs`/`runtime_leases`, `ops/postgresRehearsalSession.ts`, `portfolio/postgresAllocation.ts`, `portfolio/postgresReconciliation.ts`, canonical `exec/oms.ts` and `portfolio/ledger.ts`. Use common epoch→lease→account→order→ledger/audit lock order across writers, recheck DB time after lock, preserve existing 8-decimal cash and exact NUMERIC(38,18) boundaries. No speculative `UtcfCapitalRepository`, sibling capital/lease tables, or parallel P0 OMS. |
+| Binance futures TESTNET and PAPER adapter (1) | No executed venue path in this slice. Extend canonical execution/recovery contract after foundation: immutable deterministic client ID, exact venue identity, unique fills and executed quantity agreement, fee currency and precision checks, atomic idempotency, bounded authenticated absence and quarantine. Ambiguous results preserve reservations. Distinct scoped account/venue namespaces; no live-order capability. |
+| OpenRouter diff audit and adversarial PR review (2) | Reuse the existing offline `scripts/create-review-snapshot.mjs`, exact-commit evidence and independent reviewers. No duplicate script, raw source transmission, credentials, model-supplied merge authority, or artificial certification. Audit concurrent drift and the actual canonical ownership before new implementation. |
+
+**Decision:** Workstream 0 has code and regression coverage; hosted signed diagnostics,
+revision-bound full qualification and PR review still gate merging. Workstreams 1–3
+remain unimplemented here by explicit dependency order, not treated as complete.
+The later database branch must be based on the merged main and include genuine
+PG16 tests against the actual transactional writer. PAPER defaults and LIVE locks
+remain unchanged.

@@ -170,3 +170,17 @@ failed/unavailable sampled checks; exit 2 indicates passing sampled checks but
 independent Sentinel hosting/delivery, real hosted PostgreSQL runtime, genuine
 soak or remote LIVE lock. No successful probe bypasses the canonical release
 gates or Vercel startup lock.
+
+
+For the current intentionally inert Vercel preview only, use the **same**
+post-deploy CLI with `--inert HTTPS_ORIGIN EXPECTED_GIT_SHA`. This samples nine
+existing API GET paths and validates the declared exact revision, uncacheable 503,
+PAPER default and explicit INERT_503/LIVE lock fields. It never sends credentials.
+Exit 2 means sampled unsigned gate responses matched, not a secure runtime,
+signed watchdog, or independently verified LIVE lock. Protected previews require
+approved access; do not disable protection or issue public bypass links to get
+a green result. Distinguish the GitHub pull-request synthetic merge SHA used in CI
+from the source SHA in the Vercel deployment. Match exact revision/tree identity.
+The existing hosted runtime refusal remains unchanged. Dedicated PostgreSQL
+reports also require the exact Vitest suite counters (one test file and one
+describe suite), not merely plausible/positive counts.

@@ -3,6 +3,8 @@ import { reportDigest } from './p0Evidence.js';
 
 export const PG16_SCHEMA = 'mia.pg16.rehearsal.v1';
 const shaPattern = /^[a-f0-9]{40}$/;
+/** Vitest counts both the dedicated test file and its single describe suite. */
+export const PG16_REQUIRED_SUITE_COUNT = 2;
 
 export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'fences competing migration rehearsals before DDL and releases the transaction lock on rollback',
@@ -21,7 +23,8 @@ export function verifyPg16Evidence(report: unknown) {
   const data = report as Record<string, unknown>;
   if (data.numPendingTests !== 0 || data.numTodoTests !== 0 || data.numPendingTestSuites !== 0)
     return {ok:false as const, reason:'skipped/pending PostgreSQL assertions are not allowed'};
-  if (!Array.isArray(data.testResults) || data.testResults.length !== 1 || data.numTotalTests !== PG16_REQUIRED_TESTS.length)
+  if (!Array.isArray(data.testResults) || data.testResults.length !== 1 || data.numTotalTests !== PG16_REQUIRED_TESTS.length ||
+      data.numTotalTestSuites !== PG16_REQUIRED_SUITE_COUNT || data.numPassedTestSuites !== PG16_REQUIRED_SUITE_COUNT)
     return {ok:false as const, reason:'unexpected or incomplete PostgreSQL test inventory'};
   // The shared evaluator allows an omitted suite status for general QA reports;
   // the dedicated rehearsal artifact must explicitly report a completed passing suite.

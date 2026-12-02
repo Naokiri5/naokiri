@@ -25,7 +25,9 @@ test('no repository-root config that the web-rooted project would silently ignor
 });
 
 test('ignored builds use only the verified documentation-only preview helper', () => {
-  assert.equal(config.ignoreCommand, 'bash ../scripts/vercel-ignore-build.sh');
+  assert.match(config.ignoreCommand, /git rev-parse --show-toplevel/);
+  assert.match(config.ignoreCommand, /exec sh .*scripts\/vercel-ignore-build\.sh/);
+  assert.match(config.ignoreCommand, /exit 1/);
 });
 
 test('every API path reaches the fail-closed gate and the SPA fallback never captures /api', () => {
@@ -76,6 +78,8 @@ test('the gate answers every method with an uncacheable 503 that echoes nothing'
     assert.equal(out.body.status, 'runtime_not_certified');
     assert.equal(out.body.executionMode, 'PAPER');
     assert.equal(out.body.live, 'LOCKED');
+    assert.equal(out.body.gateState, 'INERT_503');
+    assert.equal(out.body.liveLocked, true);
     assert.match(out.body.error, /not available/);
     assert.doesNotMatch(out.raw, /private|cookie/i);
   }

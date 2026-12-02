@@ -4,7 +4,7 @@
   "installCommand": "cd .. && npm ci",
   "buildCommand": "cd .. && npm run build",
   "outputDirectory": "dist",
-  "ignoreCommand": "bash ../scripts/vercel-ignore-build.sh",
+  "ignoreCommand": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 1; [ -n \"$root\" ] && [ -f \"$root/scripts/vercel-ignore-build.sh\" ] || exit 1; exec sh \"$root/scripts/vercel-ignore-build.sh\"'",
   "rewrites": [
     {
       "source": "/api/:path*",

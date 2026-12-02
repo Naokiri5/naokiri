@@ -292,13 +292,44 @@ projects are unchanged and stay inert until approved retirement.
 ### Preview-only ignored build helper
 
 `scripts/vercel-ignore-build.sh` is offline-tested and wired through `web/vercel.json`.
+The Vercel command resolves the Git checkout root, checks the helper exists, and invokes
+it with POSIX sh. Missing Git metadata or a missing helper deliberately requests a build;
+no dependency on relative invocation depth or a second project configuration.
 It returns **1 (build)** for production, unknown environments,
 manual/redeploy ambiguity, missing/mismatched commit identities, shallow or
 diverged history and any non-documentation change. It returns **0 (skip)** only
 for a nonempty, verified preview diff consisting solely of README.md or
 Markdown files under docs/. The existing infrastructure verification exercises
-multi-commit histories, renames, force-build overrides and uncertainty.
+multi-commit histories, renames, force-build overrides, missing scripts, non-Git
+contexts, nested Markdown and invocation from both package directories.
 
 Production deployments always build. The helper cannot solve plan eligibility,
 serverless financial transactions, queue cadence or the runtime lock. No
 dashboard settings, DNS records or production promotions were changed.
+
+
+### Workstream 0 stabilization (2026-12-02)
+
+Concurrent repository revision `36cab2a` moved the Vercel configuration into the
+canonical web project and a connected Vercel preview reached READY at that SHA.
+The adjacent backend project's deployment was CANCELED and the duplicate frontend
+was BLOCKED. READY means a static build completed, not successful trading backend
+startup or a production cutover. Do not create a second deployment root for the
+retired/duplicate projects to satisfy a preview check.
+
+The inert gate additionally declares `gateState: "INERT_503"` and `liveLocked: true`;
+these are unsigned deployment responses, not operational attestations. The existing
+post-deploy verifier has a credential-free observation mode for this exact state:
+
+```sh
+npm run verify:post-deploy -- --inert https://<approved-preview-origin> EXPECTED_GIT_SHA
+```
+
+It accepts only nine sampled GET routes returning the expected uncacheable 503
+JSON and matching declared SHA, never sends owner or machine credentials, and
+returns exit 2 (BLOCKED) even when all observations match. The normal signed
+runtime diagnostic retains its distinct contract. A signed hosted diagnostic
+cannot be safely allowed through the inert gate until the approved runtime
+and durable cross-invocation nonce/replay handling exist. No preview protection
+bypass, secret, DB connection, wallet operation, scheduler or execution endpoint
+is introduced.

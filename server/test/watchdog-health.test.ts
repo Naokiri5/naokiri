@@ -6,7 +6,7 @@ import { updateControl } from '../src/core/mode.js';
 import { acquireOrRenewLease, currentLease, releaseLease } from '../src/ops/lease.js';
 import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
 import { observeWatchdogHealth } from '../src/ops/watchdogHealth.js';
-import { authorizeWatchdogRequest, pollWatchdog, signWatchdogHealth, verifyWatchdogHealth,
+import { authorizeWatchdogRequest, pollWatchdog, signWatchdogHealth, verifyWatchdogHealth, watchdogRequestCredentials,
   watchdogRequestProof, WATCHDOG_NONCE_HEADER, WATCHDOG_PATH, WATCHDOG_SCHEMA, type WatchdogHealth } from '../src/ops/watchdogProtocol.js';
 import { buildApp } from '../src/index.js';
 
@@ -32,11 +32,32 @@ describe('independent watchdog protocol', () => {
     ]) expect(await verifyWatchdogHealth(key,nonce,await signWatchdogHealth(key,h),T)).toBeNull();
     expect(await authorizeWatchdogRequest(key,nonce,'Bearer '+signed.signature)).toBe(false);
   });
+  it('extracts exactly one credential pair from the exact signed GET path, with no alias normalization', async () => {
+    const authorization = 'Bearer ' + await watchdogRequestProof(key, nonce);
+    const headers = ['Authorization', authorization, 'X-Mia-Watchdog-Nonce', nonce];
+    expect(watchdogRequestCredentials('GET', WATCHDOG_PATH, headers)).toEqual({ nonce, authorization });
+    for (const path of [WATCHDOG_PATH + '?foo=bar', WATCHDOG_PATH + '?', WATCHDOG_PATH + '/',
+      WATCHDOG_PATH.replace('/ops/', '//ops/'), WATCHDOG_PATH.replace('/ops/', '/%6fps/'),
+      'https://monitor.example' + WATCHDOG_PATH, undefined]) {
+      expect(watchdogRequestCredentials('GET', path, headers)).toBeNull();
+    }
+    for (const method of ['POST', 'OPTIONS', 'HEAD', 'get']) {
+      expect(watchdogRequestCredentials(method, WATCHDOG_PATH, headers)).toBeNull();
+    }
+    for (const malformed of [
+      [...headers, 'authorization', authorization],
+      [...headers, WATCHDOG_NONCE_HEADER, nonce],
+      ['Authorization', authorization],
+      ['Authorization', authorization, WATCHDOG_NONCE_HEADER, nonce + ', ' + nonce],
+      [...headers, 'odd-header'],
+    ]) expect(watchdogRequestCredentials('GET', WATCHDOG_PATH, malformed)).toBeNull();
+  });
   it('authenticates a unique HTTPS challenge and separates sampled SLA breaches from readiness', async () => {
     const seen = new Set<string>();
     const fetcher: typeof fetch = async (_input, init) => {
       const headers = new Headers(init?.headers), n = headers.get(WATCHDOG_NONCE_HEADER)!;
       expect(init?.redirect).toBe('error');
+      expect(init?.credentials).toBe('omit');
       expect(await authorizeWatchdogRequest(key,n,headers.get('authorization'))).toBe(true);
       expect(seen.has(n)).toBe(false); seen.add(n);
       return Response.json(await signWatchdogHealth(key,health({nonce:n,protectionAt:T-15_001,integrityAt:T-120_001})));
@@ -58,6 +79,13 @@ describe('independent watchdog protocol', () => {
     for (const target of [url.replace('https:','http:'),url+'?x=1',url.replace('monitor.example','user:pass@monitor.example'),url+'/other'])
       expect(await pollWatchdog(target,key,never,()=>T)).toMatchObject({reason:'INVALID_CONFIG'});
     expect(never).not.toHaveBeenCalled();
+  });
+  it('releases untrusted response bodies for errors without parsing them', async () => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { status: 429 });
+    expect(await pollWatchdog(url, key, async () => response, () => T))
+      .toMatchObject({ status: 'UNKNOWN', reason: 'UNVERIFIED_RESPONSE', tradingAuthority: false });
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -102,6 +130,21 @@ describe('canonical watchdog health', () => {
       expect((await app.inject({method:'GET',url:'/api/orders',headers})).statusCode).toBe(401);
       expect((await app.inject({method:'GET',url:'/api/session/paper-soak',headers})).statusCode).toBe(401);
       expect((await app.inject({method:'HEAD',url:WATCHDOG_PATH,headers})).statusCode).not.toBe(200);
+      for (const url of [WATCHDOG_PATH + '?probe=1', WATCHDOG_PATH + '/']) {
+        const rejected = await app.inject({ method: 'GET', url, headers });
+        expect(rejected.statusCode).toBeGreaterThanOrEqual(400);
+        expect(rejected.body).not.toContain('signature');
+      }
+      for (const duplicate of [
+        // Light-my-request's typed Authorization is a string. Wire-level duplicate
+        // pairs are exercised above; this also rejects a proxy-combined value.
+        { ...headers, authorization: headers.authorization + ', Bearer ignored' },
+        { ...headers, [WATCHDOG_NONCE_HEADER]: [nonce, nonce] },
+      ]) {
+        const rejected = await app.inject({method:'GET',url:WATCHDOG_PATH,headers:duplicate,remoteAddress:'127.0.0.2'});
+        expect(rejected.statusCode).toBe(401);
+        expect(rejected.body).not.toContain('signature');
+      }
     } finally {await app.close();}
   });
 });

@@ -27,6 +27,8 @@ export function runtimeGateBody(env = process.env) {
     message: 'The MIA backend is not certified for this deployment. No trading, wallet or account action was performed.',
     executionMode: 'PAPER',
     live: 'LOCKED',
+    gateState: 'INERT_503',
+    liveLocked: true,
     commit,
   };
 }

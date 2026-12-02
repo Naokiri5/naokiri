@@ -56,7 +56,7 @@ import { recentAudit, verifyAuditChain } from '../core/audit.js';
 import { activeEngineFence, botStatus, botStatusView } from '../bot/bot.js';
 import { readiness, READINESS_PATHS } from '../ops/readiness.js';
 import { configuredWatchdogKey, observeWatchdogHealth } from '../ops/watchdogHealth.js';
-import { authorizeWatchdogRequest, signWatchdogHealth, WATCHDOG_PATH, WATCHDOG_NONCE_HEADER } from '../ops/watchdogProtocol.js';
+import { authorizeWatchdogRequest, signWatchdogHealth, watchdogRequestCredentials, WATCHDOG_PATH } from '../ops/watchdogProtocol.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
 import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
@@ -163,7 +163,7 @@ export async function routes(app: FastifyInstance) {
     if (!allowsApiOrigin(req.headers, scheme, config.publicOrigin)) return bad(reply, 403, 'browser origin not allowed');
     // The exact GET machine endpoint checks its independent challenge proof before
     // any database read. Never extend this exemption to HEAD, POST or other routes.
-    if (route === WATCHDOG_PATH && req.method === 'GET') return;
+    if (route === WATCHDOG_PATH && req.method === 'GET' && req.raw.url === WATCHDOG_PATH) return;
     if (!publicRoutes.has(route) && !auth.validSession(tokenOf(req)))
       return bad(reply, 401, 'authentication required');
     if (req.method !== 'GET' && !csrfExemptSignIn.has(route) && req.headers['x-mia-csrf'] !== '1')
@@ -214,11 +214,12 @@ export async function routes(app: FastifyInstance) {
   app.get(WATCHDOG_PATH, {exposeHeadRoute:false}, async (req, reply) => {
     reply.header('cache-control','no-store');
     LIMITS.watchdog.take(req.ip, 'watchdog');
-    const key = configuredWatchdogKey(), nonce = req.headers[WATCHDOG_NONCE_HEADER];
+    const key = configuredWatchdogKey();
     if (!key) return bad(reply, 404, 'watchdog unavailable');
-    if (typeof nonce !== 'string' || !await authorizeWatchdogRequest(key, nonce, req.headers.authorization))
+    const credentials = watchdogRequestCredentials(req.method, req.raw.url, req.raw.rawHeaders);
+    if (!credentials || !await authorizeWatchdogRequest(key, credentials.nonce, credentials.authorization))
       return bad(reply, 401, 'watchdog authentication required');
-    const health = observeWatchdogHealth(botStatus, nonce);
+    const health = observeWatchdogHealth(botStatus, credentials.nonce);
     return reply.code(health.ready ? 200 : 503).send(await signWatchdogHealth(key, health));
   });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
