@@ -45,6 +45,11 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents routes a scheduled slot only to the internal Durable Object binding' },
+  { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents deduplicates repeated and reordered schedule deliveries without replacing the incident' },
+  { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents requires two advancing post-failure checkpoints and resets recovery on failure' },
+  { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents records signed readiness with a qualification breach as an unresolved incident' },
+  { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents refuses invalid schedule times and regressing observation clocks without overwriting state' },
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) does not emit a consensus if its durable write is rejected' },
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) refuses to emit a verdict when a successful synchronous write exceeds the commit budget' },
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) requires the exact timely receipt for strong consensus and rejects cross-record or expired receipts' },
