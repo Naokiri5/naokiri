@@ -45,9 +45,15 @@ function signedResult(w: WorkerDef, ctx: WorkerContext, hash: string, taskKey: s
   };
   return { packet, sig: sign(packet) };
 }
+// Only faults attributable to the worker itself count toward quarantine. Capacity and context
+// outcomes (QUEUE_FULL, STALE_CONTEXT, COLD_LANE) still produce no evidence for this pass, but
+// must not accumulate into an owner-only quarantine that halts autonomous PAPER operation.
+const QUARANTINE_REASONS = new Set(['DEADLINE', 'EXCEPTION']);
 function failure(w: WorkerDef, reason: string): WorkerOutcome {
-  const n = (failures.get(w.id) ?? 0) + 1; failures.set(w.id, n);
-  if (!w.mandatory && n >= POOL.quarantineAfterFailures) quarantined.add(w.id);
+  if (QUARANTINE_REASONS.has(reason)) {
+    const n = (failures.get(w.id) ?? 0) + 1; failures.set(w.id, n);
+    if (!w.mandatory && n >= POOL.quarantineAfterFailures) quarantined.add(w.id);
+  }
   bumpStat(w.id, 'failed');
   return { failed: reason, worker_id: w.id };
 }

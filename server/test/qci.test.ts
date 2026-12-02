@@ -4,6 +4,7 @@ import { buildContext } from '../src/market/scanner.js';
 import { runConsensus, validatePacket, aggregate, QCI_POLICY } from '../src/qci/coordinator.js';
 import { dispatch, POOL, quarantined, releaseQuarantine } from '../src/workers/runtime.js';
 import { WORKERS } from '../src/workers/registry.js';
+import { WorkerLaneScheduler } from '../src/workers/laneScheduler.js';
 import { EvidencePacket } from '../src/qci/schemas.js';
 import { sign } from '../src/core/signing.js';
 import { market } from '../src/market/store.js';
@@ -58,6 +59,27 @@ describe('QCI (Part 29)', () => {
       }
       expect(spy).toHaveBeenCalledTimes(POOL.quarantineAfterFailures + 1);
     } finally { spy.mockRestore(); releaseQuarantine('owner', mandatory.id); }
+  });
+
+  it('never quarantines an optional worker for queue saturation, but still quarantines a faulty one', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const optional = WORKERS.find(w => !w.mandatory && w.domain !== 'onchain' && w.policy.computeLane !== 'COLD')!;
+    const saturated = vi.spyOn(WorkerLaneScheduler.prototype, 'schedule').mockImplementation(() => Promise.reject(new Error('QUEUE_FULL')));
+    try {
+      for (let i = 0; i <= POOL.quarantineAfterFailures; i++) {
+        const c = candidate(inst.id, last), ctx = buildContext(c);
+        const rec = await runConsensus(ctx);
+        expect(rec.state).toBe('NO_QUORUM');
+        expect(decide(c, ctx, rec, null, 0).finalDecision).not.toBe('ENTER');
+      }
+      expect(quarantined.has(optional.id)).toBe(false);
+    } finally { saturated.mockRestore(); }
+
+    const faulty = vi.spyOn(optional, 'evaluate').mockImplementation(() => { throw new Error('synthetic fault'); });
+    try {
+      for (let i = 0; i < POOL.quarantineAfterFailures; i++) await dispatch(buildContext(candidate(inst.id, last)));
+      expect(quarantined.has(optional.id)).toBe(true);
+    } finally { faulty.mockRestore(); releaseQuarantine('owner', optional.id); }
   });
 
   it('denies actionable consensus on an abstaining or schema-invalid mandatory worker', async () => {
