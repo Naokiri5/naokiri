@@ -45,6 +45,27 @@ export async function authorizeWatchdogRequest(key: string, nonce: unknown, auth
   return validWatchdogNonce(nonce) && typeof authorization === 'string' &&
     authorization.startsWith('Bearer ') && checkMac(key, authorization.slice(7), requestMessage(nonce));
 }
+
+/** Enforce the exact wire path and unambiguous credentials before any runtime
+ * observation. Node may discard or merge duplicate Authorization headers in
+ * its parsed header map, so inspect raw header pairs instead. This preserves the
+ * v1 nonce challenge protocol; it is not a durable request replay registry. */
+export function watchdogRequestCredentials(method: string, url: string | undefined,
+  rawHeaders: readonly string[]): { nonce: string; authorization: string } | null {
+  if (method !== 'GET' || url !== WATCHDOG_PATH || rawHeaders.length % 2 !== 0) return null;
+  let nonce: string | undefined, authorization: string | undefined;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    const name = rawHeaders[i].toLowerCase(), value = rawHeaders[i + 1];
+    if (name === WATCHDOG_NONCE_HEADER) {
+      if (nonce !== undefined) return null;
+      nonce = value;
+    } else if (name === 'authorization') {
+      if (authorization !== undefined) return null;
+      authorization = value;
+    }
+  }
+  return validWatchdogNonce(nonce) && typeof authorization === 'string' ? { nonce, authorization } : null;
+}
 export async function signWatchdogHealth(key: string, health: WatchdogHealth): Promise<SignedWatchdogHealth> {
   return {health, signature: await mac(key, responseMessage(health))};
 }
@@ -104,7 +125,7 @@ export async function pollWatchdog(url: string, key: string, fetcher: typeof fet
   const nonce = encode(crypto.getRandomValues(new Uint8Array(32)));
   let response: Response;
   try {
-    response = await fetcher(target, {method:'GET', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(5_000),
+    response = await fetcher(target, {method:'GET', redirect:'error', credentials:'omit', cache:'no-store', signal:AbortSignal.timeout(5_000),
       headers:{authorization:'Bearer ' + await watchdogRequestProof(key, nonce), [WATCHDOG_NONCE_HEADER]:nonce, accept:'application/json'}});
   } catch { return unknown('TRANSPORT_FAILED'); }
   try {
@@ -119,4 +140,5 @@ export async function pollWatchdog(url: string, key: string, fetcher: typeof fet
     ];
     return {status:health.ready ? 'HEALTHY' : 'UNHEALTHY', health, qualificationBreaches:breaches, tradingAuthority:false};
   } catch { return unknown('UNVERIFIED_RESPONSE'); }
+  finally { await response.body?.cancel().catch(() => {}); }
 }

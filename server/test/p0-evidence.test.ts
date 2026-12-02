@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { REPO_ROOT } from '../src/config.js';
 import { P0_REQUIRED_TESTS } from '../src/qa/gates.js';
 import { makeP0Manifest, P0_SEEDS, verifyP0Evidence } from '../src/qa/p0Evidence.js';
-import { makePg16Manifest, PG16_REQUIRED_TESTS } from '../src/qa/pg16Evidence.js';
+import { makePg16Manifest, PG16_REQUIRED_SUITE_COUNT, PG16_REQUIRED_TESTS } from '../src/qa/pg16Evidence.js';
 import { verifyEngineeringEvidence } from '../src/qa/engineeringEvidence.js';
 
 const SHA = 'a'.repeat(40);
@@ -64,7 +64,7 @@ describe('three-pass P0 evidence contract', () => {
       startTime: 1_800_000_000_000, success: true,
       numTotalTests: PG16_REQUIRED_TESTS.length, numPassedTests: PG16_REQUIRED_TESTS.length,
       numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
-      numTotalTestSuites: 1, numPassedTestSuites: 1, numFailedTestSuites: 0, numPendingTestSuites: 0,
+      numTotalTestSuites: PG16_REQUIRED_SUITE_COUNT, numPassedTestSuites: PG16_REQUIRED_SUITE_COUNT, numFailedTestSuites: 0, numPendingTestSuites: 0,
       testResults: [{ name: PG16_REQUIRED_TESTS[0].file, status: 'passed',
         assertionResults: PG16_REQUIRED_TESTS.map(ref => ({ fullName: ref.fullName, status: 'passed' })) }],
     };

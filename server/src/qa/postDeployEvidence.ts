@@ -48,19 +48,23 @@ function report(checks: PostDeployCheck[]): PostDeployEvidence {
   return { status: sampledChecksPassed ? 'BLOCKED' : 'FAILED', sampledChecksPassed, checks,
     blockers: [...NOT_ATTESTED], deploymentQualified: false, liveLockVerified: false, tradingAuthority: false };
 }
-function validatedOrigin(config: PostDeployConfig): string | null {
+function httpsOrigin(origin: string): string | null {
   try {
-    const target = new URL(config.origin);
+    const target = new URL(origin);
     if (target.protocol !== 'https:' || target.username || target.password || target.pathname !== '/' ||
-      target.search || target.hash || !validWatchdogKey(config.watchdogKey) ||
-      !/^\d+\.\d+\.\d+$/.test(config.expectedVersion) || !Number.isSafeInteger(config.expectedSchema) ||
-      config.expectedSchema < 1) return null;
+      target.search || target.hash) return null;
     return target.origin;
   } catch { return null; }
 }
 
+function validatedOrigin(config: PostDeployConfig): string | null {
+  if (!validWatchdogKey(config.watchdogKey) || !/^\d+\.\d+\.\d+$/.test(config.expectedVersion) ||
+    !Number.isSafeInteger(config.expectedSchema) || config.expectedSchema < 1) return null;
+  return httpsOrigin(config.origin);
+}
+
 async function sampleJson(fetcher: typeof fetch, origin: string, path: string, expectedStatus: number,
-  validate: (value: unknown) => boolean, machineHeaders?: Record<string, string>): Promise<boolean> {
+  validate: (value: unknown, headers: Headers) => boolean, machineHeaders?: Record<string, string>): Promise<boolean> {
   let response: Response | undefined;
   try {
     response = await fetcher(new URL(path, origin), {
@@ -68,7 +72,7 @@ async function sampleJson(fetcher: typeof fetch, origin: string, path: string, e
       signal: AbortSignal.timeout(5_000), headers: { accept: 'application/json', ...machineHeaders },
     });
     if (response.redirected || response.status !== expectedStatus) return false;
-    return validate(await boundedJson(response));
+    return validate(await boundedJson(response), response.headers);
   } catch {
     return false; // Never echo a remote body, URL, proof or network exception.
   } finally {
@@ -130,4 +134,37 @@ export async function verifyPostDeploy(config: PostDeployConfig, fetcher: typeof
   const observation = await pollWatchdog(new URL(WATCHDOG_PATH, origin).href, config.watchdogKey, fetcher, clock);
   push('SIGNED_WATCHDOG_SAMPLE', observation.status === 'HEALTHY' && observation.qualificationBreaches.length === 0);
   return report(checks);
+}
+
+/** Credential-free staging observation of the canonical static Vercel gate.
+ * Matching a declared revision is not cryptographic deployment attestation.
+ * Never send watchdog credentials to a runtime that has no durable nonce store. */
+export async function verifyInertPostDeploy(originInput: string, expectedCommit: string,
+  fetcher: typeof fetch = fetch) {
+  const origin = httpsOrigin(originInput);
+  const valid = origin !== null && /^[a-f0-9]{40}$/.test(expectedCommit);
+  const paths = ['/api', '/api/health', '/api/ready', '/api/stream', ...ownerRoutes, WATCHDOG_PATH];
+  const samples = valid && origin ? await Promise.all(paths.map(async path => ({
+    path, passed: await sampleJson(fetcher, origin, path, 503, (raw, headers) =>
+      exactRecord(raw, ['ok', 'status', 'error', 'message', 'executionMode', 'live', 'gateState', 'liveLocked', 'commit']) &&
+      raw.ok === false && raw.status === 'runtime_not_certified' &&
+      typeof raw.error === 'string' && typeof raw.message === 'string' &&
+      raw.executionMode === 'PAPER' && raw.live === 'LOCKED' && raw.gateState === 'INERT_503' &&
+      raw.liveLocked === true && raw.commit === expectedCommit &&
+      (headers.get('cache-control') ?? '').split(',').some(value => value.trim().toLowerCase() === 'no-store')),
+  }))) : [];
+  const sampledChecksPassed = valid && samples.length === paths.length && samples.every(sample => sample.passed);
+  return {
+    status: sampledChecksPassed ? 'BLOCKED' as const : 'FAILED' as const,
+    kind: 'INERT_GATE_OBSERVATION' as const,
+    sampledChecksPassed,
+    declaredCommit: sampledChecksPassed ? expectedCommit : null,
+    unsignedGateObserved: sampledChecksPassed,
+    samples,
+    signedWatchdogVerified: false as const,
+    deploymentQualified: false as const,
+    liveLockVerified: false as const,
+    tradingAuthority: false as const,
+    blockers: ['SIGNED_WATCHDOG_UNAVAILABLE_WHILE_INERT', ...NOT_ATTESTED],
+  };
 }

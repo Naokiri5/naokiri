@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { verifyPostDeploy, type PostDeployConfig } from '../src/qa/postDeployEvidence.js';
+import { verifyInertPostDeploy, verifyPostDeploy, type PostDeployConfig } from '../src/qa/postDeployEvidence.js';
 import { authorizeWatchdogRequest, signWatchdogHealth, WATCHDOG_NONCE_HEADER, WATCHDOG_PATH,
   WATCHDOG_SCHEMA, type WatchdogHealth } from '../src/ops/watchdogProtocol.js';
 
@@ -184,5 +184,63 @@ describe('post-deploy diagnostic against canonical Fastify routes', () => {
       vi.unstubAllEnvs();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('credential-free inert preview observation', () => {
+  const sha = 'e'.repeat(40);
+  const inert = { ok: false, status: 'runtime_not_certified', error: 'not available',
+    message: 'No action performed', executionMode: 'PAPER', live: 'LOCKED',
+    gateState: 'INERT_503', liveLocked: true, commit: sha };
+  const paths = ['/api', '/api/health', '/api/ready', '/api/stream', ...ownerRoutes, WATCHDOG_PATH];
+  function sample(patch?: (path: string) => Response | undefined) {
+    const seen: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(input.toString());
+      expect(url.origin).toBe(config.origin);
+      expect(init).toMatchObject({ method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error' });
+      const headers = new Headers(init?.headers);
+      expect([...headers.keys()]).toEqual(['accept']);
+      seen.push(url.pathname);
+      return patch?.(url.pathname) ?? Response.json(inert, { status: 503, headers: { 'cache-control': 'no-store, max-age=0' } });
+    };
+    return { fetcher, seen };
+  }
+
+  it('observes exact declared SHA and nine uncacheable 503 responses without authenticating or certifying runtime', async () => {
+    const { fetcher, seen } = sample();
+    const result = await verifyInertPostDeploy(config.origin, sha, fetcher);
+    expect(seen.sort()).toEqual(paths.sort());
+    expect(result).toMatchObject({ status: 'BLOCKED', sampledChecksPassed: true, declaredCommit: sha,
+      unsignedGateObserved: true, signedWatchdogVerified: false, deploymentQualified: false,
+      liveLockVerified: false, tradingAuthority: false,
+      blockers: expect.arrayContaining(['SIGNED_WATCHDOG_UNAVAILABLE_WHILE_INERT', 'EXACT_DEPLOYMENT_REVISION_UNVERIFIED']) });
+  });
+
+  it('rejects a missing/mismatched SHA, stale/cached, contradictory, successful, or non-JSON response', async () => {
+    const response = (body: unknown, cc = 'no-store', status = 503) => Response.json(body, {
+      status, headers: { 'cache-control': cc },
+    });
+    for (const wrong of [
+      response({ ...inert, commit: null }), response({ ...inert, commit: 'f'.repeat(40) }),
+      response({ ...inert, liveLocked: false }), response({ ...inert, executionMode: 'LIVE' }),
+      response(inert, 'public, max-age=3600'), response(inert, 'no-store', 200),
+      new Response('<html>Sign in</html>', { status: 503, headers: { 'content-type': 'text/html' } }),
+    ]) {
+      const { fetcher } = sample(path => path === WATCHDOG_PATH ? wrong : undefined);
+      expect(await verifyInertPostDeploy(config.origin, sha, fetcher)).toMatchObject({
+        status: 'FAILED', sampledChecksPassed: false, declaredCommit: null, unsignedGateObserved: false,
+        signedWatchdogVerified: false, tradingAuthority: false,
+      });
+    }
+  });
+
+  it('rejects malformed configuration before sending requests', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    for (const [origin, commit] of [['http://mia.example', sha], ['https://mia.example/private', sha],
+      ['https://a:b@mia.example', sha], [config.origin, 'main']]) {
+      expect(await verifyInertPostDeploy(origin, commit, fetcher)).toMatchObject({ status: 'FAILED', samples: [] });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });
