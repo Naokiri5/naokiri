@@ -266,26 +266,32 @@ For signal handling, lease-safe drain, and three-pass offline P0 evidence, see [
 
 ### Canonical Vercel build configuration (inert, fail-closed)
 
-`vercel.json` makes the canonical `miaai` project build the real application from the monorepo root:
-`npm ci`, then `npm run build` (web **and** the compiled server, so every deployment proves the exact commit
-compiles), serving `web/dist` with an SPA fallback that never captures `/api`. Every `/api/*` request,
-including `/api/stream`, is rewritten to `api/runtime-gate.mjs`, a self-contained function that returns an
-uncacheable `503 runtime_not_certified` (PAPER, LIVE locked) and never imports the server, reads
-credentials, touches storage or calls a provider. It is a deployable placeholder, not a backend: sign-in,
-portfolio and Autopilot stay unavailable on Vercel until the runtime gate below is passed, and the
-`server/src/config.ts` serverless refusal is unchanged. The file declares no schedules, functions into
-`server/`, or environment values. `npm run verify:infrastructure` runs `scripts/vercel-config.test.mjs`
-to keep these properties.
+The `miaai` project's Root Directory is `web`, so its configuration lives in `web/vercel.json` and its only
+function in `web/api/` (a repository-root `vercel.json` would be silently ignored). It builds the real
+application from the monorepo root: `cd .. && npm ci`, then `cd .. && npm run build` (web **and** the
+compiled server, so every deployment proves the exact commit compiles), serving `web/dist` with an SPA
+fallback that never captures `/api`. Every `/api/*` request, including `/api/stream`, is rewritten to
+`web/api/runtime-gate.mjs`, a self-contained function that returns an uncacheable
+`503 runtime_not_certified` (PAPER, LIVE locked) and never imports the server, reads credentials, touches
+storage or calls a provider. It is a deployable placeholder, not a backend: sign-in, portfolio and Autopilot
+stay unavailable on Vercel until the runtime gate above is passed, and the `server/src/config.ts`
+serverless refusal is unchanged. The file declares no schedules, functions into `server/`, or environment
+values. `npm run verify:infrastructure` runs `scripts/vercel-config.test.mjs` to keep these properties.
+Because Fastify does not serve the static app on Vercel, `web/vercel.json` also sends the browser CSP; a server
+test (`server/test/vercel-static-csp.test.ts`) keeps it identical to the server's Privy-enabled
+`contentSecurityPolicy()`. Missing `/assets/*` files return 404 instead of the SPA shell, and `index.html` is
+served `no-cache`.
 
-`vercel.json` sets `ignoreCommand` to the verified helper below. A repository `ignoreCommand` takes
-precedence over the dashboard setting, which (2026-12-02) cancelled every `miaai` deployment, including
-code changes. With this file, code changes build; only verified documentation-only previews skip. A
-successful preview build is not cutover: DNS, production promotion, Privy origin changes and Railway
-retirement still need separate owner approval.
+`web/vercel.json` sets `ignoreCommand` to the verified helper below. A configuration-file `ignoreCommand`
+takes precedence over the dashboard setting, which (2026-12-02) cancelled every `miaai` deployment,
+including code changes. With this file, code changes build; only verified documentation-only previews
+skip. A successful preview build is not cutover: DNS, production promotion, Privy origin changes and
+Railway retirement still need separate owner approval. The duplicate `naokiri` and `naokiri-server`
+projects are unchanged and stay inert until approved retirement.
 
 ### Preview-only ignored build helper
 
-`scripts/vercel-ignore-build.sh` is offline-tested and wired through `vercel.json`.
+`scripts/vercel-ignore-build.sh` is offline-tested and wired through `web/vercel.json`.
 It returns **1 (build)** for production, unknown environments,
 manual/redeploy ambiguity, missing/mismatched commit identities, shallow or
 diverged history and any non-documentation change. It returns **0 (skip)** only

@@ -22,6 +22,8 @@ export function runtimeGateBody(env = process.env) {
   return {
     ok: false,
     status: 'runtime_not_certified',
+    // `error` is the field the MIA client displays (web/src/api.ts); keep it human-readable.
+    error: 'MIA is not available on this deployment yet: the trading backend has not been certified here.',
     message: 'The MIA backend is not certified for this deployment. No trading, wallet or account action was performed.',
     executionMode: 'PAPER',
     live: 'LOCKED',
