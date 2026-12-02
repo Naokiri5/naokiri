@@ -245,7 +245,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
   try {
     await page.goto('/app');
     await firstStarted;
-    const session = page.getByRole('region', { name: 'MIA Autopilot' });
+    const session = page.getByRole('region', { name: 'Trading session' });
     const soak = session.getByRole('region', { name: 'Prospective PAPER soak' });
     await expect(soak).toContainText('Waiting for telemetry');
     await session.getByText('Session readiness checklist').click();
