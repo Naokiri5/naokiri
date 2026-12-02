@@ -2,6 +2,9 @@ import { CONSENSUS_VALIDITY_MS, SignedPacket, type EvidencePacket, type Consensu
 import { verify } from '../core/signing.js';
 import { DOMAINS, REQUIRED_DOMAINS, WORKERS } from '../workers/registry.js';
 import { dispatch, flushWorkerStats, isApplicable } from '../workers/runtime.js';
+import { workerTaskKey, workerTaskBinding } from '../workers/taskPolicy.js';
+import { freezeWorkerContext, workerContextHash } from '../market/workerContext.js';
+import { QUALITY_LIMITS } from '../market/quality.js';
 import { challengePanel } from './challenge.js';
 import { discountSupport, storedSupportDiscounts } from './supportDiscount.js';
 import type { WorkerContext } from '../workers/types.js';
@@ -17,9 +20,12 @@ import { commitConsensus } from './committedEvidence.js';
  *  - any veto ⇒ VETOED; critical challenge ⇒ VETOED; timeouts are ABSTAIN.
  * Thresholds are research defaults, NOT calibrated — labeled as such in every record.
  */
-export const QCI_POLICY = { supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: CONSENSUS_VALIDITY_MS };
-export const DOMAIN_WEIGHTS: Record<string, number> = { trend: 0.16, momentum: 0.1, volatility: 0.08, flow: 0.1, liquidity: 0.12, structure: 0.1, regime: 0.1, news: 0.06, onchain: 0.04, risk: 0.08, execution: 0.06 };
-const COORDINATOR_VERSION = 'qci-coordinator@1.4.0';
+export const QCI_POLICY = Object.freeze({ supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: CONSENSUS_VALIDITY_MS, minPredictiveGroups: 2, minPredictiveDomains: 2 });
+export const OPPOSITION_DOMAIN_WEIGHTS: Readonly<Record<string, number>> = Object.freeze({ trend: 0.16, momentum: 0.1, volatility: 0.08, flow: 0.1, liquidity: 0.12, structure: 0.1, regime: 0.1, news: 0.06, onchain: 0.04, risk: 0.08, execution: 0.06 });
+export const DOMAIN_WEIGHTS: Readonly<Record<string, number>> = Object.freeze({ ...OPPOSITION_DOMAIN_WEIGHTS, risk: 0, execution: 0 });
+const COORDINATOR_VERSION = 'qci-coordinator@1.5.0';
+const workerById = new Map(WORKERS.map(w => [w.id, w]));
+const predictiveDomain = (domain: string) => domain !== 'risk' && domain !== 'execution';
 const seen = new Set<string>(); // replay protection
 const SEEN_MAX = 200_000;
 
@@ -32,6 +38,11 @@ export function validatePacket(raw: unknown, candidateId: string, nowTs = Date.n
   if (!Number.isSafeInteger(nowTs) || nowTs <= 0 || !Number.isSafeInteger(analyzedAt) || analyzedAt <= 0) return 'EVIDENCE_CLOCK_INVALID';
   if (analyzedAt > nowTs) return 'EVIDENCE_FUTURE';
   if (nowTs - analyzedAt >= QCI_POLICY.validityMs) return 'EVIDENCE_EXPIRED';
+  if (p.data.packet.expires_at !== undefined) {
+    const expires = Date.parse(p.data.packet.expires_at);
+    if (!Number.isSafeInteger(expires) || expires <= analyzedAt || expires - analyzedAt > QCI_POLICY.validityMs) return 'EVIDENCE_CLOCK_INVALID';
+    if (nowTs >= expires) return 'EVIDENCE_EXPIRED';
+  }
   if (seen.has(p.data.packet.packet_id)) return 'REPLAY';
   seen.add(p.data.packet.packet_id); if (seen.size > SEEN_MAX) seen.clear();
   return p.data.packet;
@@ -44,15 +55,24 @@ export function aggregate(packets: EvidencePacket[], applicableDomains: Set<stri
     const g = d.get(p.dependency_group) ?? []; g.push(p); d.set(p.dependency_group, g);
   }
   let ws = 0, wo = 0, wTotal = 0; let groups = 0;
+  const supportingGroups = new Set<string>(), supportingDomains = new Set<string>();
+  const isPredictive = (p: EvidencePacket) => predictiveDomain(p.evidence_domain) &&
+    (p.evidence_class === 'PREDICTIVE' || (p.evidence_class === undefined && workerById.get(p.worker_id)?.capability !== 'CONSTANT_RULE' && workerById.get(p.worker_id)?.capability !== 'PROVIDER_BLOCKED'));
   const domains: ConsensusRecord['domains'] = [];
   for (const dom of DOMAINS) {
     if (!applicableDomains.has(dom)) continue;
-    const weight = DOMAIN_WEIGHTS[dom]; wTotal += weight;
+    const weight = OPPOSITION_DOMAIN_WEIGHTS[dom]; wTotal += weight;
     const gm: Map<string, EvidencePacket[]> = byDomain.get(dom) ?? new Map();
     let s = 0, o = 0, a = 0; const groupScores: number[] = []; const opposingFractions: number[] = [];
-    for (const ps of gm.values()) {
+    for (const [group, ps] of gm) {
       groups++;
-      const voting = ps.filter((p) => p.stance !== 'ABSTAIN');
+      // Policy checks are still mandatory and their dissent is retained, but
+      // a passing risk/execution rule is not independent predictive evidence.
+      const voting = ps.filter(p => p.stance === 'OPPOSE' || (p.stance === 'SUPPORT' && isPredictive(p)));
+      const predictive = ps.filter(p => isPredictive(p) && p.stance !== 'ABSTAIN');
+      if (predictive.filter(p => p.stance === 'SUPPORT').length > predictive.length / 2) {
+        supportingGroups.add(group); supportingDomains.add(dom);
+      }
       s += ps.filter((p) => p.stance === 'SUPPORT').length; o += ps.filter((p) => p.stance === 'OPPOSE').length; a += ps.filter((p) => p.stance === 'ABSTAIN').length;
       if (voting.length) {
         const oppose = voting.filter(p => p.stance === 'OPPOSE').length / voting.length;
@@ -65,16 +85,23 @@ export function aggregate(packets: EvidencePacket[], applicableDomains: Set<stri
       // Keep the incumbent net-positive support (never increase conviction).
       // Dissent is independently capped at the same domain weight: correlated
       // SUPPORT packets cannot erase an opposing group or mixed group.
-      ws += weight * Math.max(0, score);
+      if (predictiveDomain(dom)) ws += weight * Math.max(0, score);
       wo += weight * opposingFractions.reduce((sum, fraction) => sum + fraction, 0) / opposingFractions.length;
     }
-    domains.push({ domain: dom, groups: gm.size, support: s, oppose: o, abstain: a, score, weight, required: REQUIRED_DOMAINS.includes(dom as any) });
+    domains.push({ domain: dom, groups: gm.size, support: s, oppose: o, abstain: a, score, weight: predictiveDomain(dom) ? weight : 0, required: REQUIRED_DOMAINS.includes(dom as any) });
   }
-  return { domains, weightedSupport: wTotal ? ws / wTotal : 0, weightedOpposition: wTotal ? wo / wTotal : 0, groups };
+  // Do not magnify conviction by omitting an absent domain. Preserve the
+  // incumbent full CEX denominator (including risk/execution budget).
+  const fullCexWeight = DOMAINS.filter(d => d !== 'onchain').reduce((sum, d) => sum + OPPOSITION_DOMAIN_WEIGHTS[d], 0);
+  wTotal = Math.max(fullCexWeight, wTotal);
+  return { domains, weightedSupport: ws / wTotal, weightedOpposition: wo / wTotal, groups,
+    predictiveGroups: supportingGroups.size, predictiveDomains: supportingDomains.size };
 }
 
-export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord> {
+export async function runConsensus(input: WorkerContext): Promise<ConsensusRecord> {
   const t0 = performance.now();
+  const ctx = freezeWorkerContext(input);
+  const contextHash = workerContextHash(ctx);
   const { eligible, quarantined, results } = await dispatch(ctx);
   const created = Date.now();
   const expected = new Map(WORKERS.filter(w => isApplicable(w, ctx)).map(w => [w.id, w]));
@@ -89,7 +116,16 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
     const w = expected.get(v.worker_id);
     if (!w || v.worker_version !== w.version || v.evidence_domain !== w.domain || v.dependency_group !== w.dependencyGroup ||
         v.instrument_id !== ctx.candidate.instrumentId || v.event_id !== ctx.candidate.eventId ||
-        v.venue_or_chain !== ctx.candidate.venue || v.trace_id !== ctx.candidate.traceId || responded.has(w.id)) {
+        v.venue_or_chain !== ctx.candidate.venue || v.trace_id !== ctx.candidate.traceId || responded.has(w.id) ||
+        v.context_hash !== contextHash || v.task_key !== workerTaskKey(w, ctx, contextHash) ||
+        v.policy_version !== w.policy.policyVersion || !v.evidence_class ||
+        !w.policy.allowedEvidenceClasses.includes(v.evidence_class) ||
+        v.source_ids.length !== w.sourceIds.length || v.source_ids.some((source, i) => source !== w.sourceIds[i]) ||
+        v.expires_at === undefined || Date.parse(v.expires_at) - Date.parse(v.analysis_timestamp) > w.policy.maxEvidenceAgeMs ||
+        Date.parse(v.expires_at) > ctx.candidate.createdAt + w.policy.maxEvidenceAgeMs ||
+        (v.veto && (!w.canVeto || v.stance !== 'OPPOSE' || v.evidence_class !== 'SAFETY_VETO')) ||
+        (v.evidence_class === 'SAFETY_VETO' && !v.veto) ||
+        (w.capability === 'PROVIDER_BLOCKED' && v.stance !== 'ABSTAIN')) {
       rejected++; continue;
     }
     responded.add(w.id);
@@ -105,21 +141,36 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
   const vetoes = packets.filter((p) => p.veto).map((p) => ({ worker_id: p.worker_id, reasons: p.reason_codes }));
   const missingRequired = agg.domains.filter((d) => d.required && (d.support + d.oppose) === 0).map((d) => d.domain);
   const decisive = new Set(packets.filter(p => p.stance !== 'ABSTAIN').map(p => p.worker_id));
-  const missingMandatory = [...expected.values()].filter(w => w.mandatory && !decisive.has(w.id))
+  const missingMandatory = [...expected.values()].filter(w => workerTaskBinding(w, ctx) === 'MANDATORY' && !decisive.has(w.id))
     .map(w => `mandatory worker without decisive evidence: ${w.id}`);
-  const missing = [...missingMandatory, ...missingRequired.map((d) => `required domain without evidence: ${d}`), ...agg.domains.filter((d) => !d.required && d.score == null).map((d) => `no evidence: ${d.domain}`)];
+  const mandatoryOpposition = packets.filter(p => p.stance === 'OPPOSE' && expected.get(p.worker_id)?.mandatory)
+    .map(p => `mandatory worker opposing entry: ${p.worker_id}`);
+  const lacksIndependentSupport = agg.predictiveGroups < QCI_POLICY.minPredictiveGroups ||
+    agg.predictiveDomains < QCI_POLICY.minPredictiveDomains;
+  const elapsed = created - ctx.candidate.createdAt;
+  const freshAtConsensus = (age: number | null, max: number) =>
+    age !== null && Number.isFinite(age) && age >= 0 && Number.isSafeInteger(elapsed) &&
+    elapsed >= 0 && age + elapsed <= max;
+  const staleContext = !freshAtConsensus(ctx.quality.quoteAgeMs, QUALITY_LIMITS.maxQuoteAgeMs) ||
+    !freshAtConsensus(ctx.quality.bookAgeMs, QUALITY_LIMITS.maxBookAgeMs);
+  const missing = [...(staleContext ? ['snapshot quote or book expired before consensus'] : []), ...missingMandatory, ...mandatoryOpposition, ...missingRequired.map((d) => `required domain without evidence: ${d}`), ...agg.domains.filter((d) => !d.required && d.score == null).map((d) => `no evidence: ${d.domain}`)];
   const reasons: string[] = [];
   let state: ConsensusState;
   const criticalChallenges = challenge.filter((c) => c.critical);
-  const respRatio = (eligible - quarantined) ? (packets.length) / (eligible - quarantined) : 0;
+  // A quarantined optional worker is missing, not a smaller quorum target.
+  // Disabled-provider diagnostic abstentions are not a response to a real task.
+  const activeExpected = [...expected.values()].filter(w => w.capability !== 'PROVIDER_BLOCKED').length;
+  const respRatio = activeExpected ? packets.filter(p => expected.get(p.worker_id)?.capability !== 'PROVIDER_BLOCKED').length / activeExpected : 0;
   if (vetoes.length || criticalChallenges.length) {
     state = 'VETOED';
     vetoes.forEach((v) => reasons.push(`VETO ${v.worker_id}: ${v.reasons.join('; ')}`));
     criticalChallenges.forEach((c) => reasons.push(`CRITICAL ${c.reviewer}: ${c.findings.join('; ')}`));
-  } else if (respRatio < QCI_POLICY.minResponseRatio || missingRequired.length || missingMandatory.length) {
+  } else if (respRatio < QCI_POLICY.minResponseRatio || missingRequired.length || missingMandatory.length || mandatoryOpposition.length || lacksIndependentSupport || staleContext) {
     state = 'NO_QUORUM';
     if (respRatio < QCI_POLICY.minResponseRatio) reasons.push(`response ratio ${(respRatio * 100).toFixed(0)}% < ${QCI_POLICY.minResponseRatio * 100}%`);
-    reasons.push(...missingMandatory);
+    reasons.push(...missingMandatory, ...mandatoryOpposition);
+    if (lacksIndependentSupport) reasons.push('insufficient independent predictive support');
+    if (staleContext) reasons.push('snapshot quote or book expired before consensus');
     missingRequired.forEach((d) => reasons.push(`required domain ${d} has no non-abstaining evidence`));
   } else if (agg.weightedSupport >= QCI_POLICY.supportThreshold && agg.weightedOpposition <= QCI_POLICY.maxOpposition) {
     state = 'STRONG_CONSENSUS';
@@ -133,12 +184,12 @@ export async function runConsensus(ctx: WorkerContext): Promise<ConsensusRecord>
   flushWorkerStats();
   // Do not extend a packet's evidence lifetime merely by aggregating it in a new record.
   const expires = packets.reduce((earliest, p) => Math.min(earliest,
-    Date.parse(p.analysis_timestamp) + QCI_POLICY.validityMs), created + QCI_POLICY.validityMs);
+    p.expires_at ? Date.parse(p.expires_at) : Date.parse(p.analysis_timestamp) + QCI_POLICY.validityMs), created + QCI_POLICY.validityMs);
   const rec: ConsensusRecord = {
     schema_version: '1.0', consensus_id: uid('qci'), candidate_id: ctx.candidate.id, event_id: ctx.candidate.eventId, instrument_id: ctx.candidate.instrumentId,
-    strategy_id: ctx.candidate.strategyId, strategy_version: ctx.candidate.strategyVersion,
+    strategy_id: ctx.candidate.strategyId, strategy_version: ctx.candidate.strategyVersion, context_hash: contextHash,
     ...(ctx.memorySnapshotId ? { memory_snapshot_id: ctx.memorySnapshotId } : {}), state, reason_codes: reasons, created_at: iso(created), expires_at: iso(expires), analysis_ms: Math.round(ms * 100) / 100,
-    method: { id: 'domain-capped-weighted-v3', support_threshold: QCI_POLICY.supportThreshold, max_opposition: QCI_POLICY.maxOpposition, min_response_ratio: QCI_POLICY.minResponseRatio, calibration: 'NOT_CALIBRATED' },
+    method: { id: 'domain-capped-weighted-v4', support_threshold: QCI_POLICY.supportThreshold, max_opposition: QCI_POLICY.maxOpposition, min_response_ratio: QCI_POLICY.minResponseRatio, calibration: 'NOT_CALIBRATED' },
     workers: { eligible, responding, abstaining, failed, quarantined, rejected_packets: rejected },
     domains: agg.domains, dependency_groups: agg.groups, weighted_support: round3(agg.weightedSupport), weighted_opposition: round3(agg.weightedOpposition),
     vetoes, challenge, support_discounts: discounted, missing_inputs: missing, coordinator_version: COORDINATOR_VERSION, trace_id: ctx.candidate.traceId,

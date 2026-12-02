@@ -14,6 +14,9 @@ export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'denies unresolved orders in the same consistent rehearsal reconciliation without modifying them',
   'serializes eight competing exact cash withdrawals on eight real PostgreSQL connections',
   'reconciles lost commit acknowledgement exactly once through an independent connection',
+  'rolls back a lane completion when its locked lease expires while waiting on a domain row',
+  'preserves one canonical client order identity under competing writes and unresolved reconciliation',
+  'does not replay a consumed lane dispatch after a lost commit acknowledgement',
 ].map(title => ({ file: 'server/test/postgres-distributed.test.ts',
   fullName: `distributed PostgreSQL rehearsal (two independent connections) ${title}` }));
 

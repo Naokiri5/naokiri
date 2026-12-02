@@ -100,7 +100,7 @@ describe('QCI (Part 29)', () => {
     if (!good || 'failed' in good) throw new Error('missing signed fixture');
     const now = Date.parse(good.packet.analysis_timestamp);
     const signedAt = (at: number, packetId: string) => {
-      const packet = { ...good.packet, packet_id: packetId, analysis_timestamp: new Date(at).toISOString() };
+      const packet = { ...good.packet, packet_id: packetId, analysis_timestamp: new Date(at).toISOString(), expires_at: new Date(at + QCI_POLICY.validityMs).toISOString() };
       return { packet, sig: sign(packet) };
     };
     const future = signedAt(now + 1, 'ev_future_test');
@@ -125,13 +125,120 @@ describe('QCI (Part 29)', () => {
       ({ evidence_domain: 'trend', dependency_group, stance }) as EvidencePacket;
     const domains = new Set(['trend']);
     const mixed = aggregate([packet('a', 'SUPPORT'), packet('b', 'SUPPORT'), packet('c', 'SUPPORT'), packet('d', 'OPPOSE')], domains);
-    expect(mixed.weightedSupport).toBeCloseTo(0.5);
-    expect(mixed.weightedOpposition).toBeCloseTo(0.25);
+    expect(mixed.weightedSupport).toBeCloseTo(0.5 * 0.16 / 0.96);
+    expect(mixed.weightedOpposition).toBeCloseTo(0.25 * 0.16 / 0.96);
     const same = aggregate([packet('a', 'SUPPORT'), packet('a', 'OPPOSE')], domains);
     expect(same.weightedSupport).toBe(0);
-    expect(same.weightedOpposition).toBeCloseTo(0.5);
-    expect(aggregate(Array.from({ length: 30 }, () => packet('a', 'SUPPORT')), domains).weightedSupport).toBe(1);
+    expect(same.weightedOpposition).toBeCloseTo(0.5 * 0.16 / 0.96);
+    expect(aggregate(Array.from({ length: 30 }, () => packet('a', 'SUPPORT')), domains).weightedSupport).toBeCloseTo(0.16 / 0.96);
   });
+  it('excludes policy support and requires independent predictive groups and domains', () => {
+    const pkt = (evidence_domain: string, dependency_group: string, stance: string, evidence_class = 'PREDICTIVE') =>
+      ({ evidence_domain, dependency_group, stance, evidence_class }) as EvidencePacket;
+    const domains = new Set(['trend', 'momentum', 'risk', 'execution']);
+    const base = [pkt('trend', 'shared', 'SUPPORT'), pkt('momentum', 'shared', 'SUPPORT')];
+    const a = aggregate(base, domains);
+    expect(a.predictiveGroups).toBe(1);
+    expect(a.predictiveDomains).toBe(2);
+    const policy = aggregate([...base, pkt('risk', 'policy', 'SUPPORT', 'POLICY'),
+      pkt('execution', 'policy2', 'SUPPORT', 'POLICY')], domains);
+    expect(policy.weightedSupport).toBe(a.weightedSupport);
+    expect(policy.predictiveGroups).toBe(1);
+    const adverse = aggregate([...base, pkt('risk', 'policy', 'OPPOSE', 'SAFETY_VETO')], domains);
+    expect(adverse.weightedOpposition).toBeGreaterThan(policy.weightedOpposition);
+    expect(aggregate([...base, pkt('momentum', 'independent', 'SUPPORT')], domains).predictiveGroups).toBe(2);
+  });
+
+  it('rejects opposing mandatory evidence even when a signed worker does not veto', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const mandatory = WORKERS.find(w => w.mandatory && !w.canVeto)!;
+    const spy = vi.spyOn(mandatory, 'evaluate').mockReturnValue({ stance: 'OPPOSE', features: {}, reasons: ['adverse fixture'] });
+    try {
+      const rec = await runConsensus(buildContext(candidate(inst.id, last)));
+      expect(rec.state).not.toBe('STRONG_CONSENSUS');
+      expect(rec.missing_inputs).toContain(`mandatory worker opposing entry: ${mandatory.id}`);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('does not schedule blocked providers and does not treat quarantine as a smaller quorum', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const provider = WORKERS.find(w => w.capability === 'PROVIDER_BLOCKED' && w.domain === 'news')!;
+    const spy = vi.spyOn(provider, 'evaluate');
+    const optional = WORKERS.filter(w => !w.mandatory && w.capability !== 'PROVIDER_BLOCKED');
+    try {
+      const result = await dispatch(buildContext(candidate(inst.id, last)));
+      const diagnostic = result.results.find(r => !('failed' in r) && r.packet.worker_id === provider.id);
+      expect(diagnostic).toMatchObject({ packet: { stance: 'ABSTAIN', reason_codes: ['PROVIDER_BLOCKED'] } });
+      expect(spy).not.toHaveBeenCalled();
+      for (const w of optional) quarantined.add(w.id);
+      const rec = await runConsensus(buildContext(candidate(inst.id, last)));
+      expect(rec.state).not.toBe('STRONG_CONSENSUS');
+      expect(rec.reason_codes.some(r => r.startsWith('response ratio')) || rec.state === 'VETOED').toBe(true);
+    } finally {
+      spy.mockRestore();
+      for (const w of optional) releaseQuarantine('owner', w.id);
+    }
+  });
+
+  it('deduplicates concurrent identical work and signs the bounded context identity', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    const worker = WORKERS.find(w => w.mandatory)!;
+    const spy = vi.spyOn(worker, 'evaluate');
+    try {
+      const [a, b] = await Promise.all([dispatch(ctx), dispatch(ctx)]);
+      expect(spy).toHaveBeenCalledTimes(1);
+      const packet = (result: typeof a) => result.results.find(r => !('failed' in r) && r.packet.worker_id === worker.id);
+      expect(packet(a)).toEqual(packet(b));
+      const first = packet(a);
+      if (!first || 'failed' in first) throw new Error('missing packet');
+      expect(first.packet.context_hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(first.packet.task_key).toMatch(/^[a-f0-9]{64}$/);
+      expect(Date.parse(first.packet.expires_at!)).toBe(ctx.candidate.createdAt + worker.policy.maxEvidenceAgeMs);
+      const next = packet(await dispatch(ctx));
+      expect(next).toMatchObject({ packet: { task_key: first.packet.task_key } });
+      if (!next || 'failed' in next) throw new Error('missing new packet');
+      expect(next.packet.packet_id).not.toBe(first.packet.packet_id);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('does not refresh source age by finishing queued analysis later than its captured evidence', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    ctx.candidate.createdAt -= 61_000;
+    const rec = await runConsensus(ctx);
+    expect(rec.state).not.toBe('STRONG_CONSENSUS');
+    expect(rec.missing_inputs).toContain('snapshot quote or book expired before consensus');
+    const stored = get<{ record: string }>('SELECT record FROM consensus_records WHERE id=?', rec.consensus_id)!;
+    const packets: EvidencePacket[] = JSON.parse(stored.record).packets;
+    expect(packets.length).toBeGreaterThan(0);
+    expect(packets.every(p => p.source_freshness_ms !== null && p.source_freshness_ms >= 61_000)).toBe(true);
+  });
+
+  it('discards a synchronous mandatory evaluator result that completes after its compute budget', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    const worker = WORKERS.find(w => w.mandatory)!;
+    const original = worker.evaluate;
+    const clock = performance.now.bind(performance);
+    let late = false;
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => {
+      if (late) { late = false; return clock() + worker.policy.computeBudgetMs + 1; }
+      return clock();
+    });
+    const spy = vi.spyOn(worker, 'evaluate').mockImplementation(c => {
+      const result = original(c);
+      late = true;
+      return result;
+    });
+    try {
+      const rec = await runConsensus(ctx);
+      expect(rec.state).not.toBe('STRONG_CONSENSUS');
+      expect(rec.missing_inputs).toContain(`mandatory worker without decisive evidence: ${worker.id}`);
+      expect(rec.workers.failed).toBeGreaterThan(0);
+    } finally { spy.mockRestore(); time.mockRestore(); }
+  });
+
   it('does not emit a consensus if its durable write is rejected', async () => {
     const { inst, last } = seedInstrument('ETHUSDT', { seed: 2 });
     const db = getDb();
@@ -184,9 +291,9 @@ describe('QCI (Part 29)', () => {
     expect(rec.method.calibration).toBe('NOT_CALIBRATED');
     expect(Date.parse(rec.expires_at)).toBeGreaterThan(Date.parse(rec.created_at));
     const stored = get<{ record: string; expires_at: number }>('SELECT record,expires_at FROM consensus_records WHERE id=?', rec.consensus_id)!;
-    const packets = JSON.parse(stored.record).packets as { analysis_timestamp: string }[];
+    const packets = JSON.parse(stored.record).packets as { analysis_timestamp: string; expires_at: string }[];
     expect(packets.length).toBeGreaterThan(0);
-    expect(Date.parse(rec.expires_at)).toBe(Math.min(...packets.map(p => Date.parse(p.analysis_timestamp) + QCI_POLICY.validityMs)));
+    expect(Date.parse(rec.expires_at)).toBe(Math.min(...packets.map(p => Date.parse(p.expires_at))));
     expect(stored.expires_at).toBe(Date.parse(rec.expires_at));
     expect(rec.challenge.map((c) => c.reviewer).sort()).toEqual(['BEAR', 'BULL', 'CONTRARIAN', 'DATA_AUDITOR', 'EXECUTION']);
   });

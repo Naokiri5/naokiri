@@ -13,6 +13,7 @@ import { laneCheckpoint } from '../src/ops/laneCheckpoint.js';
 import { durableSessionStatus } from '../src/ops/durableSession.js';
 import { BRAINOS_SESSION_ID } from '../src/ops/paperSpotEntry.js';
 import { readiness, protectionIntervalMs, _resetWatchdog } from '../src/ops/readiness.js';
+import { protectionMaxAgeMs } from '../src/ops/protectionHealth.js';
 import { botStatus, botStatusView, startBot, stopBot, drainBot, ENGINE_LEASE, SETTLEMENT_RESCAN_MIN_MS, engineLeaseTtlMs, _test } from '../src/bot/bot.js';
 import * as lab from '../src/lab/lab.js';
 import * as oms from '../src/exec/oms.js';
@@ -444,6 +445,48 @@ describe('engine lease hardening (additive to holdEngine)', () => {
     await _test.protectionLane();
     _test.onDecision(report(id, last));
     expect(count('fills')).toBe(1);
+  });
+
+  it('settles protective exits but refuses a late protection heartbeat until a timely pass recovers', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    vi.setSystemTime(now);
+    const maxAge = protectionMaxAgeMs();
+    const previousTtl = config.engineLeaseTtlMs;
+    // Keep the incumbent lease current independently of the protection deadline.
+    // This deliberately tests the deadline, not lease expiration.
+    config.engineLeaseTtlMs = maxAge * 4;
+    const monitor = vi.mocked(oms.monitorPositions).getMockImplementation()!;
+    try {
+      await _test.protectionLane();
+      const healthy = botStatus.lastMonitorAt;
+      expect(healthy).toBe(now);
+      expect(oms.submitEntry(report(id, last), 'bot').ok).toBe(true);
+      setBook(id, last * 0.96);
+      vi.mocked(oms.monitorPositions).mockImplementationOnce((...args) => {
+        monitor(...args); // real, fenced exit settles before the delayed pass returns
+        vi.setSystemTime(now + maxAge + 1);
+      });
+      await _test.protectionLane();
+      expect(openPositions()).toHaveLength(0);
+      expect(reconcile().ok).toBe(true);
+      expect(count('fills')).toBe(2);
+      expect(currentLease(ENGINE_LEASE)!.expires_at).toBeGreaterThan(Date.now());
+      expect(botStatus.lastMonitorAt).toBe(healthy);
+      expect(botStatus.monitorFailing).toBe(true);
+      expect(botStatus.lastError).toContain('protection lane completion exceeded its freshness deadline');
+      expect(laneCheckpoint('protection')?.state).toBe('FAILED');
+      vi.mocked(oms.submitEntry).mockClear();
+      _test.onDecision(report(id, last));
+      expect(oms.submitEntry).not.toHaveBeenCalled();
+      // A subsequent timely attempt is new durable evidence; no exit repeats.
+      setBook(id, last);
+      await _test.protectionLane();
+      expect(laneCheckpoint('protection')?.state).toBe('COMPLETED');
+      expect(botStatus.lastMonitorAt).toBe(Date.now());
+      expect(botStatus.monitorFailing).toBe(false);
+      expect(count('fills')).toBe(2);
+    } finally { config.engineLeaseTtlMs = previousTtl; }
   });
 
   it('rejects invalid local heartbeats before dispatching automated orders', async () => {

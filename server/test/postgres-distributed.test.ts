@@ -248,4 +248,120 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(await new PostgresPaperReconciliation(new PostgresRehearsalSession(b, schema)).check()).toMatchObject({ok:true});
   });
 
+  it('rolls back a lane completion when its locked lease expires while waiting on a domain row', async () => {
+    const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
+    const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
+    const lanesA = new PostgresLaneCheckpoints(sa), lanesB = new PostgresLaneCheckpoints(sb);
+    const fence = (await leasesA.acquireOrRenew('engine', 'expiry-owner', 5_000))!;
+    const dispatch = (await lanesA.schedule('protection', fence))!;
+    const claim = (await lanesA.claim(dispatch.lane, fence, dispatch.attempt))!;
+    const pidA = (await a('SELECT pg_backend_pid() AS pid'))[0].pid;
+    const pidB = (await b('SELECT pg_backend_pid() AS pid'))[0].pid;
+
+    // Deliberately hold the domain row from an independent connection to simulate
+    // a stalled writer. Prove actual PostgreSQL blocking, not just elapsed caller time.
+    await b('BEGIN');
+    let finish: Promise<PromiseSettledResult<boolean>> | undefined;
+    try {
+      await b(`SELECT lane FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1 FOR UPDATE`, [claim.lane]);
+      finish = lanesA.finish(claim, 'COMPLETED').then(
+        value => ({status:'fulfilled',value}), reason => ({status:'rejected',reason}));
+      let blocked = false;
+      for (let i = 0; i < 80 && !blocked; i++) {
+        blocked = (await b('SELECT $2::integer=ANY(pg_blocking_pids($1::integer)) AS blocked', [pidA, pidB]))[0].blocked === true;
+        if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(blocked).toBe(true);
+      // Wait on the actual database clock until the *locked* fence is expired.
+      // The extra millisecond crosses the inclusive end of the lease contract.
+      await b(`SELECT pg_sleep(GREATEST(0, ($1::bigint + 1 - floor(extract(epoch FROM clock_timestamp())*1000))/1000.0)::double precision)`,
+        [fence.expires_at]);
+      expect((await b('SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint > $1::bigint AS expired', [fence.expires_at]))[0].expired).toBe(true);
+    } finally { await b('ROLLBACK'); }
+    const outcome = await finish;
+    expect(outcome?.status).toBe('rejected');
+    if (!outcome || outcome.status !== 'rejected') throw new Error('Expired completion unexpectedly succeeded');
+    expect(String(outcome.reason)).toMatch(/Engine lease lost/);
+    expect(await b(`SELECT state,finished_at FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [claim.lane]))
+      .toEqual([{state:'RUNNING',finished_at:null}]);
+    expect(await leasesA.renew(fence, 60_000)).toBeNull();
+    const successor = (await leasesB.acquireOrRenew('engine', 'expiry-successor', 60_000))!;
+    expect(successor.epoch).toBe(fence.epoch + 1);
+    await expect(lanesA.finish(claim, 'COMPLETED')).rejects.toThrow(/Engine lease lost/);
+    const next = (await lanesB.schedule(claim.lane, successor))!;
+    expect(next.attempt).toBe(claim.attempt + 1);
+    expect(await lanesB.finish((await lanesB.claim(next.lane, successor, next.attempt))!, 'COMPLETED')).toBe(true);
+    expect(await b(`SELECT state,interrupted_attempts::text FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [claim.lane]))
+      .toEqual([{state:'COMPLETED',interrupted_attempts:'1'}]);
+    expect(await leasesB.release(successor)).toBe(true);
+  }, 30_000);
+
+  it('preserves one canonical client order identity under competing writes and unresolved reconciliation', async () => {
+    const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
+    const key = 'entry-fixture-duplicate';
+    const financialRows = () => a(`SELECT (SELECT count(*)::text FROM "${schema}".fills) AS fills,
+      (SELECT count(*)::text FROM "${schema}".positions) AS positions,
+      (SELECT count(*)::text FROM "${schema}".ledger_entries) AS ledger`);
+    const before = await financialRows();
+    // Exercise the actually imported canonical unique constraint, with synthetic
+    // fixture rows only. This is not a PostgreSQL order executor or venue adapter.
+    const insert = (session: PostgresRehearsalSession, id: string) => session.transaction(query => query(
+      `INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,status,purpose,created_at,updated_at)
+       VALUES($1,$2,$3,'binance-paper','fixture','BUY','MARKET',1,'SUBMITTED','ENTRY',1,1) RETURNING id`, [id, key, PAPER_ACCOUNT]));
+    try {
+      const attempts = await Promise.allSettled([insert(sa, 'order-fixture-a'), insert(sb, 'order-fixture-b')]);
+      expect(attempts.filter(x => x.status === 'fulfilled')).toHaveLength(1);
+      const rejected = attempts.filter(x => x.status === 'rejected');
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toMatchObject({code:'23505'});
+      const rows = () => b(`SELECT id,client_order_id,status,filled_qty FROM "${schema}".orders WHERE client_order_id=$1`, [key]);
+      const original = await rows();
+      expect(original).toHaveLength(1);
+      expect(original[0]).toMatchObject({client_order_id:key,status:'SUBMITTED',filled_qty:0});
+      await expect(insert(sb, 'order-fixture-retry')).rejects.toMatchObject({code:'23505'});
+      expect(await new PostgresPaperReconciliation(sa).check()).toMatchObject({ok:false,unresolvedOrders:1});
+      expect(await rows()).toEqual(original);
+      expect(await financialRows()).toEqual(before);
+    } finally { await b(`DELETE FROM "${schema}".orders WHERE client_order_id=$1`, [key]); }
+    expect(await new PostgresPaperReconciliation(sb).check()).toMatchObject({ok:true,unresolvedOrders:0});
+  });
+
+  it('does not replay a consumed lane dispatch after a lost commit acknowledgement', async () => {
+    const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
+    const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
+    const lanesA = new PostgresLaneCheckpoints(sa), lanesB = new PostgresLaneCheckpoints(sb);
+    const fence = (await leasesA.acquireOrRenew('engine', 'claim-owner', 60_000))!;
+    const initial = (await lanesA.schedule('research', fence))!;
+    const client = new pg.Client({connectionString:testUrl(),connectionTimeoutMillis:5000,statement_timeout:20000});
+    try {
+      await client.connect();
+      let commits = 0;
+      const lostAck: PgQuery = async (sql, params = []) => {
+        const rows = (await client.query(sql, params)).rows;
+        if (sql === 'COMMIT') { commits++; throw new Error('injected acknowledgement loss after actual COMMIT'); }
+        return rows;
+      };
+      const uncertain = new PostgresLaneCheckpoints(new PostgresRehearsalSession(lostAck, schema));
+      await expect(uncertain.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/outcome unconfirmed/);
+      await expect(uncertain.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/discard this connection/);
+      expect(commits).toBe(1);
+      // Independent connection confirms the token was consumed and the exact
+      // attempt persisted. Never reconstruct a claim that was not acknowledged.
+      expect(await lanesB.pending(fence)).toEqual([]);
+      expect(await lanesB.claim(initial.lane, fence, initial.attempt)).toBeNull();
+      expect(await b(`SELECT attempt::text,state FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [initial.lane]))
+        .toEqual([{attempt:String(initial.attempt),state:'RUNNING'}]);
+      expect(await leasesA.release(fence)).toBe(true);
+      const successor = (await leasesB.acquireOrRenew('engine', 'claim-successor', 60_000))!;
+      expect(successor.epoch).toBe(fence.epoch + 1);
+      await expect(lanesA.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/Engine lease lost/);
+      const next = (await lanesB.schedule(initial.lane, successor))!;
+      expect(next.attempt).toBe(initial.attempt + 1);
+      expect(await lanesB.finish((await lanesB.claim(next.lane, successor, next.attempt))!, 'COMPLETED')).toBe(true);
+      expect(await b(`SELECT state,interrupted_attempts::text FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [next.lane]))
+        .toEqual([{state:'COMPLETED',interrupted_attempts:'1'}]);
+      expect(await leasesB.release(successor)).toBe(true);
+    } finally { await client.end(); }
+  });
+
 });

@@ -78,18 +78,12 @@ const DOMAIN_SKILL: Readonly<Record<string, string>> = {
   trend:'S02', momentum:'S04', volatility:'S05', flow:'S32', liquidity:'S32',
   structure:'S02', regime:'S05', news:'S11', onchain:'S37', risk:'S26', execution:'S32',
 };
-const DIVISIONS: Readonly<Record<string, string>> = {
-  trend:'Chart Perception', momentum:'Chart Perception', volatility:'Statistical Intelligence',
-  flow:'Market Microstructure', liquidity:'Market Microstructure', structure:'Chart Perception',
-  regime:'Statistical Intelligence', news:'Fundamental Intelligence',
-  onchain:'FAST Launch', risk:'Risk and Portfolio', execution:'Execution Quality',
-};
 /** Role IDs reference existing market workers; no 100 cloned model processes. */
 export const BRAIN_ROLES: readonly BrainAgentContract[] = Object.freeze(WORKERS.map((worker,i) =>
   Object.freeze({
     id: 'ROLE-' + String(i+1).padStart(3,'0'),
     workerId: worker.id,
-    division: DIVISIONS[worker.domain] ?? 'Research',
+    division: worker.policy.division,
     domain: worker.domain, dependencyGroup: worker.dependencyGroup,
     skills: [DOMAIN_SKILL[worker.domain] ?? 'S46'],
     requiredEvidence: [...worker.sourceIds],

@@ -107,6 +107,19 @@ describe('readiness probe', () => {
     expect(readiness(engine({ startedAt: T - 1, lastMonitorAt: 0 }), T).ready).toBe(false);
   });
 
+  it('fails readiness after the start-to-observation protection deadline despite fresh completion', () => {
+    const maxAge = staleAfter().monitorMs;
+    const acquiredAt = T - maxAge * 2;
+    run("UPDATE runtime_leases SET acquired_at=? WHERE name='engine'", acquiredAt);
+    run("UPDATE brainos_lane_checkpoints SET lease_acquired_at=?,started_at=? WHERE lane='protection'", acquiredAt, T - maxAge);
+    const leader = engine();
+    const standby = engine({ role: 'STANDBY', instanceId: 'standby' });
+    for (const view of [leader, standby]) {
+      expect(byName(readiness(view, T), 'monitor')?.status).toBe('pass');
+      expect(byName(readiness(view, T + 1), 'monitor')?.status).toBe('fail');
+    }
+  });
+
   it('reports failed integrity evidence without exposing the stored error details', () => {
     setSetting(RUNTIME_INTEGRITY_KEY, { checkedAt: T, ok: false, source: 'runtime', failed: [{ name: 'db', detail: 'private fixture detail' }] });
     const result = readiness(engine(), T);

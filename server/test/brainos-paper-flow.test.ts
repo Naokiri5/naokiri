@@ -11,7 +11,8 @@ import { updateControl } from '../src/core/mode.js';
 import { all, closeDb, get, openDb, inTransaction, run } from '../src/db/db.js';
 import { decide, type DecisionReport } from '../src/decision/engine.js';
 import { paperChoiceOutcomes } from '../src/ditas/execution.js';
-import { memoryEvents } from '../src/ditas/memory.js';
+import { memoryEvents, recordOpportunity } from '../src/ditas/memory.js';
+import { freezeWorkerContext } from '../src/market/workerContext.js';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import { bus } from '../src/core/bus.js';
 import { toUnits } from '../src/portfolio/money.js';
@@ -46,7 +47,10 @@ async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, c
       maxHoldBars: 48, trailAfterR: 1, trigger: 'fixture entry', invalidation: 'stop hit', reasons: ['fixture signal'],
     },
   };
-  const context = buildContext(candidate);
+  const captured = buildContext(candidate);
+  const proposal = recordOpportunity({ kind: 'PROPOSAL', instrumentId: inst.id, strategyId: candidate.strategyId,
+    dedupeKey: 'proposal:' + candidate.id, reason: 'synthetic fixture proposal', candidate, ctx: captured });
+  const context = freezeWorkerContext({ ...captured, memorySnapshotId: proposal.snapshotId! });
   const observed = await runConsensus(context);
   const favorable = {
     ...observed,

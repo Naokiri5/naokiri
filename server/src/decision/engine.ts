@@ -8,7 +8,8 @@ import { scoreOpportunity, type OpportunityScore } from './scoring.js';
 import { evaluateRisk, type RiskDecision } from '../risk/gate.js';
 import { currentPolicy, DEFAULT_POLICY } from '../risk/policy.js';
 import { controlAuthority } from '../core/mode.js';
-import { recordOpportunity } from '../ditas/memory.js';
+import { recordOpportunity, verifyWorkerContextSnapshot } from '../ditas/memory.js';
+import { workerContextHash } from '../market/workerContext.js';
 import { run, J, tx } from '../db/db.js';
 import { uid, iso } from '../core/util.js';
 import { record } from '../core/latency.js';
@@ -30,7 +31,7 @@ export interface DecisionReport {
   positionSize: { qty: number; notional: number; plannedMaxLoss: number } | null;
   expectedCosts: { feesUsd: number | null; spreadBps: number | null; slippageBps: number | null; costR: number | null; funding: 'N/A (spot)' };
   riskAssessment: string[]; missingInformation: string[]; dataFreshness: { quoteAgeMs: number | null; candleAgeMs: number | null; bookAgeMs: number | null; status: string };
-  opportunity: OpportunityScore; consensus: { id: string; state: string; support: number; opposition: number; expiresAt: string; evidenceHash?: string; commitReceipt?: string };
+  opportunity: OpportunityScore; consensus: { id: string; state: string; support: number; opposition: number; expiresAt: string; evidenceHash?: string; commitReceipt?: string; contextHash?: string; memorySnapshotId?: string };
   risk: RiskDecision | null; decision: DecisionState; finalDecision: 'ENTER' | 'WAIT' | 'REJECT' | 'MONITOR';
   steps: PipelineStep[]; indicators: ReturnType<typeof readIndicators>;
   /** Explanatory knowledge references (Academy). Never read by the risk gate or OMS. */
@@ -61,7 +62,13 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   const expired = isExpired(qci, decisionAt);
   const { commit_receipt, ...summary } = qci;
   const proof = qci.state === 'STRONG_CONSENSUS' && !expired ? committedConsensus(qci.consensus_id, decisionAt, commit_receipt) : null;
-  const evidenceValid = !!proof && canonical(proof.consensus) === canonical(summary) &&
+  // New context-bound verdicts cannot authorize exposure without the actual
+  // committed pre-QCI observation. Older checkpoint-free reports remain readable.
+  const contextVerified = !!proof && (qci.context_hash !== undefined
+    ? qci.context_hash === workerContextHash(ctx) && ctx.memorySnapshotId !== undefined &&
+      verifyWorkerContextSnapshot(ctx.memorySnapshotId, cand.instrumentId, qci.context_hash)
+    : ctx.memorySnapshotId === undefined && scanCheckpoint === undefined);
+  const evidenceValid = contextVerified && !!proof && canonical(proof.consensus) === canonical(summary) &&
     qci.candidate_id === cand.id && qci.instrument_id === cand.instrumentId && qci.event_id === cand.eventId &&
     qci.strategy_id === cand.strategyId && qci.strategy_version === cand.strategyVersion && qci.trace_id === cand.traceId &&
     qci.memory_snapshot_id === ctx.memorySnapshotId && canonical(ctx.candidate) === canonical(cand);
@@ -109,7 +116,9 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
     riskAssessment: [...ctx.safety.reasons, ...(risk?.reasonCodes ?? []), 'Stop trigger is not a guaranteed fill; gaps and thin liquidity can exceed planned loss.'],
     missingInformation: [...qci.missing_inputs, ...(qci.state === 'STRONG_CONSENSUS' && !evidenceValid ? ['QCI_COMMITTED_EVIDENCE_UNVERIFIED'] : []), ...opp.missing.map((m) => `score factor missing: ${m}`)],
     dataFreshness: { quoteAgeMs: q.quoteAgeMs, candleAgeMs: q.candleAgeMs, bookAgeMs: q.bookAgeMs, status: q.status },
-    opportunity: opp, consensus: { id: qci.consensus_id, state: expired ? 'EXPIRED' : qci.state, support: qci.weighted_support, opposition: qci.weighted_opposition, expiresAt: qci.expires_at, ...(evidenceValid && proof ? { evidenceHash: proof.hash, commitReceipt: commit_receipt } : {}) },
+    opportunity: opp, consensus: { id: qci.consensus_id, state: expired ? 'EXPIRED' : qci.state, support: qci.weighted_support, opposition: qci.weighted_opposition, expiresAt: qci.expires_at, ...(evidenceValid && proof ? { evidenceHash: proof.hash, commitReceipt: commit_receipt,
+      ...(qci.context_hash ? { contextHash: qci.context_hash } : {}),
+      ...(qci.memory_snapshot_id ? { memorySnapshotId: qci.memory_snapshot_id } : {}) } : {}) },
     risk, decision, finalDecision: final, steps, indicators: readIndicators(ctx.f), knowledge: strategyKnowledge(cand.strategyId),
     thinking: routeThinking({
       preference: 'AUTO',
