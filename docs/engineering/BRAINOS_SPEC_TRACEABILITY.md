@@ -623,16 +623,15 @@ liquidation feeds, multi-venue aggregation, and absorption/iceberg heuristics
 require a qualified persistent data fabric with correct venue coverage,
 sequence/replay and measured latency. Existing funding, OI, VWAP, chart and
 volume-spike components remain their canonical owners. Do not duplicate them.
-PAPER remains the default and LIVE locked; no claim of predictive skill or
-profitability is made. This feature belongs in a separate stacked review on the
-stabilization PR #140 base and can be retargeted after that baseline merges.
+PAPER remains the default and LIVE is locked. Stacked PR #145 was integrated into
+PR #140 at `69c3add`. Continuous coverage and prospective qualification remain open.
 
 ## P0 cognitive operations — 100-worker policy, frozen evidence, grouped QCI, protection
 
 The 100-Agent Cognitive Operations architecture, Waves 1–4, integration draft,
 three adversarial reviews, real PG Pool brief, acceptance matrix, master prompt,
 and companion interactive flow were reviewed against PR #140 at `4bfce4d`.
-This is a separate dependent feature branch; the parent remains stabilization-only.
+Stacked PR #146 was integrated into PR #140 at `48af7e1`.
 The briefs' code examples and claimed acceptance status are not verification evidence.
 
 | Requirement / wave | Canonical owner and implementation | Acceptance / remaining gap |
@@ -656,3 +655,14 @@ bounded HOT/WARM execution -> signed policy/task/context identities -> existing 
 REFLEX continues through the existing independent timer and financial transaction,
 never waiting for QCI. Exact revision engineering evidence is not trading qualification;
 latency goals (80ms FAST / 25ms protection) are targets, not measured guarantees.
+
+## REFORGE X stabilization
+
+Inspection started at `4bfce4d`. The stacked change uses PR #140 at `41c3d18` as its base, including the integrated DEEP, cognitive policy and bounded tick work. The [Project One handoff](PROJECT_ONE_UNIFIED_MIGRATION.md#7a-claude--codex-engineering-handoff) records file ownership and the PostgreSQL dependencies.
+
+| Task | Status and owner | Baseline and root cause | Implementation and acceptance evidence |
+|---|---|---|---|
+| RFX-01 | IMPLEMENTED · OMS engineer | `4bfce4d`, `exec/oms.ts`. A same-policy PAPER top-up let a queued approval grow from 5.5168 to 11.0336 units in an isolated fixture. | Validate the committed report and approval row under the OMS write lock. Bound quantity, fill price and the fee-inclusive exact cash debit. Revalidate policy and strategy versions. `oms.test.ts` and `committed-decision-evidence.test.ts` cover top-ups, changed evidence, smaller fills and legacy rows. |
+| RFX-02 | IMPLEMENTED · Runtime and portfolio integration | `4bfce4d`, `ops/integrity.ts`. The same fill-price mutation that failed G05 left takeover and periodic integrity green because only aggregate ledger reconciliation ran. | Reuse the existing order and position evidence queries in one snapshot. An orphan fill or unverified open exposure prevents takeover. A price discrepancy on fully reconciled closed exposure pauses entries and allows verified protection to run. `ops-lease-hardening.test.ts` covers PAPER fills, missing rows, restart checks and the runtime latch. |
+| RFX-03 | IMPLEMENTED · Test engineering | `41c3d18`, `brainos-paper-flow.test.ts`. The loaded-runner WAL fixture could hit the real QCI commit deadline. A retried receipt used a different consensus ID from the decision fixture. | Hold the test monotonic clock steady during the WAL case's synthetic decision setup. Keep the real SQLite reopen and reconciliation assertions and the persisted DITAS context. `qci.test.ts` separately verifies that an over-budget commit grants no authority. |
+| RFX-04 | IMPLEMENTED · Evidence QA | `4bfce4d`, `qa/gates.ts`. Five inert-preview and watchdog tests ran in P0 without being required by the evidence manifest. | Pin those exact assertion names and the new integrity regressions in the existing inventory. `p0-evidence.test.ts` rejects matching, rehashed omissions across every seed. The verifier and same-run CI reports tie results to the tested revision. |

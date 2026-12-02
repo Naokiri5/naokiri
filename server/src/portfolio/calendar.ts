@@ -33,8 +33,8 @@ export function reconcile(account = PAPER_ACCOUNT) {
   return readSnapshot(() => reconcileSqliteSnapshot(getDb(), account));
 }
 
-/** G05: filled orders must match their linked positions, quantities, prices, fees and principal ledger movements.
- * Non-filled orders must have no execution evidence. */
-export function fillEvidenceMismatches(account = PAPER_ACCOUNT): number {
-  return readSnapshot(() => sqliteFillEvidenceMismatches(getDb(), account));
+/** Filled orders must match their linked positions, quantities, prices, fees and principal ledger movements.
+ * The protection scope only excludes fill-price discrepancies on independently settled positions. */
+export function fillEvidenceMismatches(account = PAPER_ACCOUNT, scope: 'all' | 'protection' = 'all'): number {
+  return readSnapshot(() => sqliteFillEvidenceMismatches(getDb(), account, scope));
 }

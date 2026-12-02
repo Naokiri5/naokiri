@@ -24,7 +24,7 @@ import { canonicalActiveStop, unreconciledPaperOrders } from './recovery.js';
 import { isShuttingDown } from '../ops/shutdown.js';
 import { recordPaperFill } from './fillEvents.js';
 import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
-import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
+import { checkedUnits, floorPositiveCashUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
 import { PAPER_STOP_TYPE, UNFILLED_APPROVAL, VENUE } from './paperOrders.js';
 export { VENUE };
@@ -50,6 +50,9 @@ interface ApprovalOrder {
   purpose: string;
   decision_id: string | null;
   instrument: string;
+  qty: number;
+  limit_price: number | null;
+  stop_price: number | null;
   created_at: number;
 }
 
@@ -68,6 +71,19 @@ function readApproval(order: ApprovalOrder, json: string | null): DecisionReport
         Number.isFinite(report.entryRef) && Number.isFinite(report.stopLoss) && Array.isArray(report.takeProfit)) return report;
   } catch { /* Unreadable evidence invalidates this approval. */ }
   return null;
+}
+
+/** Recover the pending approval's execution ceilings from its verified decision report. */
+function approvalBounds(report: DecisionReport, at: number) {
+  if (!report.risk) return null;
+  const issued = issueEntryAuthorization(report.risk, { account: PAPER_ACCOUNT, instrumentId: report.instrumentId,
+    decisionId: report.id, actor: 'owner', mode: 'APPROVAL', issuedAt: at, expiresAt: Date.parse(report.consensus.expiresAt) });
+  if ('reason' in issued || issued.authorization.policyVersion <= 0) return null;
+  const { qty, maxCost, limitPrice, policyVersion } = issued.authorization;
+  try {
+    const maxCostUnits = floorPositiveCashUnits(maxCost);
+    return maxCostUnits > 0 ? { qty, maxCostUnits, limitPrice, policyVersion } : null;
+  } catch { return null; }
 }
 
 function insertOrder(o: { clientOrderId: string; instrument: string; side: 'BUY' | 'SELL'; type: string; qty: number; limit?: number | null; stop?: number | null; status: string; purpose: string; positionId?: string | null; decisionId?: string | null; reject?: string | null; at?: number }) {
@@ -181,7 +197,8 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (isShuttingDown()) return { conflict: 'PROCESS_SHUTTING_DOWN' };
       // Check current order state and run the canonical risk gate under the same SQLite write lock as the fill.
       const current = get<ApprovalOrder>('SELECT * FROM orders WHERE client_order_id=?', coid);
-      if (existing && (!current || current.id !== existing.id || !matchesApproval(current, report))) {
+      if (existing && (!current || current.id !== existing.id || !matchesApproval(current, report) ||
+        !get(`SELECT 1 FROM orders WHERE id=? AND ${UNFILLED_APPROVAL}`, current.id))) {
         throw new EntryStateChanged();
       }
       if (!existing && current) return { conflict: `DUPLICATE: order ${current.id} already ${current.status}` };
@@ -194,13 +211,18 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (!Number.isFinite(expiresAt) || expiresAt <= nowTs) return { reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
       const evidenceDenial = entryDecisionEvidenceDenial(report, nowTs);
       if (evidenceDenial) return { conflict: evidenceDenial };
+      const bounds = current ? approvalBounds(report, nowTs) : null;
+      // Older orders have no stored limit price. Their verified report still supplies a mandatory limit.
+      if (current && (!bounds || current.qty !== bounds.qty || current.stop_price !== report.stopLoss ||
+          (current.limit_price !== null && current.limit_price !== bounds.limitPrice))) {
+        return { conflict: 'APPROVAL_BOUNDS_UNVERIFIED: re-evaluate before approving this entry' };
+      }
       // Last-moment revalidation: fresh risk evaluation on current data
       const proposal = { instrumentId: s.instrumentId, strategyId: s.strategy.id, strategyVersion: s.strategy.version, side: 'buy' as const, entryPrice: s.entryRef, stopPrice: s.stopLoss, idempotencyKey: coid, traceId: s.traceId };
       const fresh = evaluateRisk({ ...proposal, ...(bundle ? { reduction: {
         maxCost: fromUnits(bundle.costUnits), maxLoss: fromUnits(bundle.riskUnits),
       } } : {}) }, nowTs);
-      const approvedPolicy = s.risk?.policyVersion;
-      if (actor === 'owner' && approvedPolicy != null && approvedPolicy !== fresh.policyVersion) {
+      if (bounds && bounds.policyVersion !== fresh.policyVersion) {
         return { reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy' };
       }
       const allowed = fresh.decision === 'ALLOW' || (fresh.decision === 'NEEDS_REVIEW' && actor === 'owner');
@@ -218,9 +240,11 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (!parsedPolicy.success) return { reason: 'POLICY_INVALID: stored risk policy fails validation' };
       const pol = parsedPolicy.data;
       const qty = authorization.qty;
+      if (bounds && qty > bounds.qty) return { reason: 'APPROVAL_QTY_EXCEEDED: re-evaluate before approving a larger entry' };
       const sim = simulateEntryFill(s.instrumentId, qty, nowTs);
       if (!sim.fill) return { reason: sim.reason! };
       const fill = sim.fill;
+      if (bounds && fill.price > bounds.limitPrice) return { reason: 'APPROVAL_PRICE_EXCEEDED: re-evaluate before approving a higher entry price' };
       if (fill.impactBps > pol.maxSlippageBps) return { reason: `SLIPPAGE ${fill.impactBps.toFixed(1)}bps at submission` };
       if (fill.price <= s.stopLoss) return { reason: 'PRICE_THROUGH_STOP' };
       if (s.takeProfit.some((t) => !Number.isFinite(t?.price) || !Number.isFinite(t?.fraction) || t.fraction <= 0) ||
@@ -251,6 +275,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       } catch {
         return { reason: 'CASH_UNITS_UNVERIFIED' };
       }
+      if (bounds && costUnits > bounds.maxCostUnits) return { reason: 'APPROVAL_COST_EXCEEDED: re-evaluate before approving a higher entry cost' };
       if (costUnits <= 0 || availableUnits < costUnits)
         return { reason: 'INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units' };
       if (bundle) {
@@ -523,8 +548,11 @@ export function queueForApproval(report: DecisionReport, fence?: LeaseFence) {
     const { mode, emergency, pausedNewOrders } = getControl();
     if (emergency || pausedNewOrders || (mode !== 'PAPER' && mode !== 'APPROVAL')) return null;
     if (unreconciledPaperOrders() || entryDecisionEvidenceDenial(report, nowTs)) return null;
+    const bounds = approvalBounds(report, nowTs);
+    if (!bounds || bounds.policyVersion !== currentPolicy()?.version) return null;
     if (get('SELECT 1 FROM orders WHERE client_order_id=?', coid)) return null;
-    return insertOrder({ clientOrderId: coid, instrument: report.instrumentId, side: 'BUY', type: 'MARKET', qty: report.positionSize?.qty ?? 0, stop: report.stopLoss, status: 'PENDING_APPROVAL', purpose: 'ENTRY', decisionId: report.id, at: nowTs });
+    return insertOrder({ clientOrderId: coid, instrument: report.instrumentId, side: 'BUY', type: 'MARKET', qty: bounds.qty,
+      limit: bounds.limitPrice, stop: report.stopLoss, status: 'PENDING_APPROVAL', purpose: 'ENTRY', decisionId: report.id, at: nowTs });
   });
   if (!id) return null;
   notify('WARNING', `Approval requested: ${report.asset}`, `${report.strategy.id} · score ${report.opportunity.score} · expires ${report.consensus.expiresAt}`, 'oms');

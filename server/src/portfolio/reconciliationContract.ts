@@ -1,10 +1,34 @@
 import { checkedUnits, fromUnits, MONEY_TOLERANCE, LEDGER_BALANCE_PROJECTION } from './money.js';
+import { VENUE } from '../exec/paperOrders.js';
 
 /** Explicit dialect choices for this known financial query set. Not a general SQL translator. */
-export function reconciliationQueries(dialect: 'sqlite' | 'postgres') {
+export function reconciliationQueries(dialect: 'sqlite' | 'postgres', scope: 'all' | 'protection' = 'all') {
   const p = dialect === 'sqlite' ? '?' : '$1';
   const max = dialect === 'sqlite' ? 'MAX' : 'GREATEST';
   const q = dialect === 'sqlite' ? '?' : '$2';
+  const invalidFillShape = `fl.c IS NULL OR le.ref IS NULL OR pos.id IS NULL
+    OR fl.invalid<>0 OR le.invalid<>0
+    OR o.filled_qty<=0 OR o.avg_price IS NULL OR o.avg_price<=0
+    OR ABS(fl.q-o.filled_qty)>0.000000001*${max}(1,o.filled_qty)
+    OR ABS(fl.f-COALESCE(o.fees,0))>${MONEY_TOLERANCE} OR ABS(le.fees+fl.f)>${MONEY_TOLERANCE}
+    OR (o.side='BUY' AND (le.buy_count=0 OR le.sell_count<>0))
+    OR (o.side='SELL' AND (le.sell_count=0 OR le.buy_count<>0))
+    OR o.side NOT IN ('BUY','SELL')`;
+  const principalMismatch = (principal: string) =>
+    `(o.side='BUY' AND ABS(le.buys+(${principal}))>${MONEY_TOLERANCE})
+    OR (o.side='SELL' AND ABS(le.sells-(${principal}))>${MONEY_TOLERANCE})`;
+  // The only discrepancy that can be isolated to settled history is the recorded fill price.
+  // The order and ledger still agree and the position-wide quantity and cost checks below remain mandatory.
+  const protectionFilter = scope === 'protection' ? `AND NOT COALESCE((
+    o.status='FILLED' AND o.venue='${VENUE}' AND pos.status='CLOSED' AND pos.qty=0
+    AND pos.closed_at>=pos.opened_at AND pos.exit_price>0
+    AND o.type='MARKET' AND o.qty=o.filled_qty
+    AND ((o.side='BUY' AND o.purpose='ENTRY' AND o.decision_id=pos.decision_id)
+      OR (o.side='SELL' AND SUBSTR(o.purpose,1,5)='EXIT_' AND LENGTH(o.purpose)>5))
+    AND NOT EXISTS (SELECT 1 FROM orders s WHERE s.position_id=pos.id AND s.purpose='PROTECTIVE_STOP' AND s.status='ACTIVE')
+    AND NOT (${invalidFillShape})
+    AND NOT (${principalMismatch('o.avg_price*o.filled_qty')})
+  ), FALSE)` : '';
   return {
     closed: `SELECT COALESCE(SUM(realized_pnl),0) s, COUNT(*) n FROM positions WHERE account=${p} AND status='CLOSED'`,
     flows: `SELECT COALESCE(SUM(l.amount),0) s FROM ledger_entries l JOIN orders o ON o.id=l.ref JOIN positions p ON p.id=o.position_id
@@ -24,6 +48,7 @@ export function reconciliationQueries(dialect: 'sqlite' | 'postgres') {
       LEFT JOIN orders o ON o.id=l.ref AND o.account=l.account
       LEFT JOIN positions p ON p.id=o.position_id AND p.account=l.account
       WHERE l.account=${p} AND l.kind IN ('BUY','SELL','FEE') AND (o.id IS NULL OR p.id IS NULL)`,
+    orphanFill: `SELECT COUNT(*) n FROM fills fl LEFT JOIN orders o ON o.id=fl.order_id WHERE o.id IS NULL`,
     fillEvidence: `SELECT COUNT(*) n FROM orders o
       LEFT JOIN positions pos ON pos.id=o.position_id AND pos.account=o.account AND pos.instrument=o.instrument
       LEFT JOIN (SELECT order_id, SUM(qty) q, SUM(fee) f, SUM(qty*price) principal, COUNT(*) c,
@@ -35,18 +60,11 @@ export function reconciliationQueries(dialect: 'sqlite' | 'postgres') {
         COUNT(CASE WHEN kind='SELL' THEN 1 END) sell_count,
         COUNT(CASE WHEN (kind IN ('BUY','FEE') AND amount>0) OR (kind='SELL' AND amount<=0) THEN 1 END) invalid
         FROM ledger_entries WHERE account=${p} AND kind IN ('BUY','SELL','FEE') GROUP BY ref) le ON le.ref=o.id
-      WHERE o.account=${q} AND (
+      WHERE o.account=${q} ${protectionFilter} AND (
         (o.status='FILLED' AND (
-          fl.c IS NULL OR le.ref IS NULL OR pos.id IS NULL
-          OR fl.invalid<>0 OR le.invalid<>0
-          OR o.filled_qty<=0 OR o.avg_price IS NULL OR o.avg_price<=0
-          OR ABS(fl.q - o.filled_qty) > 0.000000001 * ${max}(1, o.filled_qty)
+          ${invalidFillShape}
           OR ABS(fl.principal - o.avg_price*o.filled_qty) > ${MONEY_TOLERANCE}
-          OR ABS(fl.f - COALESCE(o.fees, 0)) > ${MONEY_TOLERANCE}
-          OR ABS(le.fees + fl.f) > ${MONEY_TOLERANCE}
-          OR (o.side='BUY' AND (le.buy_count=0 OR le.sell_count<>0 OR ABS(le.buys+fl.principal) > ${MONEY_TOLERANCE}))
-          OR (o.side='SELL' AND (le.sell_count=0 OR le.buy_count<>0 OR ABS(le.sells-fl.principal) > ${MONEY_TOLERANCE}))
-          OR o.side NOT IN ('BUY','SELL')))
+          OR ${principalMismatch('fl.principal')}))
         OR (o.status<>'FILLED' AND (fl.c IS NOT NULL OR o.filled_qty<>0 OR le.ref IS NOT NULL)))`,
     // Position sums use the per-order quantities, prices and fees already checked
     // against fills above. This independently detects coordinated position/stop

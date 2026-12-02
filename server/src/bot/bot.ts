@@ -32,7 +32,6 @@ import { claimLaneCheckpoint, finishLaneCheckpoint, type LaneClaim } from '../op
 import { checkScanStall, protectionIntervalMs, staleAfter } from '../ops/readiness.js';
 import { currentProtectionHeartbeat, hasCurrentProtection, protectionMaxAgeMs } from '../ops/protectionHealth.js';
 import { takeoverIntegrity } from '../ops/integrity.js';
-import { readSnapshot } from '../db/db.js';
 import { recordPaperSoakObservation } from '../ops/paperSoak.js';
 import { refreshRuntimeIntegrity, runtimeIntegrityDue, runtimeIntegrityStatus, storeIntegrityResult } from '../ops/runtimeIntegrity.js';
 import { isShuttingDown } from '../ops/shutdown.js';
@@ -149,16 +148,24 @@ function takeoverAllowed(lease: LeaseFence): boolean {
       if (error instanceof LeaseLostError) throw error;
       botStatus.lastError = `runtime-integrity store: ${errorText(error).slice(0, 200)}`;
     }
-    if (result.ok) {
+    failed = result.checks.filter((check) => !check.ok);
+    const protectionMayContinue = failed.length > 0 && failed.every((check) => check.entriesOnly === true);
+    if (result.ok || protectionMayContinue) {
       expireApprovals(lease);
       try { recoverDurableSessionAfterTakeover(lease); } catch (error) {
         if (error instanceof LeaseLostError) throw error;
         // The previous session cannot authorize this lease generation. Keep paper protection running.
         botStatus.lastError = `session recovery: ${errorText(error).slice(0, 200)}`;
       }
+      if (protectionMayContinue) {
+        botStatus.lastError = 'integrity: historical fill-price discrepancy blocks new entries';
+        try {
+          journal('SYSTEM', 'Engine took over with new entries paused', undefined, { checks: failed });
+          notify('CRITICAL', 'New entries paused: historical fill evidence', 'Position protection continues while settled fill prices are reconciled.', 'engine-lease');
+        } catch { /* the integrity latch still blocks entry */ }
+      }
       return true;
     }
-    failed = result.checks.filter((check) => !check.ok);
   } catch (error) {
     if (error instanceof LeaseLostError) throw error;
     failed = [{ name: 'takeover verification', ok: false, detail: errorText(error).slice(0, 200) }];
@@ -438,7 +445,7 @@ async function runtimeIntegrityPass(lease: LeaseFence) {
   const wasOk = runtimeIntegrityStatus().record?.ok;
   const t0 = performance.now();
   try {
-    const record = refreshRuntimeIntegrity(() => readSnapshot(takeoverIntegrity), Date.now(), lease);
+    const record = refreshRuntimeIntegrity(takeoverIntegrity, Date.now(), lease);
     if (record) {
       try { recordPaperSoakObservation(lease, botStatus); }
       catch { botStatus.lastError = 'paper-soak: observation not recorded'; }

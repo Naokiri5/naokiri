@@ -5,8 +5,8 @@ import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
-import { reconcile } from '../src/portfolio/calendar.js';
-import { all, get, run } from '../src/db/db.js';
+import { fillEvidenceMismatches, reconcile } from '../src/portfolio/calendar.js';
+import { all, get, getDb, run } from '../src/db/db.js';
 import { config } from '../src/config.js';
 import { currentLease, tryAcquireLease } from '../src/ops/lease.js';
 import { laneCheckpoint } from '../src/ops/laneCheckpoint.js';
@@ -22,7 +22,8 @@ import { internalProcessOverview, REFLECTION_STALL_AFTER_MS } from '../src/knowl
 import { performance } from 'node:perf_hooks';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import type { DecisionReport } from '../src/decision/engine.js';
-import { runtimeIntegrityStatus, storeIntegrityResult, RUNTIME_INTEGRITY_KEY } from '../src/ops/runtimeIntegrity.js';
+import { takeoverIntegrity } from '../src/ops/integrity.js';
+import { refreshRuntimeIntegrity, runtimeIntegrityStatus, storeIntegrityResult, RUNTIME_INTEGRITY_INTERVAL_MS, RUNTIME_INTEGRITY_KEY } from '../src/ops/runtimeIntegrity.js';
 
 // Network lanes are replaced; everything that writes (OMS, ledger, lease, journal) is the real code.
 const hooks = vi.hoisted(() => ({
@@ -577,6 +578,97 @@ describe('engine lease hardening (additive to holdEngine)', () => {
     const status = runtimeIntegrityStatus();
     expect(status.ok).toBe(false);
     expect(status.reasons[0]).toMatch(/^RUNTIME_INTEGRITY_FAILED: audit chain/);
+  });
+
+  it('pauses entries on a historical fill-price discrepancy while protecting a verifiable open position', async () => {
+    const first = oms.submitEntry(report(id, last), 'bot');
+    expect(first.ok).toBe(true);
+    setBook(id, last * 0.96);
+    oms.monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+
+    const next = seedInstrument('SOLUSDT', { seed: 3 });
+    expect(oms.submitEntry(report(next.inst.id, next.last), 'bot').ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(0);
+    run('UPDATE fills SET price=price+1 WHERE order_id=?', first.orderId);
+    expect(reconcile().ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(1);
+    setBook(next.inst.id, next.last * 0.96);
+
+    await _test.protectionLane();
+    expect(botStatus.role).toBe('LEADER');
+    expect(runtimeIntegrityStatus().record).toMatchObject({
+      ok: false, source: 'takeover', failed: [{ name: 'paper fill evidence' }],
+    });
+    expect(openPositions()).toHaveLength(0);
+    const candidate = seedInstrument('BNBUSDT', { seed: 4 });
+    // An offline entry must still see the disagreement without a persisted runtime latch.
+    run('DELETE FROM settings WHERE key=?', RUNTIME_INTEGRITY_KEY);
+    const denied = oms.submitEntry(report(candidate.inst.id, candidate.last), 'bot');
+    expect(denied).toMatchObject({ ok: false, reason: expect.stringContaining('EXECUTION_NOT_RECONCILED') });
+  });
+
+  it('refuses takeover when an open position has inconsistent fill quantity evidence', () => {
+    const entry = oms.submitEntry(report(id, last), 'bot');
+    expect(entry.ok).toBe(true);
+    run('UPDATE fills SET qty=qty/2 WHERE order_id=?', entry.orderId);
+    expect(reconcile().ok).toBe(true);
+    expect(_test.holdEngine()).toBe(false);
+    expect(runtimeIntegrityStatus().record).toMatchObject({
+      ok: false, source: 'takeover', failed: [{ name: 'paper fill evidence' }],
+    });
+    expect(openPositions()).toHaveLength(1);
+  });
+
+  it('does not classify missing closed fills as a historical price discrepancy', () => {
+    const entry = oms.submitEntry(report(id, last), 'bot');
+    expect(entry.ok).toBe(true);
+    setBook(id, last * 0.96);
+    oms.monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    run('DELETE FROM fills WHERE order_id=?', entry.orderId);
+    expect(reconcile().ok).toBe(true);
+    expect(_test.holdEngine()).toBe(false);
+    expect(runtimeIntegrityStatus().record?.failed).toMatchObject([{ name: 'paper fill evidence' }]);
+  });
+
+  it('requires canonical settled order identity and quantity before a protection-only takeover', () => {
+    const entry = oms.submitEntry(report(id, last), 'bot');
+    expect(entry.ok).toBe(true);
+    setBook(id, last * 0.96);
+    oms.monitorPositions();
+    run('UPDATE fills SET price=price+1 WHERE order_id=?', entry.orderId);
+    expect(fillEvidenceMismatches(PAPER_ACCOUNT, 'protection')).toBe(0);
+    run('UPDATE orders SET qty=qty+1 WHERE id=?', entry.orderId);
+    expect(fillEvidenceMismatches(PAPER_ACCOUNT, 'protection')).toBe(1);
+    run("UPDATE orders SET qty=filled_qty,purpose='WRONG' WHERE id=?", entry.orderId);
+    expect(fillEvidenceMismatches(PAPER_ACCOUNT, 'protection')).toBe(1);
+    expect(_test.holdEngine()).toBe(false);
+  });
+
+  it('refuses takeover for a fill without an owning order', () => {
+    getDb().exec('PRAGMA foreign_keys=OFF');
+    try {
+      run("INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES ('orphan-fill','missing-order',1,100,0,'TAKER',?)", Date.now());
+    } finally { getDb().exec('PRAGMA foreign_keys=ON'); }
+    expect(reconcile().ok).toBe(true);
+    expect(fillEvidenceMismatches()).toBe(1);
+    expect(_test.holdEngine()).toBe(false);
+    expect(runtimeIntegrityStatus().record?.failed).toMatchObject([{ name: 'paper fill evidence' }]);
+  });
+
+  it('refreshes the runtime latch from real fill evidence without relying on cash drift', () => {
+    const entry = oms.submitEntry(report(id, last), 'bot');
+    expect(entry.ok).toBe(true);
+    const now = Date.now();
+    storeIntegrityResult(takeoverIntegrity(), 'takeover', now - RUNTIME_INTEGRITY_INTERVAL_MS);
+    expect(runtimeIntegrityStatus(now).ok).toBe(true);
+    run('UPDATE fills SET price=price+1 WHERE order_id=?', entry.orderId);
+    expect(reconcile().ok).toBe(true);
+    expect(refreshRuntimeIntegrity(takeoverIntegrity, now)).toMatchObject({
+      ok: false, source: 'runtime', failed: [{ name: 'paper fill evidence' }],
+    });
+    expect(runtimeIntegrityStatus(now).ok).toBe(false);
   });
 
   it('a failure to store the takeover result does not refuse takeover (protection keeps running)', () => {

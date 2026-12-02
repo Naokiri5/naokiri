@@ -1,4 +1,4 @@
-import { seedFixtureEntryEvidence } from './entryFixtures.js';
+import { seedFixtureApprovalEvidence, seedFixtureEntryEvidence } from './entryFixtures.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { market } from '../src/market/store.js';
@@ -7,6 +7,7 @@ import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
 import { submitEntry, queueForApproval, decideApproval, monitorPositions } from '../src/exec/oms.js';
 import { all, get, run } from '../src/db/db.js';
+import { setCrashHook } from '../src/exec/crashpoint.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 
 let instrumentId: string, last: number;
@@ -43,7 +44,7 @@ describe('durable QCI evidence at canonical OMS boundary', () => {
   });
   it('revalidates evidence on approval and does not alter the pending order when unavailable', () => {
     updateControl('owner', { mode: 'APPROVAL' });
-    const rep = seedFixtureEntryEvidence(report('APPROVED_FOR_USER_CONFIRMATION'));
+    const rep = seedFixtureApprovalEvidence(report('APPROVED_FOR_USER_CONFIRMATION'));
     const id = queueForApproval(rep)!; expect(id).toBeTruthy();
     run('DELETE FROM consensus_records WHERE id=?', rep.consensus.id);
     expect(decideApproval(id, true)).toEqual({ ok: false, reason: 'QCI_COMMITTED_EVIDENCE_UNVERIFIED' });
@@ -52,11 +53,37 @@ describe('durable QCI evidence at canonical OMS boundary', () => {
   });
   it('rejects an altered persisted approval even when the owner reads that same altered report', () => {
     updateControl('owner', { mode: 'APPROVAL' });
-    const rep = seedFixtureEntryEvidence(report('APPROVED_FOR_USER_CONFIRMATION'));
+    const rep = seedFixtureApprovalEvidence(report('APPROVED_FOR_USER_CONFIRMATION'));
     const id = queueForApproval(rep)!; expect(id).toBeTruthy();
     run("UPDATE decisions SET report=json_set(report,'$.stopLoss',1) WHERE id=?", rep.id);
     expect(decideApproval(id, true)).toEqual({ ok: false, reason: 'DECISION_COMMITTED_EVIDENCE_UNVERIFIED' });
     expect(all('SELECT * FROM fills')).toHaveLength(0);
+  });
+  it('rejects a committed legacy approval without sizing and lets its owner cancel it', () => {
+    updateControl('owner', { mode: 'APPROVAL' });
+    const rep = seedFixtureEntryEvidence(report('APPROVED_FOR_USER_CONFIRMATION'));
+    expect(queueForApproval(rep)).toBeNull();
+    run(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,stop_price,status,purpose,decision_id,created_at,updated_at)
+      VALUES ('legacy-approval',?,?,'binance-paper',?,'BUY','MARKET',0,?,'PENDING_APPROVAL','ENTRY',?,?,?)`,
+      `entry-${rep.candidateId}`, PAPER_ACCOUNT, instrumentId, rep.stopLoss, rep.id, Date.now(), Date.now());
+    expect(decideApproval('legacy-approval', true)).toMatchObject({ ok: false, reason: expect.stringMatching(/^APPROVAL_BOUNDS_UNVERIFIED/) });
+    expect(all('SELECT id FROM fills')).toHaveLength(0);
+    expect(decideApproval('legacy-approval', false)).toEqual({ ok: true });
+  });
+  it('rechecks the committed approval after taking the OMS writer lock', () => {
+    updateControl('owner', { mode: 'APPROVAL' });
+    const rep = seedFixtureApprovalEvidence(report('APPROVED_FOR_USER_CONFIRMATION'));
+    const id = queueForApproval(rep)!;
+    setCrashHook(point => {
+      if (point === 'entry.preTx') run("UPDATE decisions SET report=json_set(report,'$.risk.sizing.maxCost',10000) WHERE id=?", rep.id);
+    });
+    try {
+      expect(decideApproval(id, true)).toEqual({ ok: false, reason: 'DECISION_COMMITTED_EVIDENCE_UNVERIFIED' });
+    } finally {
+      setCrashHook(null);
+    }
+    expect(all('SELECT id FROM fills')).toHaveLength(0);
+    expect(get('SELECT status FROM orders WHERE id=?', id)).toEqual({ status: 'PENDING_APPROVAL' });
   });
   it('does not require entry evidence to settle an existing protective exit', () => {
     const rep = seedFixtureEntryEvidence(report());

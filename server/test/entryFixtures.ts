@@ -7,6 +7,7 @@ import type { ConsensusRecord, EvidencePacket } from '../src/qci/schemas.js';
 import { commitConsensus, committedConsensus } from '../src/qci/committedEvidence.js';
 import { get, P, J, run } from '../src/db/db.js';
 import { submitEntry as actualSubmitEntry, queueForApproval as actualQueueForApproval } from '../src/exec/oms.js';
+import { evaluateRisk } from '../src/risk/gate.js';
 
 export function seedFixtureEntryEvidence(report: DecisionReport) {
   if (report.consensus.evidenceHash) return report;
@@ -51,6 +52,19 @@ export function submitFixtureEntry(...args: Parameters<typeof actualSubmitEntry>
   return actualSubmitEntry(...args);
 }
 export function queueFixtureApproval(...args: Parameters<typeof actualQueueForApproval>) {
-  seedFixtureEntryEvidence(args[0]);
+  seedFixtureApprovalEvidence(args[0]);
   return actualQueueForApproval(...args);
+}
+
+export function seedFixtureApprovalEvidence(report: DecisionReport) {
+  if (!report.consensus.evidenceHash && !report.risk) {
+    report.risk = evaluateRisk({ instrumentId: report.instrumentId, strategyId: report.strategy.id,
+      strategyVersion: report.strategy.version, side: 'buy', entryPrice: report.entryRef,
+      stopPrice: report.stopLoss, idempotencyKey: `entry-${report.candidateId}`, traceId: report.traceId });
+  }
+  if (!report.consensus.evidenceHash && report.risk?.sizing) {
+    const { qty, notional, plannedMaxLoss } = report.risk.sizing;
+    report.positionSize = { qty, notional, plannedMaxLoss };
+  }
+  return seedFixtureEntryEvidence(report);
 }
