@@ -395,7 +395,7 @@ describe('engine lease hardening (additive to holdEngine)', () => {
     let fail!: (error: Error) => void;
     const entered = new Promise<void>(resolve => { started = resolve; });
     const pending = new Promise<Awaited<ReturnType<typeof forecastVerifier.verifyDueForecasts>>>((_resolve, reject) => { fail = reject; });
-    let running: Promise<void> | undefined;
+    let running: Promise<unknown> | undefined;
     try {
       await _test.protectionLane();
       expect(oms.submitEntry(report(id, last), 'bot').ok).toBe(true);

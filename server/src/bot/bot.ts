@@ -195,11 +195,18 @@ const lanes = {
 };
 let timers: NodeJS.Timeout[] = [];
 
-async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => void | Promise<void>) {
+export type LaneName = keyof typeof lanes;
+/** What one lane invocation did. FAILED never certifies protection; SKIPPED means the pass did not run. */
+export type LaneRun = { status: 'COMPLETED' | 'FAILED' | 'SKIPPED'; reason: string | null };
+const skipped = (reason: string): LaneRun => ({ status: 'SKIPPED', reason });
+
+async function runLane(name: LaneName, pass: (lease: LeaseFence) => void | Promise<void>): Promise<LaneRun> {
   const lane = lanes[name];
-  if (isShuttingDown() || lane.inFlight || !botStatus.running) return;
+  if (isShuttingDown()) return skipped('SHUTTING_DOWN');
+  if (lane.inFlight) return skipped('IN_FLIGHT');
+  if (!botStatus.running) return skipped('NOT_RUNNING');
   const lease = holdEngine();
-  if (!lease) return;
+  if (!lease) return skipped('STANDBY');
   lane.inFlight = true;
   lane.startedAt = Date.now();
   const started = performance.now();
@@ -209,7 +216,7 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
       claim = claimLaneCheckpoint(name, lease);
       if (!claim && lane.priority !== 'protective') {
         lane.failedAt = Date.now(); lane.error = 'durable lane attempt unresolved';
-        botStatus.lastError = `${name}: ${lane.error}`; return;
+        botStatus.lastError = `${name}: ${lane.error}`; return { status: 'FAILED', reason: lane.error };
       }
     } catch (error) {
       if (error instanceof LeaseLostError || lane.priority !== 'protective') throw error;
@@ -217,9 +224,10 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
       // checkpoint bookkeeping fails. This does not certify remote workflow readiness.
       lane.error = 'protective lane checkpoint unavailable'; botStatus.lastError = `${name}: ${lane.error}`;
     }
-    if (!stillLeader(lease)) return;
+    if (!stillLeader(lease)) return skipped('LEASE_LOST');
     await pass(lease);
-    if (stillLeader(lease)) {
+    if (!stillLeader(lease)) return { status: 'FAILED', reason: 'LEASE_LOST' };
+    {
       const completedAt = Date.now();
       // Protective exits are never interrupted by this diagnostic deadline.
       // A delayed or clock-regressed pass cannot, however, certify new risk.
@@ -235,9 +243,10 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
         botStatus.lastMonitorAt = completedAt;
         botStatus.monitorFailing = false;
       }
+      return { status: 'COMPLETED', reason: null };
     }
   } catch (error) {
-    if (error instanceof LeaseLostError) { stillLeader(lease); return; }
+    if (error instanceof LeaseLostError) { stillLeader(lease); return { status: 'FAILED', reason: 'LEASE_LOST' }; }
     if (claim && stillLeader(lease)) {
       try { finishLaneCheckpoint(claim, 'FAILED'); } catch { /* unresolved checkpoint remains; do not replay */ }
     }
@@ -245,6 +254,7 @@ async function runLane(name: keyof typeof lanes, pass: (lease: LeaseFence) => vo
     if (name === 'protection') botStatus.monitorFailing = true;
     lane.error = errorText(error);
     botStatus.lastError = `${name}: ${lane.error}`;
+    return { status: 'FAILED', reason: lane.error };
   } finally {
     lane.inFlight = false;
     record(`bot.${name}`, performance.now() - started);
@@ -502,6 +512,61 @@ function backupPass() {
     botStatus.lastError = `backup: ${e.message}`;
     if (Date.now() - lastBackupAlertAt > 3_600_000) { lastBackupAlertAt = Date.now(); notify('WARNING', 'Backup failed', String(e.message).slice(0, 300), 'backup'); }
   }
+}
+
+/** Upper bound for one bounded invocation (matches the default serverless function duration). */
+export const MAX_TICK_BUDGET_MS = 300_000;
+export type BoundedTickLane = 'positionBooks' | 'protection' | 'ticker' | 'scan' | 'background';
+export type BoundedTickReport = {
+  role: typeof botStatus.role;
+  lanes: { lane: BoundedTickLane; status: LaneRun['status']; reason: string | null; ms: number }[];
+  /** True only when this tick's protection pass completed and its heartbeat is current. */
+  protectionCurrent: boolean;
+};
+
+/**
+ * One bounded pass of the existing lanes for a caller that holds no perpetual timers (a worker or a
+ * future durable workflow step in this same process). It composes the same lane functions the timers
+ * use; it adds no scheduler, writer, authority or network path. Order is protective first:
+ * books -> protection (never skipped or interrupted for budget) -> ticker -> scan -> background.
+ * Entries run only through the scan lane, and only after protection completed in this same tick;
+ * the canonical decision, risk gate and OMS still decide every entry and fail closed.
+ *
+ * Each call in a process shares the engine lease. A new process per call would start a new lease
+ * generation, whose takeover recovery suspends a running owner session; durable cross-process
+ * invocation identity is a separate, later slice (DEPLOYMENT_GUIDE P1).
+ */
+export async function runBoundedTick(budgetMs: number): Promise<BoundedTickReport> {
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0 || budgetMs > MAX_TICK_BUDGET_MS) throw new Error('INVALID_TICK_BUDGET');
+  if (timers.length) throw new Error('BOUNDED_TICK_TIMERS_ACTIVE');
+  if (isShuttingDown() || activeDrain) throw new Error('BOUNDED_TICK_SHUTTING_DOWN');
+  if (!botStatus.running) {
+    Object.assign(botStatus, { running: true, startedAt: Date.now(), lastMonitorAt: 0, lastTickerAt: 0, lastScanAt: 0, monitorFailing: false });
+    takeoverRefused = false;
+    journal('SYSTEM', `MIA engine attached for bounded ticks in ${displayMode()} mode`);
+  }
+  const deadline = performance.now() + budgetMs;
+  const report: BoundedTickReport = { role: botStatus.role, lanes: [], protectionCurrent: false };
+  const step = async (lane: BoundedTickLane, run: () => Promise<LaneRun>, gate: string | null = null) => {
+    const t0 = performance.now();
+    const outcome = gate ? skipped(gate) : await run();
+    report.lanes.push({ lane, ...outcome, ms: Math.round(performance.now() - t0) });
+    return outcome.status === 'COMPLETED';
+  };
+  const budgetGate = () => (performance.now() >= deadline ? 'BUDGET_EXHAUSTED' : null);
+
+  await step('positionBooks', booksLane);
+  const protectedNow = await step('protection', protectionLane);
+  const lease = activeEngineFence();
+  report.protectionCurrent = protectedNow && !!lease && !botStatus.monitorFailing &&
+    currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, Date.now()) &&
+    hasCurrentProtection(lease, Date.now(), botStatus.lastMonitorAt);
+  const entryGate = () => budgetGate() ?? (report.protectionCurrent ? null : 'PROTECTION_NOT_CURRENT');
+  const tickerFresh = await step('ticker', hotLane, entryGate());
+  await step('scan', scanPass, entryGate() ?? (tickerFresh ? null : 'TICKER_NOT_CURRENT'));
+  await step('background', backgroundLane, budgetGate());
+  report.role = botStatus.role;
+  return report;
 }
 
 export function startBot() {

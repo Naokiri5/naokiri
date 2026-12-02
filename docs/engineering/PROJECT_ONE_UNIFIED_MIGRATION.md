@@ -82,8 +82,9 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 
 1. PostgreSQL OMS/ledger/risk-policy port behind the shared account-row lock and lease fence (F6.02-F6.05),
    SQLite remains default; paired SQLite/PG replay equality, partial/rejected fill, retry and idempotency tests.
-2. Bounded-invocation lane runner: authenticated, idempotent `/api/jobs` claim via `PostgresLeases` +
-   `PostgresLaneCheckpoints`, one lane per invocation within a time budget, protection lane independent.
+2. Bounded-invocation lane runner. Done in-process: `runBoundedTick` (see DEPLOYMENT_GUIDE, P1 increment).
+   Remaining: durable cross-process invocation identity bound to the owner session, then an authenticated,
+   idempotent trigger via `PostgresLeases` + `PostgresLaneCheckpoints` with protection scheduled independently.
 3. Serverless API split against PostgreSQL with resumable event cursor replacing in-memory SSE.
 4. Hosted rehearsal (owner-approved PostgreSQL), data import and semantic reconciliation, Privy origin,
    then the unattended PAPER soak, then an owner-approved cutover.

@@ -201,6 +201,27 @@ does not authorize a production migration.
 | P5. Attended then unattended PAPER qualification | Preserve owner Run/Close and authorized limits; independently monitor outages, exits, capital, reconciliation, and fallbacks. Only after the preceding gates, schedule 7–14 days of continuous PAPER and alert for stale monitor/protection failure. | Real elapsed days with coverage, zero duplicate financial writes, zero unexplained balance discrepancies, validated recovery/replay; never describe a simulated clock or synthetic results as prospective operational evidence. |
 | P6. LIVE and old service retirement | Keep LIVE locked (G01–G14). Independent security review, isolated signer/venue adapter, appropriate real-money authorization and real qualified track record (> existing gate constraints). Owner separately approves DNS cutover/retirement only after verified backups and stable PAPER. | All existing release gates independently verified, rollback tested, no production funds used during rehearsal. |
 
+#### P1 increment: bounded lane tick (in-process)
+
+`runBoundedTick(budgetMs)` in `server/src/bot/bot.ts` runs the existing lanes once, without
+perpetual timers, for a caller that already owns the process (a supervised worker today, a
+durable workflow step later). It reuses the same lane functions, lease, durable lane checkpoints
+and protection heartbeat as `startBot`; it adds no scheduler, route, writer or authority.
+
+- Order is protective first: position books, protection, ticker, scan, background.
+- Protection is never skipped or interrupted for budget. Ticker and scan start only when this
+  tick's protection pass completed and its heartbeat is current; scan also needs a completed
+  ticker pass. The canonical decision, risk gate and OMS still decide every entry.
+- The budget (at most 300 s) only stops later lanes from starting. Each lane reports
+  `COMPLETED`, `FAILED` or `SKIPPED` with a reason (`STANDBY`, `IN_FLIGHT`, `LEASE_LOST`,
+  `PROTECTION_NOT_CURRENT`, `TICKER_NOT_CURRENT`, `BUDGET_EXHAUSTED`).
+- It refuses to run beside the `setInterval` timers, during shutdown, or with an invalid budget.
+- Calls in one process share one engine lease generation. A new process per call would start a
+  new generation whose takeover recovery suspends a running owner session, so entries would stay
+  denied. Durable cross-process invocation identity bound to the session remains open, as does
+  any hosted trigger. No route, cron, Vercel function or configuration change was added, and the
+  serverless startup refusal in `config.ts` is unchanged.
+
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 
 - The incumbent authenticated PAPER allocation route now locks, validates exact cash units and appends the ledger and audit record in one SQLite transaction. Optional UUID `requestId` supports audited matching-intent replay; conflicting reuse is rejected. Unkeyed legacy requests are still accepted as separate new requests (the existing UI does not persist a retry key). An HTTP retry with an uncertain outcome must reuse the original UUID, never create a new one. These are simulated allocations, not Privy wallet movements.
