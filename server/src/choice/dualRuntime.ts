@@ -74,6 +74,8 @@ function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol,
 
 export interface DualResearchRuntimeStatus {
   version: 'dual-runtime-v1';
+  /** Server observation clock, not a source market timestamp. */
+  asOf: number;
   tradingAuthority: false;
   backgroundRunning: boolean;
   fast: { checkedAt: number; stale: boolean; result: FastResearchResult | null; launchIntake: FlinIntakeResult | null };
@@ -87,7 +89,7 @@ export function dualResearchStatus(now = Date.now()): DualResearchRuntimeStatus 
     || fast.sourceAsOf <= 0 || fast.sourceAsOf !== market.dexFetchedAt || now < fastCheckedAt
     || now < fast.sourceAsOf || now - fast.sourceAsOf > FAST_RESEARCH_MAX_AGE_MS;
   return {
-    version: 'dual-runtime-v1', tradingAuthority: false, backgroundRunning: running,
+    version: 'dual-runtime-v1', asOf: now, tradingAuthority: false, backgroundRunning: running,
     fast: { checkedAt: fastCheckedAt, stale: fastStale, result: fast && {
       ...fast, candidates: fast.candidates.map((candidate) => {
         const route = candidate.routeObservation;

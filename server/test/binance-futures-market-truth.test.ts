@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FuturesMarketTruthWindow, observeFuturesTruth, sampleFuturesMarketTruth } from '../src/providers/binanceFuturesMarketTruth.js';
-import { FP_SCALE } from '../src/market/tradeBars.js';
+import { DEEP_TRADE_BARS, FP_SCALE, TradeBarBuilder, type TradeEvent } from '../src/market/tradeBars.js';
+import { ObservedFlowProfile, observedDepth } from '../src/market/orderFlow.js';
 
 const T = Date.UTC(2026, 10, 30, 12);
 const snap = (at = T + 100, over: Record<string, unknown> = {}) => ({
@@ -39,6 +40,17 @@ describe('USD-M market truth sample', () => {
         bestAskFp: (101n * FP_SCALE + FP_SCALE / 4n).toString(),
         bars: [{ startMs: T + 2_000, endMs: T + 3_000, trades: 2,
           buyBaseFp: '2000000001', sellBaseFp: '1000000000', deltaBaseFp: '1000000001' }] } });
+    expect(result.evidence?.flow).toEqual({
+      barCount: 1, coveredSeconds: 1, firstBarStartMs: T + 2_000, lastBarEndMs: T + 3_000,
+      aggregatePrints: 2, buyBaseFp: '2000000001', sellBaseFp: '1000000000', deltaBaseFp: '1000000001',
+      profileStatus: 'OBSERVED', pointOfControlPriceFp: '100200000000',
+      levels: [{ priceFp: '100200000000', buyBaseFp: '2000000001', sellBaseFp: '1000000000',
+        deltaBaseFp: '1000000001', aggregatePrints: 2 }],
+    });
+    expect(result.evidence?.depth).toMatchObject({
+      levelLimit: 10, bidLevels: 2, askLevels: 2, trackedBidLevels: 2, trackedAskLevels: 2,
+      bidBaseFp: '4000000000', askBaseFp: '4000000000', imbalanceBps: 0, micropriceFp: '100375000000',
+    });
     expect(() => JSON.stringify(result)).not.toThrow();
   });
   it('orders same-millisecond trades by numeric venue sequence across digit boundaries', () => {
@@ -52,6 +64,67 @@ describe('USD-M market truth sample', () => {
     expect(w.finish(T + 5_500)).toMatchObject({ status: 'OBSERVED', tradingAuthority: false,
       evidence: { bars: [{ startMs: T + 2_000, trades: 2, openFp: '100000000000',
         closeFp: '102000000000', lowFp: '100000000000', highFp: '102000000000', vwapFp: '101000000000' }] } });
+  });
+  it('aggregates multiple exact prices over only covered finalized seconds with deterministic lower-price POC ties', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 1_100, { p: '88', q: '1000' }), T + 1_100); // partial first second
+    w.trade(trade(2, T + 2_100, { p: '102', q: '3' }), T + 2_100);
+    w.trade(trade(3, T + 2_200, { p: '100', q: '2', m: true }), T + 2_200);
+    w.trade(trade(4, T + 2_300, { p: '100', q: '1' }), T + 2_300);
+    w.trade(trade(5, T + 3_200, { p: '888', q: '1000' }), T + 3_200); // not yet final
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(6, T + 5_100), T + 5_100);
+    expect(w.finish(T + 5_500).evidence?.flow).toMatchObject({
+      coveredSeconds: 1, aggregatePrints: 3, buyBaseFp: '4000000000', sellBaseFp: '2000000000',
+      deltaBaseFp: '2000000000', pointOfControlPriceFp: '100000000000', levels: [
+        { priceFp: '100000000000', buyBaseFp: '1000000000', sellBaseFp: '2000000000', deltaBaseFp: '-1000000000' },
+        { priceFp: '102000000000', buyBaseFp: '3000000000', sellBaseFp: '0', deltaBaseFp: '3000000000' },
+      ],
+    });
+  });
+  it('withholds the footprint on the bounded price-time level cap without altering canonical delta', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 1_100), T + 1_100);
+    for (let i = 0; i < 257; i++) w.trade(trade(i + 2, T + 2_100, { p: String(100 + i), q: '1' }), T + 2_100);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(259, T + 5_100), T + 5_100);
+    expect(w.finish(T + 5_500)).toMatchObject({ status: 'OBSERVED', tradingAuthority: false,
+      evidence: { flow: { profileStatus: 'LEVEL_LIMIT', levels: null, pointOfControlPriceFp: null,
+        aggregatePrints: 257, buyBaseFp: '257000000000', sellBaseFp: '0', deltaBaseFp: '257000000000' } } });
+  });
+  it('publishes only matched depth levels and leaves flow unavailable without a complete finalized second', () => {
+    const w = bridged();
+    w.depth(depth(102, T + 250, { a: [['102', '0']] }), T + 250);
+    w.trade(trade(1, T + 300), T + 300);
+    w.trade(trade(2, T + 400), T + 400);
+    expect(w.finish(T + 500)).toMatchObject({ status: 'OBSERVED', tradingAuthority: false,
+      evidence: { flow: null, depth: { bidLevels: 1, askLevels: 1, trackedBidLevels: 2, trackedAskLevels: 1,
+        bidBaseFp: '1000000000', askBaseFp: '2000000000', imbalanceBps: -3333 } } });
+  });
+  it('uses the nearest ten matched displayed levels rather than summing a distant or unmatched book', () => {
+    const bids = new Map<bigint, bigint>(Array.from({ length: 12 }, (_, i) => [BigInt(90 + i) * FP_SCALE, FP_SCALE] as const));
+    const asks = new Map(Array.from({ length: 11 }, (_, i) => [BigInt(102 + i) * FP_SCALE, 2n * FP_SCALE] as const));
+    bids.set(90n * FP_SCALE, 1_000_000n * FP_SCALE); // outside the ten best tracked levels
+    expect(observedDepth(bids, asks)).toMatchObject({
+      bidLevels: 10, askLevels: 10, trackedBidLevels: 12, trackedAskLevels: 11,
+      bidBaseFp: '10000000000', askBaseFp: '20000000000', imbalanceBps: -3333,
+      micropriceFp: '101333333333', spreadMilliBps: 98522,
+    });
+  });
+  it('denies profile mismatches against canonical finalized bars and never publishes invalid totals', () => {
+    const barBuilder = new TradeBarBuilder({ ...DEEP_TRADE_BARS, instrumentId: 'fixture', baseIntervalMs: 1000,
+      intervalsMs: [1000], allowedLatenessMs: 0 });
+    const event: TradeEvent = { instrumentId: 'fixture', eventId: '1', eventTimeMs: T + 100,
+      priceFp: 100n * FP_SCALE, baseQtyFp: FP_SCALE, aggressor: 'buy', finality: 'final' };
+    expect(barBuilder.ingest(event, T + 100).status).toBe('ACCEPTED');
+    barBuilder.advance(T + 1000);
+    const bars = barBuilder.finalBars(1000).filter(bar => bar.trades > 0);
+    expect(bars).toHaveLength(1);
+    const profile = new ObservedFlowProfile();
+    profile.accept({ ...event, baseQtyFp: 2n * FP_SCALE });
+    expect(profile.project(bars)).toMatchObject({ profileStatus: 'BAR_MISMATCH', levels: null,
+      buyBaseFp: '1000000000', deltaBaseFp: '1000000000', pointOfControlPriceFp: null });
+    expect(profile.project([{ ...bars[0], quality: { ...bars[0].quality, feedGap: true } }])).toBeNull();
   });
   it.each([
     ['missing previous update', { pu: 98 }, 'DEPTH_SEQUENCE_GAP'],

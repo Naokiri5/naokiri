@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import { TradeBarBuilder, FP_SCALE, DEEP_TRADE_BARS, type TradeEvent } from '../market/tradeBars.js';
+import { ObservedFlowProfile, observedDepth, type ObservedDepth, type ObservedFlow } from '../market/orderFlow.js';
 import { fetchProvider } from './http.js';
 import { FUTURES_RESEARCH_SYMBOLS, futuresResearchInstrumentId, type FuturesResearchSymbol } from './binanceFuturesResearch.js';
 
@@ -75,6 +76,9 @@ export interface FuturesTruthObservation {
     lastUpdateId: number; depthEvents: number; tradeEvents: number;
     depthAt: number; tradeAt: number;
     bestBidFp: string; bestAskFp: string;
+    /** Bounded market-observation projections; not actionable or complete depth. */
+    depth: ObservedDepth;
+    flow: ObservedFlow | null;
     /** Only fully observed, finalized one-second bars, not session-level CVD. */
     bars: { startMs: number; endMs: number; trades: number; buyBaseFp: string; sellBaseFp: string; deltaBaseFp: string; openFp: string; closeFp: string; highFp: string; lowFp: string; vwapFp: string }[];
   };
@@ -103,6 +107,7 @@ export class FuturesMarketTruthWindow {
   private clock: number;
   private invalid: string | null = null;
   private readonly bars: TradeBarBuilder;
+  private readonly profile = new ObservedFlowProfile();
 
   constructor(private readonly symbol: FuturesResearchSymbol, private readonly startedAt: number) {
     if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(startedAt) || startedAt <= 0) throw new Error('INVALID_SAMPLE');
@@ -174,6 +179,7 @@ export class FuturesMarketTruthWindow {
       const trade: TradeEvent = { instrumentId: futuresResearchInstrumentId(this.symbol), eventId: 'agg:' + String(id).padStart(16, '0'),
         eventTimeMs: at, priceFp: exact(row.p), baseQtyFp: exact(row.q), aggressor: row.m ? 'sell' : 'buy', finality: 'final' };
       if (this.bars.ingest(trade, now).status !== 'ACCEPTED') throw new Error('TRADE_BAR_REJECTED');
+      this.profile.accept(trade);
       this.lastTradeId = id; this.lastRawTradeId = last;
       if (!this.firstTradeAt) this.firstTradeAt = at;
       this.tradeAt = at; this.tradeEvents++;
@@ -186,9 +192,10 @@ export class FuturesMarketTruthWindow {
         now - this.tradeAt >= FUTURES_TRUTH_MAX_AGE_MS)
       return observation(this.symbol, this.startedAt, now, 'UNAVAILABLE', 'INSUFFICIENT_FRESH_CONTINUITY');
     this.bars.advance(now);
-    const bars = this.bars.finalBars(1_000).filter(bar =>
+    const finalized = this.bars.finalBars(1_000).filter(bar =>
       bar.startMs >= this.firstTradeAt && bar.endMs <= this.tradeAt && bar.trades > 0 && !bar.quality.feedGap &&
-      !bar.quality.invalidated && bar.quality.provisionalTrades === 0).map(bar => {
+      !bar.quality.invalidated && bar.quality.provisionalTrades === 0);
+    const bars = finalized.map(bar => {
       const sell = bar.baseVolumeFp - bar.buyBaseFp;
       return { startMs: bar.startMs, endMs: bar.endMs, trades: bar.trades,
         openFp: bar.openFp!.toString(), closeFp: bar.closeFp!.toString(), highFp: bar.highFp!.toString(), lowFp: bar.lowFp!.toString(), vwapFp: bar.vwapFp!.toString(),
@@ -196,7 +203,8 @@ export class FuturesMarketTruthWindow {
     });
     const result = observation(this.symbol, this.startedAt, now, 'OBSERVED', null, {
       lastUpdateId: this.lastId!, depthEvents: this.depthEvents, tradeEvents: this.tradeEvents, depthAt: this.depthAt,
-      tradeAt: this.tradeAt, bestBidFp: extrema(this.bids, true).toString(), bestAskFp: extrema(this.asks, false).toString(), bars,
+      tradeAt: this.tradeAt, bestBidFp: extrema(this.bids, true).toString(), bestAskFp: extrema(this.asks, false).toString(),
+      depth: observedDepth(this.bids, this.asks), flow: this.profile.project(finalized), bars,
     });
     // Never extend the source lifetime by freezing or publishing the sample.
     result.expiresAt = Math.min(this.depthAt, this.tradeAt) + FUTURES_TRUTH_MAX_AGE_MS;

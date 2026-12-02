@@ -597,3 +597,32 @@ remain unimplemented here by explicit dependency order, not treated as complete.
 The later database branch must be based on the merged main and include genuine
 PG16 tests against the actual transactional writer. PAPER defaults and LIVE locks
 remain unchanged.
+
+## Order Flow & Microstructure Skill — DEEP research increment
+
+Reference: supplied Order Flow Tracker v2.6 archive (`order-flow-screener-main`,
+source revision `3815636e550e8d22d8099972f191e67717ec0ca0`, Apache-2.0).
+Reviewed the README and footprint, analytics and microstructure engine
+concepts. This increment independently implements compatible projections;
+no upstream UI, assets, SDKs, source code, credentials, build system, or
+standalone terminal are imported.
+
+| Capability | Canonical MIA integration |
+|---|---|
+| Public market events | Existing bounded `providers/binanceFuturesMarketTruth.ts` stream sample; no additional feed, exchange account, scheduler or venue adapter. |
+| Footprint and delta | `market/orderFlow.ts` projects exact 1e9 fixed-point accepted trades against the same finalized, fully observed nonempty seconds exported by `market/tradeBars.ts`. Per-second buy/sell volume and aggregate print count must reconcile. The sampled delta and point of control (lower price breaks ties) are not session CVD or volume accumulated continuously. |
+| Depth | Nearest matched tracked bid/ask levels (up to ten each) from the same bridged book: signed base-size imbalance, spread in milli-bps, and displayed-size-weighted microprice. Finite snapshot coverage is not complete or executable venue liquidity. |
+| Bounded quality | At most 256 per-second price cells; overflow suppresses the entire footprint rather than truncating volume. Missing complete bars yields null flow. Any existing invalidation, lease loss, offline or expired sample still suppresses evidence. |
+| BrainOS handoff | Existing leader-owned rotating DEEP research pass and owner-authenticated `/api/choice/dual/status`, with server response clock for conservative expiry. No vote, qualified strategy, order authorization, risk mutation, ledger or new trade execution path. |
+| MIA UI | Existing Autopilot DEEP / Strategy architect / Perpetual futures research displays exact decimal values, observed scope, matched depth, buy/sell/delta and an expandable price-level table. Client expiry is bounded by source age, request-send monotonic time, server observation clock and wall time. No new route, feed or polling loop. |
+
+The existing five-minute rotating research cadence and maximum three-second
+source freshness remain unchanged. This is deliberately a finite sample, not
+a continuous footprint terminal; useful continuous CVD, tape/market heatmaps,
+liquidation feeds, multi-venue aggregation, and absorption/iceberg heuristics
+require a qualified persistent data fabric with correct venue coverage,
+sequence/replay and measured latency. Existing funding, OI, VWAP, chart and
+volume-spike components remain their canonical owners. Do not duplicate them.
+PAPER remains the default and LIVE locked; no claim of predictive skill or
+profitability is made. This feature belongs in a separate stacked review on the
+stabilization PR #140 base and can be retargeted after that baseline merges.
