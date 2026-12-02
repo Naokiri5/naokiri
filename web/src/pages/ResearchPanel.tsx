@@ -1,8 +1,9 @@
 import { RESEARCH_TIMEFRAMES, useWorkspacePreferences, type ResearchTimeframe } from '../workspacePreferences';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { fmt, useApi } from '../api';
 import { Icon } from '../brand';
+import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample } from '../orderFlowEvidence';
 import { Badge, Card, Empty, ErrorLine, Freshness } from '../ui';
 import type { Mind } from './AutopilotSession';
 import { CandleChart, type MarketCandle, type MarketPriceLevel } from './Markets';
@@ -76,9 +77,10 @@ type DeepResult = {
     requiredMissing: readonly string[];
   } | null;
 };
-type DeepStatus = { symbol: string | null; stale: boolean; error: string | null; result: DeepResult | null };
+type DeepStatus = { symbol: string | null; stale: boolean; error: string | null; result: DeepResult | null; marketTruth?: OrderFlowSample | null };
 type DeepInstrument = DeepStatus & { instrumentId: string; symbol: string };
 type ResearchSnapshot = {
+  asOf?: number;
   tradingAuthority: false;
   fast: { stale: boolean; result: FastResult | null };
   deep: DeepStatus;
@@ -134,7 +136,52 @@ function DeepEvidence({ result }: { result: DeepResult }) {
   </div>;
 }
 
-function FuturesResearch({ research }: { research: ResearchSnapshot | null }) {
+function OrderFlowEvidence({ sample, symbol, serverAsOf, requestedAt }: {
+  sample: OrderFlowSample | null | undefined; symbol: string | null | undefined;
+  serverAsOf: number | undefined; requestedAt: number | null;
+}) {
+  const [, expire] = useState(0);
+  const remaining = orderFlowRemainingMs(sample, symbol, serverAsOf, requestedAt, Date.now(), performance.now());
+  useEffect(() => {
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => expire(value => value + 1), Math.max(1, Math.ceil(remaining)));
+    return () => window.clearTimeout(timer);
+  }, [remaining, sample, symbol, serverAsOf, requestedAt]);
+  const evidence = remaining > 0 ? sample?.evidence : null;
+  return <div className="col mia-research-detail" role="region" aria-label="DEEP order-flow sample">
+    <div className="row between"><strong>Order flow · USD-M research</strong><Badge v={evidence ? 'Observed sample' : 'Unavailable'} /></div>
+    {!evidence ? <div className="hint">Awaiting a fresh bounded stream sample. Observations expire after at most three seconds; this is not a continuous order book.</div> : <>
+      <dl className="mia-facts">
+        <dt>Tracked depth</dt><dd>{evidence.depth.bidLevels} bids / {evidence.depth.askLevels} asks · closest matched levels</dd>
+        <dt>Bid / ask displayed base size</dt><dd>{formatFlowFixed(evidence.depth.bidBaseFp)} / {formatFlowFixed(evidence.depth.askBaseFp)}</dd>
+        <dt>Depth imbalance</dt><dd>{fmt.num(evidence.depth.imbalanceBps / 100, 2)}% · bid minus ask</dd>
+        <dt>Spread</dt><dd>{fmt.num(evidence.depth.spreadMilliBps / 1_000, 3)} bps</dd>
+        <dt>Microprice</dt><dd>{formatFlowFixed(evidence.depth.micropriceFp)} USDT</dd>
+      </dl>
+      {evidence.flow ? <>
+        <dl className="mia-facts">
+          <dt>Finalized coverage</dt><dd>{evidence.flow.coveredSeconds} observed seconds · {evidence.flow.aggregatePrints} aggregate prints</dd>
+          <dt>Buy / sell base volume</dt><dd>{formatFlowFixed(evidence.flow.buyBaseFp)} / {formatFlowFixed(evidence.flow.sellBaseFp)}</dd>
+          <dt>Observed sample delta</dt><dd>{formatFlowFixed(evidence.flow.deltaBaseFp)} base · not session CVD</dd>
+          <dt>Sample point of control</dt><dd>{formatFlowFixed(evidence.flow.pointOfControlPriceFp)} USDT</dd>
+        </dl>
+        {evidence.flow.profileStatus === 'OBSERVED' && Array.isArray(evidence.flow.levels) ?
+          <details><summary>Executed volume at price ({evidence.flow.levels.length} levels)</summary>
+            <div className="tablewrap"><table aria-label="Sample executed volume at price">
+              <thead><tr><th>Price (USDT)</th><th className="num">Buy base</th><th className="num">Sell base</th><th className="num">Delta</th></tr></thead>
+              <tbody>{evidence.flow.levels.map(level => <tr key={level.priceFp}>
+                <td>{formatFlowFixed(level.priceFp)}</td><td className="num">{formatFlowFixed(level.buyBaseFp)}</td>
+                <td className="num">{formatFlowFixed(level.sellBaseFp)}</td><td className="num">{formatFlowFixed(level.deltaBaseFp)}</td>
+              </tr>)}</tbody>
+            </table></div>
+          </details> : <div className="hint">Footprint unavailable: {reasonText(evidence.flow.profileStatus)}. No partial levels are presented.</div>}
+      </> : <div className="hint">No completely observed finalized trade seconds in this sample.</div>}
+      <div className="hint">Observed {fmt.time(sample?.observedAt)} · single venue, research only. No executable liquidity or trading approval.</div>
+    </>}
+  </div>;
+}
+
+function FuturesResearch({ research, requestedAt }: { research: ResearchSnapshot | null; requestedAt: number | null }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   if (research?.tradingAuthority !== false) return null;
   const instruments = research.deepInstruments;
@@ -155,6 +202,7 @@ function FuturesResearch({ research }: { research: ResearchSnapshot | null }) {
       </select>
     </label> : null}
     {result && matchesMarket && !stale && !row?.error ? <DeepEvidence result={result} /> : <Empty>{status}</Empty>}
+    <OrderFlowEvidence sample={row?.marketTruth} symbol={row?.symbol} serverAsOf={research.asOf} requestedAt={requestedAt} />
   </details>;
 }
 
@@ -317,7 +365,7 @@ function DeepWorkspace({ source, positions, activity, paperPositions }: Workspac
   return <DeepEvidenceWorkspace symbol={symbol} interval={interval}
     positions={positions} activity={activity} paperPositions={paperPositions}
     // useApi(null) keeps its last data; show command research only while the command source is active and healthy.
-    research={source === 'command' && !command.error ? command.data : null}
+    research={source === 'command' && !command.error ? command.data : null} researchRequestedAt={command.requestedAt}
     marketPicker={<label className="mia-network-filter">Spot market
       <select value={symbol} onChange={(event) => setSymbol(event.target.value)}>
         {symbols.map((item) => <option key={item} value={item}>{item}</option>)}
@@ -328,8 +376,8 @@ function DeepWorkspace({ source, positions, activity, paperPositions }: Workspac
     </div>} />;
 }
 
-function DeepEvidenceWorkspace({ symbol, interval, positions, activity, research, marketPicker, timeframePicker, paperPositions }: {
-  symbol: string; interval: Timeframe; positions: ReactNode; activity: ReactNode; research: ResearchSnapshot | null;
+function DeepEvidenceWorkspace({ symbol, interval, positions, activity, research, researchRequestedAt, marketPicker, timeframePicker, paperPositions }: {
+  symbol: string; interval: Timeframe; positions: ReactNode; activity: ReactNode; research: ResearchSnapshot | null; researchRequestedAt: number | null;
   marketPicker: ReactNode; timeframePicker: ReactNode; paperPositions?: readonly SpotPosition[];
 }) {
   const { data, loading, error } = useApi<InstrumentSnapshot>(`/api/instrument/${encodeURIComponent(symbol)}?interval=${interval}`,
@@ -355,7 +403,7 @@ function DeepEvidenceWorkspace({ symbol, interval, positions, activity, research
     <Card title="Strategy architect" className="mia-research" right={<Badge v="Research only" />}>
       <div role="region" aria-label="Strategy architect">
         <SpotEvidence snapshot={error ? null : data} symbol={symbol} interval={interval} />
-        <FuturesResearch research={research} />
+        <FuturesResearch research={research} requestedAt={researchRequestedAt} />
       </div>
       <Link className="mia-panel-link" to="/ditas">Decision intelligence <Icon name="arrow" size={15} /></Link>
     </Card>

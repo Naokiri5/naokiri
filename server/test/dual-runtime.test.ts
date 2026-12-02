@@ -95,7 +95,10 @@ describe('running dual-intelligence background research', () => {
       evidence: sample.evidence && { ...sample.evidence, depthAt: NOW, tradeAt: NOW }, expiresAt: NOW + 3_000 };
     const state = await runDualResearchPass(async symbol => snapshot(symbol, NOW - 2000), NOW,
       () => true, async () => [], {}, async () => sampled);
-    expect(state.deep.marketTruth).toMatchObject({ symbol: 'BTCUSDT', status: 'OBSERVED', tradingAuthority: false });
+    expect(state.deep.marketTruth).toMatchObject({ symbol: 'BTCUSDT', status: 'OBSERVED', tradingAuthority: false,
+      evidence: { depth: { imbalanceBps: 0, bidLevels: 1, askLevels: 1 }, flow: null } });
+    expect(state.asOf).toBeGreaterThanOrEqual(NOW);
+    expect(dualResearchStatus(NOW).asOf).toBe(NOW);
     expect(state.deep.result?.asOf).toBe(NOW - 2000);
     expect(state.deep.result?.tradingAuthority).toBe(false);
     expect(dualResearchStatus(NOW + 3_000).deep.marketTruth).toMatchObject({ status: 'STALE', evidence: null });
