@@ -257,6 +257,27 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
 - Still open for F1/F2: entry (with competing-entry overspend protection under a shared account lock),
   approvals, bundles, policy and marks; CI PostgreSQL 16 concurrency for settlement; the single-writer switch.
 
+#### F1 increment 2: entry settlement under the PostgreSQL ledger lock
+
+- `exec/settlementContract.ts` adds `entryFillDenial` (slippage, price through stop or target, notional and
+  per-trade/aggregate depth-walk risk limits, with the incumbent reason strings) and `planEntrySettlement`
+  (position exit state, hold policy, ledger debits). `portfolio/sessionCapital.ts` now exposes one session
+  capital SQL for both stores and the pure `foldSessionCapital`; `ops/tradingMandate.ts` exposes the pure
+  `mandateCapitalVerdict`. The SQLite OMS uses all of them with unchanged order, SQL and messages.
+- `PostgresEntrySettlement` (in `exec/postgresSettlement.ts`) takes the engine fence, then the session row,
+  then the ledger and audit table locks, and re-checks under them: duplicate client order, running PAPER
+  SPOT session bound to this fence, mandate binding/scope/expiry/strategy/policy, consensus expiry, accepted
+  policy version, the executable fill limits, exact cash units and the session capital ceiling. It then writes
+  the entry order, fill, position, protective stop, BUY and FEE ledger rows and the BUY fill event with session
+  evidence, and checks the fence again before `COMMIT`. Competing entries serialize on those locks.
+- Still caller-supplied (SQLite-evaluated, F6.03/F6.04): the canonical risk gate and authorization, plus
+  reconciliation, protection checkpoint, runtime integrity, owner control and the strategy configuration
+  version. Rejections are returned, not recorded (approvals/rejects are the next slice).
+- `test/entry-settlement-paired.test.ts`: identical booked rows and fill event from the same snapshot and gate
+  output; competing entries never overspend exact cash; the capital ceiling, duplicate, policy version, clock,
+  consensus expiry, stale book, price through stop, stale strategy configuration, non-running or unbound
+  session refusals; rollback on lease expiry inside the unit.
+
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 
 - The incumbent authenticated PAPER allocation route now locks, validates exact cash units and appends the ledger and audit record in one SQLite transaction. Optional UUID `requestId` supports audited matching-intent replay; conflicting reuse is rejected. Unkeyed legacy requests are still accepted as separate new requests (the existing UI does not persist a retry key). An HTTP retry with an uncertain outcome must reuse the original UUID, never create a new one. These are simulated allocations, not Privy wallet movements.

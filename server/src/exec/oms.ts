@@ -12,7 +12,7 @@ import { notify } from '../notify/notify.js';
 import { bus } from '../core/bus.js';
 import { audit } from '../core/audit.js';
 import { getControl, updateControl } from '../core/mode.js';
-import { stepExit, newExitState, type ExitState } from '../lab/exits.js';
+import { stepExit, type ExitState } from '../lab/exits.js';
 import { record } from '../core/latency.js';
 import type { DecisionReport } from '../decision/engine.js';
 import { reportUnprotected, markRecovered, sweepClosedPositions } from './incidents.js';
@@ -27,7 +27,7 @@ import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '
 import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
 import { PAPER_STOP_TYPE, UNFILLED_APPROVAL, VENUE } from './paperOrders.js';
-import { planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
+import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
 export { VENUE };
 
 /**
@@ -221,26 +221,11 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       const sim = simulateEntryFill(s.instrumentId, qty, nowTs);
       if (!sim.fill) return { reason: sim.reason! };
       const fill = sim.fill;
-      if (fill.impactBps > pol.maxSlippageBps) return { reason: `SLIPPAGE ${fill.impactBps.toFixed(1)}bps at submission` };
-      if (fill.price <= s.stopLoss) return { reason: 'PRICE_THROUGH_STOP' };
-      if (s.takeProfit.some((t) => !Number.isFinite(t?.price) || !Number.isFinite(t?.fraction) || t.fraction <= 0) ||
-          s.takeProfit.reduce((total, target) => total + target.fraction, 0) > 1 + 1e-9) return { reason: 'INVALID_TARGETS' };
-      if (s.takeProfit.some((t) => t.price <= fill.price)) return { reason: 'PRICE_THROUGH_TARGET: fill would be at or above a take-profit level' };
-      const notional = fill.price * qty;
-      if (!Number.isFinite(notional) || notional > fresh.sizing.maxNotional + 1e-9) {
-        return { reason: `POSITION_NOTIONAL_LIMIT: fill ${notional.toFixed(2)}, limit ${fresh.sizing.maxNotional.toFixed(2)}` };
-      }
-      // The canonical risk gate sized against a conservative entry. Defend that invariant again
-      // using the actual depth-walk fill before writing any order, position or financial ledger row.
-      const worstStopFill = fresh.sizing.conservativeStopFill;
-      const actualPlannedMaxLoss = qty * (fill.price - worstStopFill + pol.feeRate * (fill.price + worstStopFill));
-      if (!Number.isFinite(actualPlannedMaxLoss) || actualPlannedMaxLoss <= 0 ||
-          actualPlannedMaxLoss > fresh.sizing.riskBudget + 1e-9) {
-        return { reason: 'EXECUTED_TRADE_RISK_LIMIT: depth-walk fill exceeds the per-trade loss budget' };
-      }
-      if (actualPlannedMaxLoss > fresh.sizing.remainingOpenRisk + 1e-9) {
-        return { reason: 'EXECUTED_AGGREGATE_RISK_LIMIT: depth-walk fill exceeds the account risk budget' };
-      }
+      // Post-authorization fill checks shared with the PostgreSQL rehearsal (exec/settlementContract.ts).
+      const checked = entryFillDenial({ fill, qty, stopLoss: s.stopLoss, takeProfit: s.takeProfit, maxSlippageBps: pol.maxSlippageBps,
+        feeRate: pol.feeRate, sizing: fresh.sizing });
+      if ('reason' in checked) return { reason: checked.reason };
+      const { notional, plannedMaxLoss: actualPlannedMaxLoss } = checked;
       const fee = notional * pol.feeRate;
       // Match the two separate canonical ledger writes exactly; rounding their
       // combined floating-point value can understate the debit by a cash unit.
@@ -265,13 +250,10 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       const unauthorized = entryExecutionDenial(authorization, { account: PAPER_ACCOUNT, instrumentId: s.instrumentId, side: 'buy',
         mode: getControl().mode, qty, price: fill.price, fee, policyVersion: currentPolicy()?.version ?? null, nowTs });
       if (unauthorized) return { reason: unauthorized };
-      const R = fill.price - s.stopLoss;
-      const tgts = s.takeProfit.map((t) => ({ r: (t.price - fill.price) / R, fraction: t.fraction }));
-      const st = newExitState(fill.price, s.stopLoss, qty, tgts, null, 0);
       const posId = uid('pos');
       const strat = s.strategy.id;
-      const maxHoldMs = (strat === 'range_reversion' ? 24 : strat === 'trend_pullback' ? 48 : 72) * 3600_000;
-      const trailAfterR = strat === 'trend_pullback' ? 1 : strat === 'donchian_breakout' ? 1.5 : null;
+      const plan = planEntrySettlement({ qty, fillPrice: fill.price, stopLoss: s.stopLoss, takeProfit: s.takeProfit, strategyId: strat,
+        asset: s.asset, notional, fee });
       const cash = fromUnits(availableUnits);
       const total = notional + fee;
       if (!Number.isFinite(total) || !Number.isFinite(cash) || total > cash + 1e-9) {
@@ -287,17 +269,17 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       run('INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES (?,?,?,?,?,?,?)', fillId, oid, qty, fill.price, fee, 'TAKER', nowTs);
       crashpoint('entry.fill');
       run('INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,realized_pnl,fees,max_hold_ms,decision_id,planned_risk) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        posId, PAPER_ACCOUNT, s.instrumentId, s.market, 'LONG', strat, qty, fill.price, s.stopLoss, s.stopLoss, J({ qtyInit: qty, trailAfterR, targets: st.targets, lastPx: fill.price }), 'OPEN', nowTs, -fee, fee, maxHoldMs, s.id, actualPlannedMaxLoss);
+        posId, PAPER_ACCOUNT, s.instrumentId, s.market, 'LONG', strat, qty, fill.price, s.stopLoss, s.stopLoss, J(plan.targetsState), 'OPEN', nowTs, -fee, fee, plan.maxHoldMs, s.id, actualPlannedMaxLoss);
       crashpoint('entry.position');
       // Protective stop: paper venue has no exchange-native stop; OMS monitors it. Recorded explicitly.
       insertOrder({ clientOrderId: `stop-${posId}`, instrument: s.instrumentId, side: 'SELL', type: PAPER_STOP_TYPE, qty, stop: s.stopLoss, status: 'ACTIVE', purpose: 'PROTECTIVE_STOP', positionId: posId, at: nowTs });
       crashpoint('entry.stop');
-      ledger(PAPER_ACCOUNT, 'BUY', -notional, oid, `${s.asset} entry`, nowTs);
+      ledger(PAPER_ACCOUNT, 'BUY', plan.buyAmount, oid, plan.buyNote, nowTs);
       crashpoint('entry.buy');
-      ledger(PAPER_ACCOUNT, 'FEE', -fee, oid, 'entry fee', nowTs);
+      ledger(PAPER_ACCOUNT, 'FEE', plan.feeAmount, oid, plan.feeNote, nowTs);
       recordPaperFill({ fillId, orderId: oid, positionId: posId, instrumentId: s.instrumentId, decisionId: s.id,
         side: 'BUY', qty, price: fill.price, fee, impactBps: fill.impactBps, at: nowTs, closed: false, strategy: strat,
-        netPnlAfterFill: -fee, policyVersion: fresh.policyVersion, report });
+        netPnlAfterFill: plan.netPnlAfterFill, policyVersion: fresh.policyVersion, report });
       crashpoint('entry.precommit');
       assertWriteFence(fence);
       return { orderId: oid, posId, qty, fill, fee, fresh, strat, costUnits, plannedMaxLoss: actualPlannedMaxLoss };

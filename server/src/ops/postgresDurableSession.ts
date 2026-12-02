@@ -35,7 +35,8 @@ const sessionRow = z.object({
   lease_epoch: optionalInteger,
 });
 
-async function readLocked(query: PgQuery): Promise<DurableBrainosSession | null> {
+/** Validated session row under FOR UPDATE (lock order: engine fence, then session). Shared with the settlement rehearsal. */
+export async function readLocked(query: PgQuery): Promise<DurableBrainosSession | null> {
   const raw = (await query(`SELECT session_id,version::text,state,environment,mind,lease_holder,lease_acquired_at::text,
     fence_epoch::text,suspend_reason,started_at::text,closed_at::text,updated_at::text,market_scope,
     capital_ceiling,risk_policy_version::text,authorized_by,authorized_at::text,expires_at::text,strategy_config_version,

@@ -123,8 +123,17 @@ export function mandateCapitalInUse(mandate: TradingMandate, at = Date.now()) {
 export function mandateCapitalDenial(columns: MandateColumns, entryCostUnits: number, at = Date.now()): string | null {
   const mandate = completeMandate(columns);
   if (!mandate) return 'SESSION_MANDATE_MISSING';
+  return mandateCapitalVerdict(mandate, () => sessionCapitalUnits(mandate.authorized_at, at), entryCostUnits);
+}
+
+/**
+ * Pure ceiling verdict shared with the PostgreSQL rehearsal: `capital` reads the session-era projection in the
+ * caller's own store and transaction. Any unverifiable booking or amount fails closed.
+ */
+export function mandateCapitalVerdict(mandate: TradingMandate, capital: () => { openUnits: number; realizedUnits: number },
+  entryCostUnits: number): string | null {
   try {
-    const { openUnits, realizedUnits } = sessionCapitalUnits(mandate.authorized_at, at);
+    const { openUnits, realizedUnits } = capital();
     const loss = Math.max(0, -realizedUnits);
     if (checkedUnits(entryCostUnits) <= 0) return 'MANDATE_CAPITAL_UNVERIFIABLE';
     const ceiling = floorPositiveCashUnits(mandate.capital_ceiling);
