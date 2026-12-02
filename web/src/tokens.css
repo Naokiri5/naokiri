@@ -104,3 +104,9 @@
 }
 
 .mia-mark, .mia-wordmark-point { color: var(--mia-lime); }
+
+/* V4 identity: dedicated black (Daylight) and white (Midnight) monochrome artwork; original pixels preserved. */
+.mia-brand-v4 { object-fit: contain; flex-shrink: 0; filter: none; }
+.mia-wordmark-art { display: block; width: 82px; height: auto; }
+.mia-compact-signature { display: block; width: 108px; height: auto; max-width: 100%; }
+.mia-primary-signature { display: block; width: 168px; height: auto; max-width: 100%; }

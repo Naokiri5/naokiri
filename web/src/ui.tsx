@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { fmt } from './api';
 
-export function Card({ title, right, children, flush, className }: { title?: ReactNode; right?: ReactNode; children: ReactNode; flush?: boolean; className?: string }) {
-  return <section className={`card ${className ?? ''}`}>{(title || right) && <div className="hd"><h2>{title}</h2><div className="row">{right}</div></div>}<div className={`bd ${flush ? 'flush' : ''}`}>{children}</div></section>;
+export function Card({ title, right, children, flush, className, id }: { id?: string; title?: ReactNode; right?: ReactNode; children: ReactNode; flush?: boolean; className?: string }) {
+  return <section id={id} tabIndex={id ? -1 : undefined} className={`card ${className ?? ''}`}>{(title || right) && <div className="hd"><h2>{title}</h2><div className="row">{right}</div></div>}<div className={`bd ${flush ? 'flush' : ''}`}>{children}</div></section>;
 }
 export function Stat({ k, v, s, tone }: { k: string; v: ReactNode; s?: ReactNode; tone?: 'up' | 'down' | 'warn' }) {
   return <div className="card stat"><div className="bd"><div className="k">{k}</div><div className={`v ${tone ?? ''}`}>{v}</div>{s && <div className="s">{s}</div>}</div></div>;

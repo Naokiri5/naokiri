@@ -18,6 +18,7 @@ async function login(p: Page) {
   p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await p.goto('/app');
   const pw = p.locator('input[type=password]');
+  await expect(pw.first()).toBeVisible();
   if (await p.getByText('Owner setup').count()) {
     await pw.nth(0).fill(PW);
     await pw.nth(1).fill(PW);
@@ -73,6 +74,7 @@ test('legacy deep links stay functional and highlight the owning primary section
 
 test('command palette still discovers old screens and the existing risk-reducing action', async () => {
   await page.goto('/app');
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
   await expect(page.locator('h1')).toBeVisible();
   await page.keyboard.press('Control+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
@@ -91,6 +93,7 @@ test('mobile navigation exposes the same four destinations and command search wi
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await login(mobile);
   const bar = mobile.getByRole('navigation', { name: 'Main' });
+  await expect(bar).toBeInViewport();
   await expect(bar.getByRole('link')).toHaveCount(4);
   for (const [name, path] of DESTINATIONS) {
     const link = bar.getByRole('link', { name, exact: true });
@@ -105,6 +108,49 @@ test('mobile navigation exposes the same four destinations and command search wi
   await expect(palette).toBeHidden();
   expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await mobile.close();
+});
+
+test('asset search supports keyboard selection beyond the first result', async () => {
+  await page.route('**/api/markets/search?**', (route) => route.fulfill({ json: [
+    { id: 'btc', base: 'BTC', symbol: 'BTCUSDT' },
+    { id: 'eth', base: 'ETH', symbol: 'ETHUSDT' },
+  ] }));
+  try {
+    await page.goto('/app');
+    const search = page.getByRole('searchbox', { name: 'Search assets' });
+    await search.fill('usdt');
+    const results = page.getByRole('list', { name: 'Matching assets' });
+    const eth = results.getByRole('button', { name: /ETHUSDT/ });
+    await expect(eth).toBeVisible();
+    await search.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(eth).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/terminal\/ETHUSDT$/);
+    await expect(results).toBeHidden();
+  } finally {
+    await page.unroute('**/api/markets/search?**');
+  }
+});
+
+test('desktop sidebar collapses to standalone V4 bear emblem and keeps all destinations accessible', async () => {
+  await page.goto('/app');
+  const shell = page.locator('.shell.mia-operator-shell');
+  const sidebar = page.getByRole('navigation', { name: 'Main' });
+  const collapse = sidebar.getByRole('button', { name: 'Collapse sidebar' });
+  await expect(collapse).toBeVisible();
+  await expect(page.locator('.brand .mia-wordmark-art')).toBeVisible();
+  await collapse.click();
+  await expect(shell).toHaveClass(/collapsed/);
+  await expect(page.locator('.brand .mia-mark')).toBeVisible();
+  await expect(page.locator('.brand .mia-wordmark-art')).toBeHidden();
+  await page.reload();
+  await expect(shell).toHaveClass(/collapsed/);
+  await sidebar.getByRole('link', { name: 'Portfolio', exact: true }).click();
+  await expect(page).toHaveURL(/\/smart-portfolio$/);
+  await sidebar.getByRole('button', { name: 'Expand sidebar' }).click();
+  await expect(shell).not.toHaveClass(/collapsed/);
+  await expect(page.locator('.brand .mia-wordmark-art')).toBeVisible();
 });
 
 test('no uncaught frontend errors during navigation', async () => {

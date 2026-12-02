@@ -65,4 +65,34 @@ test('motion preference is honored and can be saved', async ({ page }) => {
   await page.reload();
   await expect(page.getByRole('button', { name: 'Reduce motion' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.atelier-hero-mia')).toHaveCSS('animation-name', 'none');
+  await expect(page.locator('.atelier-sphere-orbit')).toHaveCSS('animation-name', 'none');
+});
+
+test('V4 brand assets switch natively between Daylight black and Midnight white variants with clean HTML head metadata', async ({ page }) => {
+  await page.goto('/');
+  expect(await page.evaluate(() => {
+    const stray = Array.from(document.body.childNodes).filter(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+    return {
+      strayCount: stray.length,
+      faviconSvg: document.head.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute('href'),
+      manifest: document.head.querySelector('link[rel="manifest"]')?.getAttribute('href'),
+      ogImage: document.head.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+    };
+  })).toEqual({
+    strayCount: 0,
+    faviconSvg: '/brand/v4/favicon.svg',
+    manifest: '/brand/v4/manifest.webmanifest',
+    ogImage: '/brand/v4/social.png',
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  const lightSrcs = await page.locator('img.mia-brand-v4').evaluateAll((imgs) =>
+    imgs.map((el) => ({ src: el.getAttribute('src'), loaded: (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0 })));
+  expect(lightSrcs.length).toBeGreaterThanOrEqual(4);
+  expect(lightSrcs.every((item) => item.loaded && item.src?.includes('-black.'))).toBe(true);
+
+  await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const darkSrcs = await page.locator('img.mia-brand-v4').evaluateAll((imgs) =>
+    imgs.map((el) => ({ src: el.getAttribute('src'), loaded: (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0 })));
+  expect(darkSrcs.every((item) => item.loaded && item.src?.includes('-white.'))).toBe(true);
 });

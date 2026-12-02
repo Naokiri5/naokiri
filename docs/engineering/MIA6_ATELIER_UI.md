@@ -66,3 +66,30 @@ server whether or not the page is open, and three.js is never on the trading pat
 
 Trader Joe has no access to wallet secrets, order submission or risk-policy changes: the studio components import no
 API mutation, and the chat keeps its existing permission-limited tools.
+
+## Signature Experience V22 — GitHub integration (November 29, 2026)
+
+Source reference: saved Atelier website version 37 (source commit
+`be3e7de1d50bddc8dbeea5e3502bf362176bee03`). The saved preview is not a runtime or trading
+implementation. Its V22 presentation refinements are ported to the existing React workspace rather than importing
+its simulated account, session, chart, or approval data.
+
+- **Autopilot:** contextual section navigation follows the existing Trading session hero so authorization,
+  the status ribbon and safety controls retain their first-screen priority. FAST and DEEP still use the
+  authenticated research APIs.
+- **Smart Portfolio:** the realized-equity view filters recorded closure timestamps (24H, 7D, 30D, ALL).
+  No fabricated baseline or price history is added; the chart says when fewer than two recorded points exist.
+- **Trader Joe:** existing character, monitor links, real status mapper and chat API are preserved.
+  The render scheduler suspends work outside the viewport or hidden tabs, coalesces reduced-motion redraws,
+  and releases resources on context loss/unmount.
+- **Settings:** local display motion and chart choices are strictly allowlisted browser preferences, not a
+  mandate or credential; operating-system reduced motion is honored. Guardian summarizes actual release-gate
+  evidence from `/api/qa`, with explicit refresh and no recurring audit scan. Evidence counts cannot grant authorization.
+- **Accessibility:** named section navigation, focusable jump targets, mobile select, accessible switch,
+  native evidence progress, and tabular financial numerals. Existing primary routes and assets are reused.
+
+V22 does not change the server's authority, risk policy, durable session lifecycle, exchange/chain signer,
+wallet permission, provider configuration, or deployment. Existing paper operation remains a server-owned
+process and continues independently of the browser. No real-money trading is enabled. Preview-only dimensions,
+screenshot counts and simulated workflows are not production certification. PR #142 stays separate from its
+base (#140) until current browser/CI and release prerequisites are satisfied.

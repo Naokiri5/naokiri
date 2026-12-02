@@ -1,3 +1,4 @@
+import { RESEARCH_TIMEFRAMES, useWorkspacePreferences, type ResearchTimeframe } from '../workspacePreferences';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { fmt, useApi } from '../api';
@@ -35,8 +36,8 @@ type DexSnapshot = {
     safety: { status: string; reasons: string[] };
   }>;
 };
-type Timeframe = '15m' | '1h' | '4h';
-const timeframes: Timeframe[] = ['15m', '1h', '4h'];
+type Timeframe = ResearchTimeframe;
+const timeframes = RESEARCH_TIMEFRAMES;
 const intervalMs: Record<Timeframe, number> = { '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
 type ForecastScore = { brierScore: number; logLoss: number };
 type DirectionForecast = {
@@ -211,7 +212,7 @@ type WorkspaceProps = { source: ResearchSource; positions: ReactNode; activity: 
 const dexFresh = (asOf: number) => asOf > 0 && asOf <= Date.now() && Date.now() - asOf <= 4 * 60_000;
 
 export function ResearchWorkspace({ mind, ...props }: WorkspaceProps & { mind: Mind }) {
-  return <div className="mia-cockpit-grid mia-dashboard-section">
+  return <div id="autopilot-research" tabIndex={-1} className="mia-cockpit-grid mia-dashboard-section">
     {mind === 'FAST' ? <FastWorkspace {...props} /> : <DeepWorkspace {...props} />}
   </div>;
 }
@@ -304,7 +305,8 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
 type MarketList = { tickers: { symbol: string; instrumentId: string }[]; universe: string[] };
 
 function DeepWorkspace({ source, positions, activity, paperPositions }: WorkspaceProps) {
-  const [interval, setInterval] = useState<Timeframe>('1h');
+  const { preferences, update } = useWorkspacePreferences();
+  const interval = preferences.researchTimeframe;
   const [symbol, setSymbol] = useState('BTCUSDT');
   const { data: markets, error } = useApi<MarketList>('/api/markets', { topics: ['ticker'], every: 60_000 });
   const universe = new Set(!error ? markets?.universe ?? [] : []);
@@ -322,7 +324,7 @@ function DeepWorkspace({ source, positions, activity, paperPositions }: Workspac
       </select>
     </label>}
     timeframePicker={<div className="mia-segment mia-timeframes" role="group" aria-label="Chart timeframe">
-      {timeframes.map((value) => <button type="button" key={value} aria-pressed={value === interval} onClick={() => setInterval(value)}>{value}</button>)}
+      {timeframes.map((value) => <button type="button" key={value} aria-pressed={value === interval} onClick={() => update('researchTimeframe', value)}>{value}</button>)}
     </div>} />;
 }
 

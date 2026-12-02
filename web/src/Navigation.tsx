@@ -4,15 +4,22 @@ import { Icon, type IconName } from './brand';
 
 const sectionIcons: Record<string, IconName> = { autopilot: 'compass', 'trader-joe': 'message', 'smart-portfolio': 'pie', settings: 'settings' };
 
-export function PrimaryNav() {
+export function PrimaryNav({ collapsed = false, onToggleCollapse }: { collapsed?: boolean; onToggleCollapse?: () => void }) {
   const current = groupForPath(useLocation().pathname);
   return <nav className="mia-primary-nav" aria-label="Main">
     {NAV_GROUPS.map((group) => <NavLink key={group.id} to={group.pages[0].to} end
+      title={collapsed ? group.label : undefined}
       className={current?.id === group.id ? 'active' : undefined}
       aria-current={current?.id === group.id ? 'page' : undefined}>
       <Icon name={sectionIcons[group.id] ?? 'compass'} size={17} />
-      <span>{group.label}</span>
+      <span className="mia-nav-label">{group.label}</span>
     </NavLink>)}
+    {onToggleCollapse && <button type="button" className="ghost mia-rail-toggle" onClick={onToggleCollapse}
+      aria-pressed={collapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+      <Icon name="sidebar" size={16} />
+      <span className="mia-nav-label">Collapse</span>
+    </button>}
   </nav>;
 }
 /**
@@ -30,7 +37,7 @@ export function GroupTabs() {
   );
   if (!tools.length) return null;
   return <details className="section-tools">
-    <summary>Explore {group.label} tools <span className="hint">({tools.length})</span></summary>
+    <summary>{group.label} tools</summary>
     <nav className="section-tool-links" aria-label={`${group.label} tools`}>
       {tools.map((page) => <NavLink key={page.to} to={page.to} title={page.desc}>{page.label}</NavLink>)}
     </nav>

@@ -138,7 +138,7 @@ export default function Landing({ memberAccess = false }: { memberAccess?: boole
 
     <footer className="atelier-footer">
       <div className="atelier-container atelier-footer-row">
-        <a href="#top" className="atelier-home" aria-label="MIA home"><MiaWordmark /></a>
+        <a href="#top" className="atelier-home" aria-label="MIA home"><MiaWordmark primary /></a>
         <p>Discover Faster. Think Deeper. Execute with Discipline.</p>
         <div className="atelier-footer-actions">
           {memberAccess && <Link to="/account">Member sign-in</Link>}

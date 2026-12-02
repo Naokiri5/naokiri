@@ -194,13 +194,13 @@ test('DEEP switches between instrument evidence without granting execution autho
 
 test('server readiness explains the disabled session controls and the Live lock', async () => {
   await page.goto('/app');
-  const session = page.getByRole('region', { name: 'MIA Autopilot' });
-  await expect(session.getByText('Preflight checked', { exact: true })).toBeVisible();
+  const session = page.getByRole('region', { name: 'Trading session' });
+  await expect(session.getByRole('status')).toContainText('Paper session blocked');
   // FAST and DEEP report server readiness; neither research pathway is presented as executable.
   const lanes = page.getByRole('group', { name: 'Intelligence view' });
   for (const lane of ['FAST', 'DEEP']) {
     await expect(lanes.getByRole('button', { name: lane })).toContainText('Research only');
-    await expect(lanes.getByRole('button', { name: lane })).toContainText('Execution is not certified.');
+    await expect(lanes.getByRole('button', { name: lane })).toHaveAccessibleDescription(/Execution is not certified\./);
   }
   await expect(session.getByText(/No active mandate\. Run Session asks you to authorize capital/)).toBeVisible();
   await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
@@ -330,6 +330,40 @@ test('Trader Joe and the portfolio use the recorded paper balance', async () => 
   await expect(page.getByText('PASS', { exact: true })).toBeVisible();
 });
 
+test('V22 view preferences persist, section jumps focus the real targets, and Guardian uses release evidence', async () => {
+  await page.goto('/settings');
+  const nav = page.getByRole('navigation', { name: 'Settings sections' });
+  await nav.getByRole('button', { name: 'Appearance' }).click();
+  await expect(page.locator('#appearance')).toBeFocused();
+  const motion = page.getByRole('switch', { name: 'Reduce dashboard motion' });
+  await expect(motion).toHaveAttribute('aria-checked', 'false');
+  await motion.focus();
+  await motion.press('Space');
+  await expect(motion).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('html')).toHaveAttribute('data-mia-reduced-motion', 'true');
+  await page.reload();
+  await expect(motion).toHaveAttribute('aria-checked', 'true');
+  const evidence = await page.request.get('/api/qa');
+  expect(evidence.ok()).toBe(true);
+  const { gates } = await evidence.json();
+  const bar = page.getByLabel('Release gates passed');
+  await expect(bar).toHaveAttribute('max', String(gates.length));
+  await expect(bar).toHaveAttribute('value', String(gates.filter((g: { status: string }) => g.status === 'PASS').length));
+  await expect(page.getByText(/This progress does not authorize live execution/)).toBeVisible();
+
+  await page.goto('/smart-portfolio');
+  const ranges = page.getByRole('group', { name: 'Equity history range' });
+  await ranges.getByRole('button', { name: '7D' }).click();
+  await expect(ranges.getByRole('button', { name: '7D' })).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(ranges.getByRole('button', { name: '7D' })).toHaveAttribute('aria-pressed', 'true');
+  await ranges.getByRole('button', { name: 'ALL' }).click();
+  // Reset the presentation setting for subsequent browser scenarios.
+  await page.goto('/settings');
+  await motion.click();
+  await expect(motion).toHaveAttribute('aria-checked', 'false');
+});
+
 test('swipe authorization: Enter in a field, a repeated key or a plain click never authorizes; one explicit press sends one request', async () => {
   // The offline server never enables Run Session, so only the paper-session read model and the run command are
   // stubbed here; this test exercises the browser control, while server rejection is covered in durable-session tests.
@@ -340,7 +374,7 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
   await page.route('**/api/session/paper-spot/run', (route) => { runs++; return route.fulfill({ json: { state: 'RUNNING' } }); });
   try {
     await page.goto('/autopilot');
-    const session = page.getByRole('region', { name: 'MIA Autopilot' });
+    const session = page.getByRole('region', { name: 'Trading session' });
     await session.getByRole('button', { name: 'Run Session' }).click();
     const sheet = page.getByRole('dialog');
     await expect(sheet.getByText('Withdrawal permission')).toBeVisible();
@@ -370,9 +404,17 @@ test('Trader Joe studio reports the real offline state and keeps accessible moni
   // Offline server: market data is stale, so Joe must not look busy or connected.
   await expect(studio.getByRole('status')).toContainText('Data disconnected');
   await expect(studio).toHaveAttribute('data-state', 'DISCONNECTED');
+  // Two-core or save-data environments start on static artwork until the owner requests 3D.
+  const show3d = studio.getByRole('button', { name: 'Show 3D studio' });
+  const toggled = await show3d.isVisible();
+  if (toggled) {
+    await expect(studio.getByRole('img', { name: 'Trader Joe at his workstation' })).toBeVisible();
+    await show3d.click();
+  }
   // The lazy 3D chunk loads, or the scene reports that WebGL is unavailable; either way the page stays usable.
   await expect(studio.locator('.mia-joe-canvas').or(studio.getByText('3D view unavailable on this device.'))).toBeVisible();
   if (process.env.MIA_E2E_SCREENSHOTS) await studio.screenshot({ path: process.env.MIA_E2E_SCREENSHOTS + '/joe-studio.png' });
+  if (toggled) await page.evaluate(() => localStorage.removeItem('mia-joe-3d'));
   for (const name of ['Decision records', 'Market terminal', 'Portfolio']) await expect(studio.getByRole('link', { name })).toBeVisible();
   await studio.getByRole('link', { name: 'Market terminal' }).click();
   await expect(page).toHaveURL(/\/terminal$/);
@@ -596,7 +638,21 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   const m = await ctx.newPage();
   for (const r of ['/', '/app', '/scanner', '/bot', '/risk', '/lab', '/intelligence', '/qhef', '/history', '/academy']) { await m.goto(r); await expect(m.locator('h1')).toBeVisible(); expect(await m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), r).toBe(true); }
   await expect(m.getByRole('group', { name: 'Autopilot status' }).locator('[data-seg=live]')).toBeInViewport();
+  for (const r of ['/smart-portfolio', '/trader-joe', '/settings']) {
+    await m.goto(r);
+    await expect(m.locator('.mia-section-index-select')).toBeVisible();
+    expect(await m.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), r).toBe(true);
+  }
   await m.goto('/autopilot');
+  const environment = m.getByRole('group', { name: 'Execution environment' });
+  const paper = environment.getByRole('button', { name: 'Paper', exact: true });
+  const live = environment.getByRole('button', { name: 'Live locked' });
+  await expect(paper).toBeInViewport();
+  await expect(m.getByRole('button', { name: 'Run Session' })).toBeInViewport();
+  await expect(m.getByText('Market data is stale or disconnected')).toBeInViewport();
+  await paper.focus();
+  await m.keyboard.press('Tab');
+  await expect(live).toBeFocused();
   const chart = await m.getByRole('heading', { name: 'FAST market view' }).boundingBox();
   const positions = await m.getByRole('heading', { name: 'Open positions', exact: true }).boundingBox();
   const activity = await m.getByRole('heading', { name: 'MIA Activity' }).boundingBox();

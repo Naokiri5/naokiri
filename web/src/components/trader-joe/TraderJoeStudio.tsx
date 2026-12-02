@@ -1,8 +1,10 @@
+import { useWorkspacePreferences } from '../../workspacePreferences';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { streamState, useApi, useStream } from '../../api';
+import { Icon } from '../../brand';
 import { useRibbon, type ShellState } from '../../StatusRibbon';
-import { Badge } from '../../ui';
+import { Badge, Card } from '../../ui';
 import { joeEventFrom, mapJoeState, type JoeEvent, type JoeState } from './JoeStateMapper';
 import { JoeFallback } from './JoeFallback';
 import type { MonitorId } from './studio';
@@ -15,6 +17,11 @@ const MONITORS: Record<MonitorId, { to: string; label: string }> = {
   market: { to: '/terminal', label: 'Market terminal' },
   portfolio: { to: '/smart-portfolio', label: 'Portfolio' },
 };
+const WORKSPACES = [
+  { to: '/autopilot', label: 'Session readiness' },
+  ...Object.values(MONITORS),
+  { to: '/risk', label: 'Risk Center' },
+];
 const STATE_LABELS: Record<JoeState, { label: string; tone: string }> = {
   STANDBY: { label: 'Standby', tone: 'b-neutral' }, LISTENING: { label: 'Listening', tone: 'b-info' },
   TYPING: { label: 'Answering', tone: 'b-info' }, SCANNING: { label: 'Scan completed', tone: 'b-info' },
@@ -25,17 +32,6 @@ const STATE_LABELS: Record<JoeState, { label: string; tone: string }> = {
   SYSTEM_ERROR: { label: 'Status unavailable', tone: 'b-warn' },
 };
 const PREF_KEY = 'mia-joe-3d';
-
-function useReducedMotion() {
-  const query = '(prefers-reduced-motion: reduce)';
-  const [reduced, setReduced] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
-    const m = matchMedia(query); const on = () => setReduced(m.matches);
-    m.addEventListener('change', on); return () => m.removeEventListener('change', on);
-  }, []);
-  return reduced;
-}
 
 /** 3D is on by default only where it is likely to run smoothly; the owner's explicit choice always wins. */
 function default3d(): boolean {
@@ -72,7 +68,7 @@ export function TraderJoeStudio({ shell, chat }: { shell: ShellState; chat: 'idl
   const incidents = useApi<{ status?: unknown }[]>('/api/risk/incidents', { topics: ['risk', 'position'], every: 60_000 });
   const [lastEvent, setLastEvent] = useState<JoeEvent | null>(null);
   const [show3d, setShow3d] = useState(default3d);
-  const reducedMotion = useReducedMotion();
+  const { reducedMotion } = useWorkspacePreferences();
   const nav = useNavigate();
   useStream((topic, payload) => { const e = joeEventFrom(topic, payload, Date.now()); if (e) setLastEvent(e); });
 
@@ -89,20 +85,30 @@ export function TraderJoeStudio({ shell, chat }: { shell: ShellState; chat: 'idl
   });
 
   return <section className="mia-joe-studio" aria-label="Trader Joe studio" data-state={view.state}>
-    <div className="mia-joe-stage">
-      {show3d
-        ? <Suspense fallback={<JoeFallback caption="Loading the 3D studio..." />}>
-          <TraderJoeScene state={view.state} reducedMotion={reducedMotion} onMonitor={(m) => nav(MONITORS[m].to)} />
-        </Suspense>
-        : <JoeFallback />}
-    </div>
-    <div className="mia-joe-studio-status" role="status" aria-live="polite">
-      <Badge v={label.label} tone={label.tone} />
-      <p>{view.caption}</p>
-    </div>
-    <nav className="mia-joe-monitor-links" aria-label="Joe's monitors">
-      {(Object.keys(MONITORS) as MonitorId[]).map((id) => <Link key={id} to={MONITORS[id].to}>{MONITORS[id].label}</Link>)}
-      <button type="button" className="sm ghost" onClick={toggle} aria-pressed={show3d}>{show3d ? 'Use still image' : 'Show 3D studio'}</button>
-    </nav>
+    <Card className="mia-joe-studio-panel">
+      <div className="mia-joe-studio-heading">
+        <h2>Studio</h2>
+        <button type="button" className="sm ghost" onClick={toggle} aria-pressed={show3d}>
+          {show3d ? 'Use still image' : 'Show 3D studio'}
+        </button>
+      </div>
+      <div className="mia-joe-stage">
+        {show3d
+          ? <Suspense fallback={<JoeFallback caption="Loading the 3D studio..." />}>
+            <TraderJoeScene state={view.state} reducedMotion={reducedMotion} onMonitor={(m) => nav(MONITORS[m].to)} />
+          </Suspense>
+          : <JoeFallback />}
+      </div>
+      <div className="mia-joe-studio-status" role="status">
+        <Badge v={label.label} tone={label.tone} />
+        <p>{view.caption}</p>
+      </div>
+      <nav className="mia-joe-workspace-links" aria-label="Related workspaces">
+        <h3>Related workspaces</h3>
+        <ul>{WORKSPACES.map(({ to, label }) => <li key={to}><Link to={to}>
+          {label} <Icon name="chevron" size={13} />
+        </Link></li>)}</ul>
+      </nav>
+    </Card>
   </section>;
 }

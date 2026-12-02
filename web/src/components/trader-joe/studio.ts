@@ -249,14 +249,19 @@ export class JoeStudio {
   }
 
   dispose() {
-    const shared = new Set<THREE.Material>(Object.values(this.mats));
+    const materials = new Set<THREE.Material>(Object.values(this.mats));
+    const geometries = new Set<THREE.BufferGeometry>();
     this.scene.traverse((o) => {
       if (!(o instanceof THREE.Mesh || o instanceof THREE.LineSegments)) return;
-      o.geometry.dispose();
-      for (const m of ([] as THREE.Material[]).concat(o.material)) if (!shared.has(m)) m.dispose();
+      geometries.add(o.geometry);
+      for (const m of ([] as THREE.Material[]).concat(o.material)) materials.add(m);
     });
+    geometries.forEach(g => g.dispose());
     for (const m of this.monitors) m.texture.dispose();
-    Object.values(this.mats).forEach((m) => m.dispose());
+    materials.forEach(m => m.dispose());
     this.renderer.dispose();
+    // The wrapper removes its own context-loss handler before teardown. Release the
+    // actual context, not just its resources, so repeated 3D toggles don't exhaust it.
+    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
   }
 }
