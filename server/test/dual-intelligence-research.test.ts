@@ -93,6 +93,18 @@ describe('Dual-intelligence market-specific research', () => {
       .toMatchObject({ at: NOW + 5_400, localAt: NOW - 100 });
   });
 
+  it('does not replace an explicitly invalid exchange clock with local time', () => {
+    const mark = { symbol: 'BTCUSDT', time: NOW - 100, markPrice: '115', lastFundingRate: '0' };
+    const interest = { symbol: 'BTCUSDT', time: NOW - 100, openInterest: '321.5' };
+    for (const clock of [null, NaN, Infinity, 0, NOW + 30_001, NOW - 30_001, String(NOW)]) {
+      expect(parseFuturesMarketContext('BTCUSDT', mark, interest, NOW, clock))
+        .toEqual({ funding: null, openInterest: null });
+    }
+    expect(parseFuturesMarketContext('BTCUSDT', mark, interest, NaN))
+      .toEqual({ funding: null, openInterest: null });
+    expect(parseFuturesMarketContext('BTCUSDT', mark, interest, NOW).funding).not.toBeNull();
+  });
+
   it('refuses malformed, replayed, stale, or forming futures candle history', () => {
     const asOf = NOW, period = INTERVAL_MS['15m'];
     const source = bars('15m').map((b) => [b.t, String(b.o), String(b.h), String(b.l), String(b.c), String(b.v), b.closeTime]);

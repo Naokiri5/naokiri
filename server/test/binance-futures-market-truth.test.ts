@@ -86,6 +86,24 @@ describe('USD-M market truth sample', () => {
       w.trade(trade(2, T + 400, over), T + 400);
       expect(w.finish(T + 500)).toMatchObject({ status: 'INVALID', evidence: null });
     });
+  it('rejects overlapping underlying trades even when aggregate IDs are sequential', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 300, { f: 10, l: 12 }), T + 300);
+    w.trade(trade(2, T + 400, { f: 12, l: 13 }), T + 400);
+    expect(w.finish(T + 500)).toMatchObject({ status: 'INVALID', reason: 'OVERLAPPING_RAW_TRADES', evidence: null });
+  });
+  it('expires depth by transaction time rather than a later publication timestamp', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 1_100), T + 1_100);
+    w.depth(depth(102, T + 4_200, { T: T + 1_800 }), T + 4_200);
+    w.trade(trade(2, T + 5_100), T + 5_100);
+    expect(w.finish(T + 5_500)).toMatchObject({ status: 'UNAVAILABLE', reason: 'INSUFFICIENT_FRESH_CONTINUITY', evidence: null });
+  });
+  it('rejects a regressing book transaction clock even when publication time advances', () => {
+    const w = bridged();
+    w.depth(depth(102, T + 400, { T: T + 199 }), T + 400);
+    expect(w.finish(T + 500)).toMatchObject({ status: 'INVALID', reason: 'DEPTH_SEQUENCE_GAP', evidence: null });
+  });
   it('withholds sparse or expired samples and never extrapolates incomplete bars', () => {
     const w = bridged();
     w.trade(trade(1, T + 300), T + 300);

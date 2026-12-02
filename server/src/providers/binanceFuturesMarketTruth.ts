@@ -8,7 +8,7 @@ export const FUTURES_TRUTH_MAX_AGE_MS = 3_000;
 const MAX_LEVELS = 2_500, MAX_FRAME_LEVELS = 1_000, MAX_BUFFERED = 64, MAX_TRADES = 20_000;
 const SAMPLE_MS = 5_500;
 type Level = readonly [bigint, bigint];
-type DepthDiff = { first: number; last: number; previous: number; at: number; receivedAt: number; bids: Level[]; asks: Level[] };
+type DepthDiff = { first: number; last: number; previous: number; at: number; txAt: number; receivedAt: number; bids: Level[]; asks: Level[] };
 
 const record = (value: unknown): Record<string, unknown> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_FRAME');
@@ -49,7 +49,7 @@ function diff(value: unknown, symbol: string, now: number): DepthDiff {
   const first = integer(row.U), last = integer(row.u), previous = integer(row.pu);
   const at = fresh(row.E, now), txAt = fresh(row.T, now);
   if (first > last || previous >= last || txAt > at) throw new Error('INVALID_DEPTH_SEQUENCE');
-  return { first, last, previous, at, receivedAt: now, bids: levels(row.b, false), asks: levels(row.a, false) };
+  return { first, last, previous, at, txAt, receivedAt: now, bids: levels(row.b, false), asks: levels(row.a, false) };
 }
 function extrema(side: Map<bigint, bigint>, bid: boolean): bigint {
   let best: bigint | undefined;
@@ -93,9 +93,11 @@ export class FuturesMarketTruthWindow {
   private snapshotId: number | null = null;
   private lastId: number | null = null;
   private lastTradeId: number | null = null;
+  private lastRawTradeId: number | null = null;
   private depthEvents = 0;
   private tradeEvents = 0;
   private depthAt = 0;
+  private depthEventAt = 0;
   private firstTradeAt = 0;
   private tradeAt = 0;
   private clock: number;
@@ -147,13 +149,15 @@ export class FuturesMarketTruthWindow {
     if (this.lastId === null) {
       if (event.last < this.snapshotId!) return;
       if (event.first > this.snapshotId!) throw new Error('DEPTH_SNAPSHOT_GAP');
-    } else if (event.previous !== this.lastId || event.last <= this.lastId || event.at < this.depthAt) {
+    } else if (event.previous !== this.lastId || event.last <= this.lastId ||
+        event.at < this.depthEventAt || event.txAt < this.depthAt) {
       throw new Error('DEPTH_SEQUENCE_GAP');
     }
-    if (event.at < this.startedAt || this.clock - event.at > FUTURES_TRUTH_MAX_AGE_MS) throw new Error('STALE_DEPTH');
+    // Publication time cannot refresh the age of the actual book transaction.
+    if (event.txAt < this.startedAt || this.clock - event.txAt > FUTURES_TRUTH_MAX_AGE_MS) throw new Error('STALE_DEPTH');
     apply(this.bids, event.bids); apply(this.asks, event.asks);
     if (extrema(this.bids, true) >= extrema(this.asks, false)) throw new Error('CROSSED_BOOK');
-    this.lastId = event.last; this.depthAt = event.at; this.depthEvents++;
+    this.lastId = event.last; this.depthAt = event.txAt; this.depthEventAt = event.at; this.depthEvents++;
   }
   trade(value: unknown, now: number) {
     this.guard(now, () => {
@@ -163,11 +167,14 @@ export class FuturesMarketTruthWindow {
       const eventAt = fresh(row.E, now), at = fresh(row.T, now);
       if (at > eventAt || at < this.startedAt || first > last || at < this.tradeAt ||
           (this.lastTradeId !== null && id !== this.lastTradeId + 1)) throw new Error('TRADE_SEQUENCE_GAP');
+      // Aggregate IDs alone do not prove that underlying trades are disjoint.
+      // Gaps in raw IDs may be venue-filtered; overlap can never be counted twice.
+      if (this.lastRawTradeId !== null && first <= this.lastRawTradeId) throw new Error('OVERLAPPING_RAW_TRADES');
       if (this.tradeEvents >= MAX_TRADES) throw new Error('TRADE_SAMPLE_LIMIT');
       const trade: TradeEvent = { instrumentId: futuresResearchInstrumentId(this.symbol), eventId: 'agg:' + String(id).padStart(16, '0'),
         eventTimeMs: at, priceFp: exact(row.p), baseQtyFp: exact(row.q), aggressor: row.m ? 'sell' : 'buy', finality: 'final' };
       if (this.bars.ingest(trade, now).status !== 'ACCEPTED') throw new Error('TRADE_BAR_REJECTED');
-      this.lastTradeId = id;
+      this.lastTradeId = id; this.lastRawTradeId = last;
       if (!this.firstTradeAt) this.firstTradeAt = at;
       this.tradeAt = at; this.tradeEvents++;
     });

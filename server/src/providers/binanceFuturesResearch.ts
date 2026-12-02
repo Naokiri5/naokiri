@@ -82,15 +82,19 @@ export async function closedFuturesKlineAt(symbol: FuturesResearchSymbol, interv
   const start = targetAt - width;
   const raw: unknown = await fetchProvider('binance-usdm-research',
     `${BASE}/klines?symbol=${symbol}&interval=${interval}&startTime=${start}&endTime=${targetAt - 1}&limit=1`,
-    { timeoutMs: 5000 });
+    { timeoutMs: 5000, maxJsonBytes: 16_384, rejectRedirects: true });
   if (!Array.isArray(raw) || raw.length !== 1) return null;
   const bar = decodeFuturesKline(raw[0], width);
   return bar?.t === start && !validateCandles([bar], interval, targetAt).length ? bar : null;
 }
 
 export function parseFuturesMarketContext(symbol: FuturesResearchSymbol, premium: unknown, interest: unknown, receivedAt: number, serverTime?: unknown): FuturesMarketContext {
-  const exchangeTime = typeof serverTime === 'number' && Number.isSafeInteger(serverTime) && Math.abs(serverTime - receivedAt) <= 30_000
-    ? serverTime : receivedAt;
+  if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(receivedAt) || receivedAt <= 0 ||
+      (serverTime !== undefined && (typeof serverTime !== 'number' || !Number.isSafeInteger(serverTime) ||
+        serverTime <= 0 || Math.abs(serverTime - receivedAt) > 30_000))) return { funding: null, openInterest: null };
+  // The omitted clock is retained for deterministic local/replay callers. Actual
+  // provider failures pass an explicit invalid clock and cannot refresh evidence.
+  const exchangeTime = typeof serverTime === 'number' ? serverTime : receivedAt;
   const mark = observation(premium, symbol, receivedAt, exchangeTime);
   const oi = observation(interest, symbol, receivedAt, exchangeTime);
   const markPrice = decimal(mark?.row.markPrice), rate = decimal(mark?.row.lastFundingRate);
@@ -104,20 +108,34 @@ export function parseFuturesMarketContext(symbol: FuturesResearchSymbol, premium
 
 async function fetchMarketContext(symbol: FuturesResearchSymbol): Promise<FuturesMarketContext> {
   const [premium, interest] = await Promise.allSettled(['premiumIndex', 'openInterest'].map((path) =>
-    fetchProvider('binance-usdm-research', `${BASE}/${path}?symbol=${symbol}`, { timeoutMs: 8000 })));
-  const clock = await fetchProvider('binance-usdm-research', `${BASE}/time`, { timeoutMs: 2500 }).catch(() => null);
+    fetchProvider('binance-usdm-research', `${BASE}/${path}?symbol=${symbol}`,
+      { timeoutMs: 8000, maxJsonBytes: 16_384, rejectRedirects: true })));
+  const clockStartedAt = Date.now();
+  const monotonicStart = performance.now();
+  const clock = await fetchProvider('binance-usdm-research', `${BASE}/time`,
+    { timeoutMs: 2500, maxJsonBytes: 4096, rejectRedirects: true }).catch(() => null);
+  const receivedAt = Date.now();
+  const elapsed = Math.ceil(performance.now() - monotonicStart);
+  const wallElapsed = receivedAt - clockStartedAt;
+  // Include the full clock request latency as a conservative upper bound on
+  // exchange time. Reject delayed/invalid samples, including clock jumps.
+  const serverTime = clock?.serverTime;
+  const upperClock = typeof serverTime === 'number' && Number.isSafeInteger(serverTime) && serverTime > 0 &&
+      elapsed >= 0 && elapsed <= 2500 && wallElapsed >= 0 && Math.abs(wallElapsed - elapsed) <= 100 &&
+      Math.abs(serverTime - receivedAt) <= 30_000 ? serverTime + elapsed : null;
   return parseFuturesMarketContext(symbol, premium.status === 'fulfilled' ? premium.value : null,
-    interest.status === 'fulfilled' ? interest.value : null, Date.now(), clock?.serverTime);
+    interest.status === 'fulfilled' ? interest.value : null, receivedAt, upperClock);
 }
 
 /** A single candle cutoff avoids mixing forming bars. Current context carries its own source timestamps. */
 export async function fetchFuturesResearchSnapshot(symbol: FuturesResearchSymbol, cutoff = Date.now() - 2000): Promise<FuturesResearchSnapshot> {
-  if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(cutoff) || cutoff > Date.now())
+  if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(cutoff) || cutoff <= 0 || cutoff > Date.now())
     throw new Error('UNSUPPORTED_FUTURES_RESEARCH_REQUEST');
   const timeframes = ['15m', '1h', '4h'] as const;
   const bars = Promise.all(timeframes.map(async (interval) => {
     const raw: unknown = await fetchProvider('binance-usdm-research',
-      BASE + '/klines?symbol=' + symbol + '&interval=' + interval + '&limit=80', { timeoutMs: 8000 });
+      BASE + '/klines?symbol=' + symbol + '&interval=' + interval + '&endTime=' + (cutoff - 1) + '&limit=80',
+      { timeoutMs: 8000, maxJsonBytes: 128_000, rejectRedirects: true });
     return parseFuturesResearchCandles(raw, interval, cutoff);
   }));
   // A historical candle request can never attach today's funding or open interest.

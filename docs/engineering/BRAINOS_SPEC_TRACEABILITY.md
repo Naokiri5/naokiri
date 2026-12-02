@@ -482,3 +482,12 @@ transitive `ws` advisory with a scoped `viem > ws` patch override rather than
 upgrading or downgrading the wallet/authentication stack wholesale; the lock
 retains unrelated packages unchanged. Clean reinstall, dependency audit and all
 offline verification are required on the final revision.
+
+
+## V8 Phase 6–10 integration increment — public market truth
+
+The new V8 briefs describe an Express entrypoint, numbered alternate PostgreSQL migrations, a replacement OMS/venue registry, a bounded cron runner, testnet order submission, QCI/passports and a Durable Object monitor. These are not drop-in compatible with the current Fastify and canonical SQLite PAPER runtime. Do not import a parallel financial authority, create a second QCI engine or remove the existing serverless startup lock. PostgreSQL rehearsal remains isolated. TESTNET and LIVE execution remain unavailable; a contract or a fixture is not venue qualification.
+
+Phase 8: the existing leader-owned USD-M public research sampler now bounds depth freshness by the transaction timestamp, preserves publication-time monotonicity independently, rejects overlapping raw trade ranges despite sequential aggregate IDs, and keeps its output research-only. Gaps in raw trade IDs are not asserted to prove or disprove continuous venue coverage. The existing REST provider now uses bounded JSON responses, rejects redirects, binds candle requests to the requested cutoff, and denies current funding/open-interest evidence on an invalid or delayed exchange-clock sample. Exact stream regressions are mandatory in the existing P0 inventory. The REST parser regression runs in the existing server suite.
+
+Remaining: F06 transactional canonical PostgreSQL write-path conversion and environment-scoped accounting, R07 durable hosted runtime and independently measured REFLEX cadence, I08 qualified end-to-end strategy/market integration, S09 external durable incident delivery/recovery, Q10 real TESTNET and prospective PAPER qualification. No alternate deployment, exchange credentials, signing, real orders or LIVE activation. This increment does not claim all 30 packages are complete.
