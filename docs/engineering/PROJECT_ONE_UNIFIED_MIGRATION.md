@@ -27,7 +27,8 @@ records the remaining gates. LIVE remains LOCKED. PAPER remains the default.
 | Commit | Change | Status |
 |---|---|---|
 | `e02e2bf`, `36cab2a` | `web/vercel.json` + `web/api/runtime-gate.mjs`: build both workspaces from the monorepo root, serve `web/dist` with an SPA fallback that never captures `/api`, answer every `/api/*` with an uncacheable `503 runtime_not_certified` (PAPER, LIVE LOCKED). `ignoreCommand` uses the verified docs-only preview helper, replacing the dashboard setting that cancelled every build. Static CSP kept identical to the server's Privy policy (`server/test/vercel-static-csp.test.ts`). `scripts/vercel-config.test.mjs` runs in `npm run verify:infrastructure`. | IMPLEMENTED AND VERIFIED (preview) |
-| merges `4d3381e`, `4b4f823`, `3679ad4`, `b5c461b` | PRs #142, #127, #111, #88 integrated (see register). | IMPLEMENTED; verification results in section 6 |
+| merges `7ee3a4e`, `155f74b`, `08d3970`, `a8cda3d` | PRs #142, #127, #111, #88 integrated (see register). | IMPLEMENTED AND VERIFIED (section 6) |
+| locator follow-up | Soak telemetry browser test updated to the `Trading session` region name introduced by #142 (semantic merge conflict; locator only, assertions unchanged). | IMPLEMENTED AND VERIFIED |
 
 Live preview evidence for `36cab2a` (deployment `dpl_D11CjvJ3yZDLAZXsUJkZKK2QBPnK`, state READY):
 `/api/auth/state` returned 503 `runtime_not_certified` with `no-store` and the exact commit SHA; `/autopilot`
@@ -68,7 +69,13 @@ No PR was closed or commented on. Closing incorporated/superseded PRs is an owne
 Commands run on `36cab2a`: `npm ci`, `npm run typecheck` (pass), `npm run build` (pass),
 `npm test` (server 1776 passed / 11 skipped; web 70 passed), `npm run verify:infrastructure` (pass),
 `npm run scan:secrets` (clean). Independent security review of the Vercel slice: no critical/high findings;
-all five recommendations applied. Results for the integrated head are recorded in the PR description update.
+all five recommendations applied.
+
+Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merged without force):
+`npm run typecheck` (pass), `npm test` (server 1803 passed / 11 skipped; web 87 passed), `npm run build` (pass),
+`npm run verify:infrastructure` (pass), `npm run scan:secrets` (clean, 591 files), `npm run test:e2e` equivalent
+(`playwright test -c e2e/playwright.config.ts`: 76 passed). The first integrated run failed one browser test because
+#142 renamed the Autopilot region; it was fixed rather than skipped. `npm audit --audit-level=high`: 0 vulnerabilities.
 
 ## 7. Next slices (in order)
 
