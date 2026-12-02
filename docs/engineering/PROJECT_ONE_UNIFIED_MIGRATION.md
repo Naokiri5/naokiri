@@ -89,6 +89,43 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 4. Hosted rehearsal (owner-approved PostgreSQL), data import and semantic reconciliation, Privy origin,
    then the unattended PAPER soak, then an owner-approved cutover.
 
+## 7a. Claude / Codex engineering handoff
+
+Single shared register for both coding agents. Update this section in the same commit as the work.
+Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
+
+**Integrated into #140 and verified at `8adae56`:** Vercel inert build + fail-closed `/api` gate; PRs #142, #127,
+#111, #88, #145, #146 (the owner directed merging the stacked Codex PRs, so #140 is no longer
+stabilization-only); QCI capacity-quarantine fix; in-process bounded lane tick (`runBoundedTick`,
+explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build, server 1860 passed /
+14 skipped, web 89, three shuffled P0 runs, browser 76, infrastructure, secret scan, audit 0.
+
+**Working rules for both agents**
+- Never push to another agent's branch. Codex works on its own branches stacked on
+  `naokiri/jolly-wozniak-8q7ial` and opens stacked draft PRs (as #145/#146 did). Claude integrates a
+  stacked PR into #140 only after an independent review and the full gate pass on the merged head.
+- No force-push, no history rewrite, no merge to `main` without explicit owner approval.
+- One owner per file group (below). To change a file owned by the other agent, record the request
+  here first. Migrations are append-only; claim the next schema version here before writing one.
+- Exactly one authoritative financial writer at any time. No PG financial writes on the runtime path
+  until the single-writer switch, paired replay tests and owner approval exist.
+
+| Package | Owner | Scope / files | Status |
+|---|---|---|---|
+| R1 Restart-safe runner identity | Claude | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
+| R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
+| F1 PostgreSQL financial port (F6.02-F6.05) | Codex | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | NOT STARTED |
+| F2 Single-writer switch + paired replay | Codex | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
+| V1 Adversarial verification | Codex | Independent review/fault injection of R1/R2; findings recorded here. | OPEN |
+
+**Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
+order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
+consensus freshness omits candle age; a persistently late protection pass keeps entries blocked; transient
+DEADLINE still counts toward quarantine.
+
+**Blocked on the owner:** hosted PostgreSQL provider/plan; continuous protection runtime (Vercel Daemons plan or
+supervised PAPER window); `MIA_BACKUP_KEY` and encrypted `/data` snapshot; DNS/Privy origin/promotion at cutover.
+
 ## 8. Owner decisions required
 
 1. Approve a PostgreSQL 16+ provider (Vercel Marketplace or other) and plan; none is provisioned.
