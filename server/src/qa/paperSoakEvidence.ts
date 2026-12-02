@@ -4,6 +4,7 @@ import { MAX_EXEC_BOOK_AGE_MS } from '../market/quality.js';
 export const PAPER_SOAK_ACTION = 'qa.paper_soak.observation.v1';
 export const PAPER_SOAK_ACTOR = 'engine';
 export const PAPER_SOAK_MS = 14 * 24 * 60 * 60_000;
+export const SOAK_CLOSED_TRADE_TARGET = 50;
 export const PAPER_SOAK_MAX_GAP_MS = 45 * 60_000;
 export const MAX_INTEGRITY_SAMPLE_AGE_MS = 60_000;
 export const PAPER_SOAK_REVISION = /^[a-f0-9]{40}$/;
@@ -26,7 +27,8 @@ export interface PaperSoakAuditRow {
 }
 const positiveInteger = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 
-function parseObservation(raw: string | null): PaperSoakObservation {
+/** Shared strict decoder; callers still must verify provenance, time and scope before using a sample. */
+export function parseObservation(raw: string | null): PaperSoakObservation {
   const o: unknown = JSON.parse(raw ?? '');
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('invalid observation');
   const p = o as Record<string, unknown>;

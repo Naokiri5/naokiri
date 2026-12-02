@@ -45,6 +45,34 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  ...[
+    'rejects an exact lot floor that would round up when returned as a number',
+    'compares minimum notional exactly instead of rounding a below-minimum product up',
+    'rejects a non-finite notional even when quantity and reference price are finite',
+  ].map(title => ({ file: 'server/test/quantity.test.ts', fullName: `entry quantity normalization ${title}` })),
+  ...[
+    'requires passing suites and exact assertion identities even when report counters match',
+    'binds PostgreSQL rehearsal evidence to the exact revision and raw bytes without certifying LIVE',
+    'rejects matching digests of incomplete, malformed or invalid UTF-8 rehearsal reports',
+    'records and rechecks a non-authorizing local manifest, rejecting replacement and modified reports',
+  ].map(title => ({ file: 'server/test/pg16-evidence.test.ts', fullName: `dedicated PostgreSQL 16 test evidence ${title}` })),
+  { file: 'server/test/p0-evidence.test.ts', fullName: 'three-pass P0 evidence contract binds both offline and PostgreSQL evidence to one revision without certifying operation' },
+  ...[
+    'uses canonical GET paths, checks owner and machine separation, samples signed readiness but never qualifies a deployment',
+    'rejects invalid HTTPS origin, secret or expected version/schema before sending any request',
+    'rejects stale/contradictory/nonleader/incomplete readiness, HTML and mismatched version or schema',
+    'rejects an owner route that accepts the signed watchdog credential or returns an unrelated 401',
+    'fails when watchdog auth is absent or signed observation is fresh but protection/integrity SLA is violated',
+    'fails closed on forged signed data or transport failure without echoing exception text',
+  ].map(title => ({ file: 'server/test/post-deploy-evidence.test.ts', fullName: `non-authorizing post-deploy diagnostic ${title}` })),
+  { file: 'server/test/post-deploy-evidence.test.ts', fullName: 'post-deploy diagnostic against canonical Fastify routes observes real protected route denials and signed unhealthy state without mutating an offline fixture' },
+  ...[
+    'reports an actual persisted sample without writing state or claiming operating-time or settlement qualification',
+    'does not invent progress for disabled recording, no session, a short mandate or missing samples',
+    'distinguishes stale and unhealthy samples from recent healthy observations',
+    'denies samples from a different revision, future clock, lost lease or altered persisted JSON bytes',
+    'bounds audit tail lookup rather than claiming the old sample is recent or scanning full history',
+  ].map(title => ({ file: 'server/test/paper-soak-telemetry.test.ts', fullName: `PAPER soak bounded status telemetry ${title}` })),
   { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents routes a scheduled slot only to the internal Durable Object binding' },
   { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents deduplicates repeated and reordered schedule deliveries without replacing the incident' },
   { file: 'server/test/watchdog-incident.test.ts', fullName: 'durable external watchdog incidents requires two advancing post-failure checkpoints and resets recovery on failure' },

@@ -6,9 +6,9 @@ import { checkedUnits } from '../portfolio/money.js';
 import { validateEvent, type FabricEvent } from '../fabric/contracts.js';
 import { buildTradeOutcome, storedContentHash, type TradeOutcomePayload } from '../ditas/tradeOutcomes.js';
 import type { PositionRow } from '../portfolio/ledger.js';
-import type { PaperSoakAuditRow } from './paperSoakEvidence.js';
+import { SOAK_CLOSED_TRADE_TARGET, type PaperSoakAuditRow } from './paperSoakEvidence.js';
 
-export const SOAK_CLOSED_TRADE_TARGET = 50;
+export { SOAK_CLOSED_TRADE_TARGET } from './paperSoakEvidence.js';
 type StoredOutcome = Parameters<typeof storedContentHash>[0] & { hash: string };
 type Fill = { id: string; order_id: string; qty: number; price: number; fee: number; ts: number; side: string; purpose: string;
   instrument: string; account: string; venue: string; status: string };

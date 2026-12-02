@@ -4,7 +4,7 @@ import { evaluateTestEvidence, P0_REQUIRED_TESTS } from './gates.js';
 
 export const P0_SEEDS = [13701, 13702, 13703] as const;
 export const P0_SCHEMA = 'mia.p0.offline.v1';
-export const reportDigest = (json: string) => createHash('sha256').update(json).digest('hex');
+export const reportDigest = (json: string | Uint8Array) => createHash('sha256').update(json).digest('hex');
 const shaPattern = /^[a-f0-9]{40}$/;
 export const P0_TEST_FILES = [...new Set(P0_REQUIRED_TESTS.map(ref => ref.file))];
 

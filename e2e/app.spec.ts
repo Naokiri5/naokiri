@@ -219,6 +219,58 @@ test('server readiness explains the disabled session controls and the Live lock'
   expect(after.control).toEqual(before.control);
 });
 
+test('Autopilot polls PAPER sample telemetry serially and never reports qualification from a sample', async () => {
+  let requests = 0;
+  let release!: () => void;
+  let started!: () => void;
+  const firstStarted = new Promise<void>(resolve => { started = resolve; });
+  const firstRelease = new Promise<void>(resolve => { release = resolve; });
+  const path = '**/api/session/paper-soak';
+  await page.route(path, async route => {
+    const attempt = ++requests;
+    if (attempt === 1) {
+      started();
+      await firstRelease;
+    }
+    const now = Date.now();
+    await route.fulfill({ json: {
+      schemaVersion: 'mia.paper-soak.telemetry.v1', environment: 'PAPER', sessionState: 'RUNNING',
+      capturedAt: now, status: attempt === 1 ? 'STALE_SAMPLE' : 'RECORDED_SAMPLE', detail: 'Recorded sample fixture only.',
+      latestObservationAt: now - 1000, recordedSampleHealthy: true, sessionAgeAtObservationMs: 14 * 24 * 3_600_000,
+      targetObservationHours: 336, targetVerifiedClosedTrades: 50, continuousOperatingHours: null,
+      verifiedClosedTradeCount: null, independentWatchdogUptimeBps: null, zeroDriftVerified: null,
+      certified: false, liveAllowed: false,
+    } }).catch(() => { /* request may be aborted by environment scope cleanup */ });
+  });
+  try {
+    await page.goto('/app');
+    await firstStarted;
+    const session = page.getByRole('region', { name: 'MIA Autopilot' });
+    const soak = session.getByRole('region', { name: 'Prospective PAPER soak' });
+    await expect(soak).toContainText('Waiting for telemetry');
+    await session.getByText('Session readiness checklist').click();
+    const refreshedPaper = page.waitForResponse(r => r.url().endsWith('/api/session/paper-spot'));
+    await session.getByRole('button', { name: 'Refresh checks' }).click();
+    await session.getByRole('button', { name: 'Refresh checks' }).click();
+    await refreshedPaper;
+    expect(requests).toBe(1); // two manual reloads queue one fresh request after the held one
+    release();
+    await expect(soak).toContainText('Recent sample recorded');
+    expect(requests).toBe(2);
+    await expect(soak).toContainText('Session age at sample (not uptime)');
+    await expect(soak).toContainText('Not verified · 336 h target');
+    await expect(soak).toContainText('Not verified · 50 target');
+    await expect(soak).toContainText('Sample telemetry does not certify continuous operation or authorize trading.');
+    await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Live locked' }).click();
+    await expect(soak).toHaveCount(0);
+    await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
+  } finally {
+    release();
+    await page.unroute(path);
+  }
+});
+
 test('accept risk policy (step-up) → fund → PAPER mode', async () => {
   await page.goto('/risk'); await page.getByPlaceholder('Owner passphrase (step-up)').last().fill(PW);
   await page.getByRole('button', { name: 'Accept policy' }).click(); await expect(page.getByText(/Risk policy v1/)).toBeVisible();

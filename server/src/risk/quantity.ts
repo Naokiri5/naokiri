@@ -36,10 +36,23 @@ function toUnits(value: number, scale: number): bigint | null {
     : parts.digits / 10n ** BigInt(parts.scale - scale);
 }
 
-function fromUnits(units: bigint, scale: number): number {
-  if (scale === 0) return Number(units);
+type Decimal = { digits: bigint; scale: number };
+
+/** Compare two non-negative decimal values without any rounding or floating multiplication. */
+function compareDecimals(a: Decimal, b: Decimal): number {
+  const scale = Math.max(a.scale, b.scale);
+  const lhs = a.digits * 10n ** BigInt(scale - a.scale);
+  const rhs = b.digits * 10n ** BigInt(scale - b.scale);
+  return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+}
+
+/** The paper runtime still carries number quantities; refuse a decimal which cannot round-trip exactly. */
+function fromUnits(units: bigint, scale: number): number | null {
   const text = units.toString().padStart(scale + 1, '0');
-  return Number(`${text.slice(0, -scale)}.${text.slice(-scale)}`);
+  const qty = scale === 0 ? Number(text) : Number(`${text.slice(0, -scale)}.${text.slice(-scale)}`);
+  if (!Number.isFinite(qty)) return null;
+  const roundTrip = decimalParts(qty);
+  return roundTrip && compareDecimals(roundTrip, { digits: units, scale }) === 0 ? qty : null;
 }
 
 const nonNegative = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -83,6 +96,7 @@ export function normalizeEntryQty(rawQty: number, rules: QuantityRules, refPrice
   if (rawUnits === null) return { ok: false, qty: 0, reason: 'QTY_INVALID: requested quantity is not a decimal' };
   const units = (rawUnits / stepUnits) * stepUnits;
   const qty = fromUnits(units, scale);
+  if (qty === null) return { ok: false, qty: 0, reason: 'QTY_INVALID: lot floor cannot round-trip exactly' };
   const below = (detail: string) => ({ ok: false as const, qty: 0 as const, reason: `SIZE_BELOW_VENUE_MINIMUM ${detail}` });
   if (units <= 0n) return below(`qty=0 after rounding to step ${rules.stepSize}`);
   // Compare in exact units so a minimum equal to the rounded quantity is accepted.
@@ -91,6 +105,12 @@ export function normalizeEntryQty(rawQty: number, rules: QuantityRules, refPrice
   if (rules.maxQty !== undefined && qty > rules.maxQty) return { ok: false, qty: 0, reason: `SIZE_ABOVE_VENUE_MAXIMUM qty=${qty} > maxQty ${rules.maxQty}` };
   const notional = qty * refPrice;
   const minNotional = Math.max(rules.minNotional, MIN_ENTRY_NOTIONAL_USD);
-  if (!(notional >= minNotional)) return below(`qty=${qty} notional=${notional.toFixed(2)} < ${minNotional}`);
+  if (!Number.isFinite(notional)) return { ok: false, qty: 0, reason: 'QTY_INVALID: notional is not finite' };
+  // A binary product can round up to a venue minimum that the exact decimal order misses
+  // (or down below an exact boundary). Compare the original decimal quantities and price.
+  const price = decimalParts(refPrice)!;
+  const minimum = decimalParts(minNotional)!;
+  if (compareDecimals({ digits: units * price.digits, scale: scale + price.scale }, minimum) < 0)
+    return below(`qty=${qty} notional=${notional.toFixed(2)} < ${minNotional}`);
   return { ok: true, qty, units, scale };
 }

@@ -53,6 +53,20 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(all('SELECT * FROM brainos_sessions')).toEqual([]);
     failureGate.reset();
   });
+  it('requires an authenticated cookie for sampled PAPER soak telemetry and never grants execution authority', async () => {
+    const url = '/api/session/paper-soak';
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await app.inject({ url, headers: { authorization: 'Bearer not-an-owner-session' } })).statusCode).toBe(401);
+    const before = { sessions: all('SELECT * FROM brainos_sessions'), orders: all('SELECT * FROM orders'),
+      ledger: all('SELECT * FROM ledger_entries'), audit: all('SELECT * FROM audit_log') };
+    const res = await app.inject({ url, headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.json()).toMatchObject({ environment: 'PAPER', certified: false, liveAllowed: false,
+      continuousOperatingHours: null, verifiedClosedTradeCount: null, independentWatchdogUptimeBps: null, zeroDriftVerified: null });
+    expect({ sessions: all('SELECT * FROM brainos_sessions'), orders: all('SELECT * FROM orders'),
+      ledger: all('SELECT * FROM ledger_entries'), audit: all('SELECT * FROM audit_log') }).toEqual(before);
+  });
   it('policy acceptance and mode changes require step-up; PAPER requires policy; BOUNDED_LIVE is locked', async () => {
     expect((await app.inject({ method: 'POST', url: '/api/control', headers: H(), payload: { mode: 'PAPER', password: 'correct horse battery' } })).json().error).toMatch(/risk policy/);
     expect((await app.inject({ method: 'POST', url: '/api/risk/policy', headers: H(), payload: { policy: DEFAULT_POLICY } })).statusCode).toBe(403);

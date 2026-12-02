@@ -7,6 +7,7 @@ export class ApiError extends Error { constructor(public status: number, msg: st
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const res = await fetch(path, { method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'), headers: { 'content-type': 'application/json', 'x-mia-csrf': '1' }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin', signal: opts.signal });
   const data = await res.json().catch(() => ({}));
+  opts.signal?.throwIfAborted(); // cancel even if abort interrupted the response body after headers
   if (res.status === 401) window.dispatchEvent(new Event('mia:unauthorized'));
   if (!res.ok) {
     const retryAfter = res.headers.get('retry-after');
@@ -41,26 +42,74 @@ export function connectStream() {
 export function disconnectStream() { es?.close(); es = null; streamState.connected = false; }
 export function useStream(fn: Handler) { const ref = useRef(fn); ref.current = fn; useEffect(() => { const h: Handler = (t, p) => ref.current(t, p); handlers.add(h); return () => { handlers.delete(h); }; }, []); }
 
+/** A serial poll must recover from a stalled request rather than suppress all future refreshes. */
+const SERIAL_API_TIMEOUT_MS = 15_000;
+
 /** Fetch + auto-refresh on listed stream topics (debounced) and optional interval. */
-export function useApi<T = any>(path: string | null, opts: { topics?: string[]; every?: number; isolatePath?: boolean } = {}) {
+export function useApi<T = any>(path: string | null, opts: { topics?: string[]; every?: number; isolatePath?: boolean; nonOverlapping?: boolean } = {}) {
   const [data, setData] = useState<T | null>(null); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
   const [dataPath, setDataPath] = useState<string | null>(null); const [errorPath, setErrorPath] = useState<string | null>(null);
   /** Monotonic (performance.now()) time the newest successful request was SENT; conservative for freshness checks. */
   const [requestedAt, setRequestedAt] = useState<number | null>(null);
-  const timer = useRef<number | null>(null); const seq = useRef(0);
-  const load = useCallback(async () => {
-    if (!path) { setLoading(false); return; }
+  const timer = useRef<number | null>(null); const seq = useRef(0); const scope = useRef(0);
+  const effectPath = useRef<{ path: string | null } | null>(null);
+  const controllers = useRef(new Map<AbortController, number | null>());
+  const active = useRef<{ path: string; done: Promise<void>; followup?: Promise<void> } | null>(null);
+  const load = useCallback((trigger: 'auto' | 'manual'): Promise<void> => {
+    // A retained mutation callback must not restart a request after unmount or scope change.
+    if (!effectPath.current || effectPath.current.path !== path) return Promise.resolve();
+    if (!path) { setLoading(false); return Promise.resolve(); }
+    const current = active.current;
+    if (opts.nonOverlapping && current?.path === path) {
+      if (trigger === 'auto') return current.done;
+      // Explicit refreshes (e.g. after a mutation) require a new response even if
+      // an older poll is in flight. Coalesce them into one trailing serial read.
+      if (!current.followup) {
+        const source = scope.current;
+        current.followup = current.done.then(() => {
+          if (scope.current === source) return load('auto');
+        });
+      }
+      return current.followup;
+    }
+    // Keep default latest-response-wins behavior for other consumers. Only the
+    // opt-in serial mode coalesces in-flight requests; all scopes abort on cleanup.
+    const controller = new AbortController();
     setLoading(true);
     const n = ++seq.current; const sent = performance.now();
-    try { const d = await api<T>(path); if (n !== seq.current) return; setData(d); setDataPath(path); setError(null); setRequestedAt(sent); }
-    catch (e: any) { if (n === seq.current) { setErrorPath(path); setError(e.message); } }
-    finally { if (n === seq.current) setLoading(false); }
-  }, [path]);
+    let timedOut = false;
+    const timeout = opts.nonOverlapping ? window.setTimeout(() => { timedOut = true; controller.abort(); }, SERIAL_API_TIMEOUT_MS) : null;
+    controllers.current.set(controller, timeout);
+    const done = (async () => {
+      try {
+        const d = await api<T>(path, { signal: controller.signal });
+        if (n !== seq.current || controller.signal.aborted) return;
+        setData(d); setDataPath(path); setError(null); setRequestedAt(sent);
+      } catch (e: any) {
+        if (n === seq.current && (timedOut || !controller.signal.aborted)) {
+          setErrorPath(path); setError(timedOut ? 'Request timed out' : e.message);
+        }
+      } finally {
+        if (timeout !== null) window.clearTimeout(timeout);
+        controllers.current.delete(controller);
+        if (n === seq.current) { active.current = null; setLoading(false); }
+      }
+    })();
+    active.current = { path, done };
+    return done;
+  }, [path, opts.nonOverlapping]);
+  const reload = useCallback(() => load('manual'), [load]);
   useEffect(() => {
-    void load();
-    const interval = opts.every && path ? window.setInterval(load, opts.every) : null;
+    effectPath.current = { path };
+    void load('auto');
+    const interval = opts.every && path ? window.setInterval(() => void load('auto'), opts.every) : null;
     return () => {
-      seq.current++;
+      effectPath.current = null; seq.current++; scope.current++;
+      for (const [controller, timeout] of controllers.current) {
+        if (timeout !== null) window.clearTimeout(timeout);
+        controller.abort();
+      }
+      controllers.current.clear(); active.current = null;
       if (interval !== null) window.clearInterval(interval);
       if (timer.current !== null) {
         window.clearTimeout(timer.current);
@@ -73,7 +122,7 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       timer.current = null;
-      void load();
+      void load('auto');
     }, 600);
   });
   return {
@@ -81,7 +130,7 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
     error: opts.isolatePath && errorPath !== path ? null : error,
     loading,
     requestedAt: opts.isolatePath && dataPath !== path ? null : requestedAt,
-    reload: load,
+    reload,
     setData,
   };
 }

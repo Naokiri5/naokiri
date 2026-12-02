@@ -1,4 +1,8 @@
 import { evaluateTestEvidence, type TestRef } from './gates.js';
+import { reportDigest } from './p0Evidence.js';
+
+export const PG16_SCHEMA = 'mia.pg16.rehearsal.v1';
+const shaPattern = /^[a-f0-9]{40}$/;
 
 export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'fences competing migration rehearsals before DDL and releases the transaction lock on rollback',
@@ -19,5 +23,32 @@ export function verifyPg16Evidence(report: unknown) {
     return {ok:false as const, reason:'skipped/pending PostgreSQL assertions are not allowed'};
   if (!Array.isArray(data.testResults) || data.testResults.length !== 1 || data.numTotalTests !== PG16_REQUIRED_TESTS.length)
     return {ok:false as const, reason:'unexpected or incomplete PostgreSQL test inventory'};
-  return {ok:true as const, passed:data.numPassedTests, scope:'isolated PostgreSQL 16 rehearsal; LIVE not certified'};
+  // The shared evaluator allows an omitted suite status for general QA reports;
+  // the dedicated rehearsal artifact must explicitly report a completed passing suite.
+  if (data.testResults[0]?.status !== 'passed' || !Number.isSafeInteger(data.startTime) || Number(data.startTime) <= 0)
+    return {ok:false as const, reason:'missing passing PostgreSQL suite status or run start'};
+  return {ok:true as const, passed:PG16_REQUIRED_TESTS.length, scope:'isolated PostgreSQL 16 rehearsal; LIVE not certified'};
+}
+
+export function makePg16Manifest(sha: string, raw: Uint8Array) {
+  if (!shaPattern.test(sha)) throw new Error('invalid PostgreSQL rehearsal revision');
+  return { schema: PG16_SCHEMA, sha, sha256: reportDigest(raw) };
+}
+
+/** Revision- and byte-bound evidence of the dedicated test run. The manifest is
+ * an integrity receipt only, not an authenticated production attestation. */
+export function verifyPg16Manifest(expectedSha: string, manifest: unknown, raw: Uint8Array) {
+  const fail = (reason: string) => ({ok:false as const, reason});
+  if (!shaPattern.test(expectedSha) || !manifest || typeof manifest !== 'object' || Array.isArray(manifest))
+    return fail('invalid PostgreSQL rehearsal revision or manifest');
+  const receipt = manifest as Record<string, unknown>;
+  if (Object.keys(receipt).length !== 3 || receipt.schema !== PG16_SCHEMA || receipt.sha !== expectedSha ||
+      receipt.sha256 !== reportDigest(raw))
+    return fail('PostgreSQL rehearsal manifest schema, revision or report digest mismatch');
+  let report: unknown;
+  try { report = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); }
+  catch { return fail('malformed PostgreSQL rehearsal report'); }
+  const result = verifyPg16Evidence(report);
+  if (!result.ok) return result;
+  return { ...result, sha: expectedSha, sha256: receipt.sha256, certified: false as const, liveAllowed: false as const };
 }
