@@ -658,7 +658,7 @@ latency goals (80ms FAST / 25ms protection) are targets, not measured guarantees
 
 ## REFORGE X stabilization
 
-Inspection started at `4bfce4d`. The stacked change uses PR #140 at `41c3d18` as its base, including the integrated DEEP, cognitive policy and bounded tick work. The [Project One handoff](PROJECT_ONE_UNIFIED_MIGRATION.md#7a-claude--codex-engineering-handoff) records file ownership and the PostgreSQL dependencies.
+Inspection started at `4bfce4d`. PR #147 initially used `41c3d18` as its base, including the integrated DEEP, cognitive policy and bounded tick work. The stack incorporates the ownership reassignment from `664be5b`. Current file ownership and PostgreSQL dependencies are recorded in the [Project One handoff](PROJECT_ONE_UNIFIED_MIGRATION.md#7a-claude--codex-engineering-handoff).
 
 | Task | Status and owner | Baseline and root cause | Implementation and acceptance evidence |
 |---|---|---|---|
