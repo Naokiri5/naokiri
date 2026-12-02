@@ -7,7 +7,8 @@ import { lockPostgresFence } from '../ops/postgresLease.js';
 import { postgresClock, postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { toUnits } from '../portfolio/money.js';
-import { DEFAULT_POLICY, RiskPolicy } from '../risk/policy.js';
+import { QUALITY_LIMITS } from '../market/quality.js';
+import { DEFAULT_POLICY } from '../risk/policy.js';
 import { buildPaperFillEvent, PAPER_FILL_TOPIC, paperFillSnapshotId } from './fillEvents.js';
 import { PAPER_STOP_TYPE, VENUE } from './paperOrders.js';
 import { planExitSettlement, settleableExitPosition, sizeExitQuantity, type ExitFillInput, type ExitPositionInput } from './settlementContract.js';
@@ -18,10 +19,17 @@ const ACTIVE_STOP_SCOPE = `position_id=$1 AND account=$2 AND client_order_id=$3 
 
 export interface PostgresExitRequest {
   positionId: string; wantQty: number; reason: string; feeRate: number; fence: LeaseFence;
+  /** Open quantity the caller observed. A different locked quantity means another exit (or a retry of this one)
+   * already settled: write nothing. This is the PostgreSQL counterpart of monitorPositions' compare-and-set. */
+  expectedQty: number;
   lot: { stepSize: number; minQty: number };
-  /** Pure, synchronous market read (no I/O): the full-size fill against a fresh book, or null. */
-  priceExit: (qty: number, stopFillBufferPct: number) => ExitFillInput | null;
-  /** Execution timestamp of the priced book; the database clock is used for the audit row only. */
+  /**
+   * Pure, synchronous market read (no I/O), called after every lock is held: the full-size fill against a fresh
+   * book at `nowTs` (database clock), walking past `consumedQty` already sold in this pass, or null.
+   */
+  priceExit: (qty: number, stopFillBufferPct: number, nowTs: number, consumedQty: number) => ExitFillInput | null;
+  consumedQty?: number;
+  /** Execution timestamp; must be within the executable quote-age bound of the database clock. */
   at: number;
 }
 export type PostgresExitResult = { price: number; pnl: number; closed: boolean; qty: number; orderId?: string; fillId?: string } | null;
@@ -37,6 +45,9 @@ export class PostgresExitSettlement {
   constructor(private readonly session: PostgresRehearsalSession) {}
 
   async settle(request: PostgresExitRequest): Promise<PostgresExitResult> {
+    if (request.fence.name !== 'engine') throw new Error('Engine lease lost');
+    const consumedQty = request.consumedQty ?? 0;
+    if (!Number.isFinite(request.expectedQty) || !Number.isFinite(consumedQty) || consumedQty < 0) throw new Error('EXIT_REQUEST_INVALID');
     return this.session.transaction(async query => {
       await lockPostgresFence(query, request.fence);
       const row = (await query(`SELECT id,instrument,direction,status,qty,entry_price,realized_pnl,decision_id,strategy
@@ -45,26 +56,34 @@ export class PostgresExitSettlement {
         id: String(row.id), instrument: String(row.instrument), direction: String(row.direction), status: String(row.status),
         qty: Number(row.qty), entry_price: Number(row.entry_price), realized_pnl: Number(row.realized_pnl),
       } satisfies ExitPositionInput : null;
-      if (!settleableExitPosition(position)) return null;
+      if (!settleableExitPosition(position) || position.qty !== request.expectedQty) return null;
       const { qty, remaining } = sizeExitQuantity(position.qty, request.wantQty, request.lot.stepSize, request.lot.minQty);
       if (!(qty > 0)) return { price: 0, pnl: 0, closed: false, qty: 0 };
 
+      // Serialize with every ledger/audit writer (same order as the allocation port) BEFORE pricing, so a fill is
+      // never priced and then held behind a lock wait.
+      await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
+      await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
+      const dbNow = await postgresClock(query);
+      if (!Number.isSafeInteger(request.at) || Math.abs(dbNow - request.at) > QUALITY_LIMITS.maxExecQuoteAgeMs) throw new Error('EXIT_CLOCK_UNVERIFIED');
+      // Exits read only the stop-fill buffer from the accepted policy. Like the SQLite OMS, an older stored policy
+      // shape must not block protective exits; only a missing or invalid buffer is refused.
       const policyRow = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
-      let policy = DEFAULT_POLICY, policyVersion: number | undefined;
+      let stopFillBufferPct = DEFAULT_POLICY.stopFillBufferPct, policyVersion: number | undefined;
       if (policyRow) {
-        const parsed = RiskPolicy.safeParse(P(String(policyRow.policy)));
-        if (!parsed.success) throw new Error('EXIT_POLICY_UNVERIFIED');
-        policy = parsed.data; policyVersion = postgresInteger(policyRow.version);
+        let stored: unknown;
+        try { stored = P(String(policyRow.policy)); } catch { stored = undefined; }
+        const buffer = (stored as { stopFillBufferPct?: unknown } | undefined)?.stopFillBufferPct;
+        if (typeof buffer !== 'number' || !Number.isFinite(buffer) || buffer < 0) throw new Error('EXIT_POLICY_UNVERIFIED');
+        stopFillBufferPct = buffer; policyVersion = postgresInteger(policyRow.version);
       }
-      const fill = request.priceExit(qty, policy.stopFillBufferPct);
+      const fill = request.priceExit(qty, stopFillBufferPct, dbNow, consumedQty);
       // Never invent a fill from a ticker fallback: keep the position open (invariant #4).
       if (!fill || fill.basis !== 'BOOK') return null;
       const seq = postgresInteger((await query(`SELECT COUNT(*)::text AS n FROM orders WHERE position_id=$1 AND purpose LIKE 'EXIT_%'`,
         [position.id]))[0]?.n) + 1;
       const plan = planExitSettlement({ position, qty, remaining, fill, feeRate: request.feeRate, reason: request.reason, seq, at: request.at });
 
-      await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
-      await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
       const orderId = uid('ord'), fillId = uid('fil');
       await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
         position_id,decision_id,reject_reason,created_at,updated_at,filled_qty,avg_price,fees)
@@ -92,7 +111,7 @@ export class PostgresExitSettlement {
         [`decision:${decisionId}`]))[0]?.snapshot_id : null;
       const event = buildPaperFillEvent({ fillId, orderId, positionId: plan.positionId, instrumentId: plan.instrument, decisionId,
         side: 'SELL', qty: plan.qty, price: plan.price, fee: plan.fee, impactBps: plan.impactBps, at: plan.at, closed: plan.closed,
-        strategy: String(row.strategy), netPnlAfterFill: plan.netPnlAfterFill, policyVersion },
+        strategy: row.strategy as string, netPnlAfterFill: plan.netPnlAfterFill, policyVersion },
       { report, snapshotId: paperFillSnapshotId(stored == null ? null : String(stored)), session: null });
       const previous = (await query('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1'))[0];
       if (previous && (typeof previous.hash !== 'string' || !/^[a-f0-9]{64}$/.test(previous.hash))) throw new Error('EXIT_AUDIT_UNVERIFIED');

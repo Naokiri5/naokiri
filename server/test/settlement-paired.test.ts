@@ -109,9 +109,10 @@ describe('exit settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const payload = JSON.parse(get<{ detail: string }>(`SELECT detail FROM audit_log WHERE action='fill.recorded.v1' ORDER BY id DESC LIMIT 1`)!.detail).payload;
     return { price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' };
   };
-  const settle = (q: PgQuery, wantQty: number, at: number, fill: { price: number; impactBps: number; basis: string } | null, reason = 'MANUAL') =>
+  const openQty = async () => Number((await query('SELECT qty FROM positions WHERE id=$1', [positionId]))[0].qty);
+  const settle = async (q: PgQuery, wantQty: number, at: number, fill: { price: number; impactBps: number; basis: string } | null, reason = 'MANUAL', expectedQty?: number) =>
     new PostgresExitSettlement(new PostgresRehearsalSession(q, schema))
-      .settle({ positionId, wantQty, reason, feeRate: FEE_RATE, fence, lot: lot(), at, priceExit: () => fill });
+      .settle({ positionId, wantQty, reason, feeRate: FEE_RATE, fence, lot: lot(), at, expectedQty: expectedQty ?? await openQty(), priceExit: () => fill });
 
   it('a full close writes identical orders, fills, ledger units, position, stop and fill event', async () => {
     const qty = openPositions()[0].qty, at = Date.now();
@@ -170,6 +171,52 @@ describe('exit settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await postgresAudit(query)).toHaveLength(audits);
   });
 
+  it('a retried partial exit whose first attempt committed (lost acknowledgement) sells nothing again', async () => {
+    const qty = await openQty(), at = Date.now(), fill = { price: 100, impactBps: 0, basis: 'BOOK' };
+    const lostAck: PgQuery = async (sql, params) => {
+      const rows = await query(sql, params);
+      if (sql === 'COMMIT') throw new Error('connection reset after COMMIT');
+      return rows;
+    };
+    const request = { positionId, wantQty: qty / 2, reason: 'TP1', feeRate: FEE_RATE, fence, lot: lot(), at, expectedQty: qty, priceExit: () => fill };
+    await expect(new PostgresExitSettlement(new PostgresRehearsalSession(lostAck, schema)).settle(request)).rejects.toThrow(/unconfirmed/);
+    const cash = await pgCash(query);
+    // The retry carries the quantity observed before the first attempt: the locked quantity differs, so nothing is written.
+    expect(await new PostgresExitSettlement(new PostgresRehearsalSession(query, schema)).settle(request)).toBeNull();
+    expect(await query(`SELECT 1 FROM orders WHERE position_id=$1 AND purpose LIKE 'EXIT_%'`, [positionId])).toHaveLength(1);
+    expect(await pgCash(query)).toBe(cash);
+    expect(await openQty()).toBeLessThan(qty);
+  });
+
+  it('rolls back when the engine lease expires by time inside the unit, and refuses a stale execution clock', async () => {
+    const cash = await pgCash(query), audits = (await postgresAudit(query)).length;
+    const expiring: PgQuery = async (sql, params) => {
+      if (/^INSERT INTO audit_log/.test(sql)) await query(`UPDATE runtime_leases SET expires_at=1 WHERE name='engine'`);
+      return query(sql, params);
+    };
+    await expect(settle(expiring, 1, Date.now(), { price: 100, impactBps: 0, basis: 'BOOK' })).rejects.toThrow(/lease lost/i);
+    expect(await pgCash(query)).toBe(cash);
+    expect(await postgresAudit(query)).toHaveLength(audits);
+    await expect(settle(query, 1, Date.now() - 10 * 60_000, { price: 100, impactBps: 0, basis: 'BOOK' })).rejects.toThrow('EXIT_CLOCK_UNVERIFIED');
+    expect((await query('SELECT status FROM positions WHERE id=$1', [positionId]))[0].status).toBe('OPEN');
+  });
+
+  it('prices only after every lock is held, with the database clock and consumed quantity, and tolerates an older policy shape', async () => {
+    const seen: string[] = [];
+    const tracing: PgQuery = async (sql, params) => { seen.push(sql.split(/\s+/).slice(0, 3).join(' ')); return query(sql, params); };
+    await query(`UPDATE risk_policy_versions SET policy=$1 WHERE version=(SELECT max(version) FROM risk_policy_versions)`,
+      [JSON.stringify({ stopFillBufferPct: 0.5, legacyField: true })]);
+    let priced: number[] = [];
+    const result = await new PostgresExitSettlement(new PostgresRehearsalSession(tracing, schema)).settle({
+      positionId, wantQty: await openQty(), reason: 'STOP', feeRate: FEE_RATE, fence, lot: lot(), at: Date.now(), expectedQty: await openQty(), consumedQty: 0.25,
+      priceExit: (_qty, buffer, nowTs, consumed) => { priced = [buffer, consumed]; seen.push('PRICE'); expect(Math.abs(nowTs - Date.now())).toBeLessThan(60_000); return { price: 100, impactBps: 0, basis: 'BOOK' }; },
+    });
+    expect(result).toMatchObject({ closed: true });
+    expect(priced).toEqual([0.5, 0.25]);
+    expect(seen.indexOf('PRICE')).toBeGreaterThan(seen.indexOf('LOCK TABLE audit_log'));
+    await query(`UPDATE risk_policy_versions SET policy=$1 WHERE version=(SELECT max(version) FROM risk_policy_versions)`, [JSON.stringify({ legacyField: true })]);
+  });
+
   it('poisons the session on a lost COMMIT acknowledgement; a fresh session reconciles one committed exit', async () => {
     const qty = Number((await query('SELECT qty FROM positions WHERE id=$1', [positionId]))[0].qty);
     const lostAck: PgQuery = async (sql, params) => {
@@ -179,7 +226,7 @@ describe('exit settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     };
     const session = new PostgresRehearsalSession(lostAck, schema);
     const port = new PostgresExitSettlement(session);
-    const request = { positionId, wantQty: qty, reason: 'MANUAL', feeRate: FEE_RATE, fence, lot: lot(), at: Date.now(),
+    const request = { positionId, wantQty: qty, reason: 'MANUAL', feeRate: FEE_RATE, fence, lot: lot(), at: Date.now(), expectedQty: qty,
       priceExit: () => ({ price: 100, impactBps: 0, basis: 'BOOK' }) };
     await expect(port.settle(request)).rejects.toThrow(/unconfirmed/);
     await expect(port.settle(request)).rejects.toThrow(/discard this connection/);

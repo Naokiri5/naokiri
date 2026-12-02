@@ -233,19 +233,27 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
 
 - `exec/settlementContract.ts` holds the pure exit settlement: lot sizing (sub-lot remainders close with
   the fill), fee and PnL arithmetic, the deterministic `exit-<position>-<seq>` client order id, ledger
-  amounts and notes. It refuses any fill whose basis is not a fresh full `BOOK` fill (invariant #4).
+  amounts and notes. It refuses any fill whose basis is not `BOOK` (invariant #4); freshness and full depth
+  remain the caller's book pricing (`simulateExitFill` in SQLite, the `priceExit` callback in PostgreSQL).
   `exec/oms.ts` `applyExit` uses it with unchanged SQL, write order, crash points and arithmetic.
 - `exec/fillEvents.ts` exposes the pure `buildPaperFillEvent`; `recordPaperFill` keeps its reads.
 - `exec/postgresSettlement.ts` is the rehearsal-only PostgreSQL exit unit of work on
-  `PostgresRehearsalSession` (schema-locked to `mia_rehearsal_*`): engine fence, position `FOR UPDATE`,
-  policy, the caller's synchronous book pricing, the shared plan, ledger then audit table locks (same
-  order as the allocation port), the fill event appended to the audit chain, and a second fence check
-  before `COMMIT`. Nothing in the runtime imports it; SQLite remains the only authoritative writer.
+  `PostgresRehearsalSession` (schema-locked to `mia_rehearsal_*`): engine fence, position `FOR UPDATE` with
+  the caller's expected open quantity (the counterpart of the SQLite compare-and-set, so a retried exit whose
+  first attempt committed writes nothing), ledger then audit table locks (same order as the allocation port)
+  taken before pricing, an execution timestamp bounded by the database clock, the caller's synchronous book
+  pricing at the database clock including already consumed depth, the shared plan, the fill event appended
+  to the audit chain, and a second fence check before `COMMIT`. Exits read only the stop-fill buffer from the
+  stored policy (an older policy shape never blocks an exit). Nothing in the runtime imports it; SQLite
+  remains the only authoritative writer.
 - `test/settlement-paired.test.ts` imports a verified backup of a real open position into PGlite and
   settles the same exit in both stores: orders, fills, ledger units, position, protective stop and the
   fill event must match (store-generated ids and the audit row clock excluded). It also covers partial
   exits with the next deterministic sequence, refusal of missing or non-`BOOK` fills, duplicate delivery,
-  rollback on lease loss inside the unit and session poisoning on a lost `COMMIT` acknowledgement.
+  a retried partial exit after a lost acknowledgement, rollback on lease loss (holder change and TTL expiry)
+  inside the unit, a stale execution clock, lock-before-price ordering and session poisoning on a lost
+  `COMMIT` acknowledgement. The PostgreSQL side replays the fill SQLite priced; real cross-connection
+  concurrency belongs to the CI PostgreSQL 16 suite (open).
 - Still open for F1/F2: entry (with competing-entry overspend protection under a shared account lock),
   approvals, bundles, policy and marks; CI PostgreSQL 16 concurrency for settlement; the single-writer switch.
 
