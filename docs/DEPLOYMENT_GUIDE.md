@@ -264,17 +264,35 @@ authorization.
 
 For signal handling, lease-safe drain, and three-pass offline P0 evidence, see [BrainOS shutdown and release runbook](operations/BRAINOS_SHUTDOWN_AND_RELEASE.md).
 
-### Optional preview-only ignored build utility
+### Canonical Vercel build configuration (inert, fail-closed)
 
-`scripts/vercel-ignore-build.sh` is an offline-tested utility, not an active
-Vercel setting. It returns **1 (build)** for production, unknown environments,
+`vercel.json` makes the canonical `miaai` project build the real application from the monorepo root:
+`npm ci`, then `npm run build` (web **and** the compiled server, so every deployment proves the exact commit
+compiles), serving `web/dist` with an SPA fallback that never captures `/api`. Every `/api/*` request,
+including `/api/stream`, is rewritten to `api/runtime-gate.mjs`, a self-contained function that returns an
+uncacheable `503 runtime_not_certified` (PAPER, LIVE locked) and never imports the server, reads
+credentials, touches storage or calls a provider. It is a deployable placeholder, not a backend: sign-in,
+portfolio and Autopilot stay unavailable on Vercel until the runtime gate below is passed, and the
+`server/src/config.ts` serverless refusal is unchanged. The file declares no schedules, functions into
+`server/`, or environment values. `npm run verify:infrastructure` runs `scripts/vercel-config.test.mjs`
+to keep these properties.
+
+`vercel.json` sets `ignoreCommand` to the verified helper below. A repository `ignoreCommand` takes
+precedence over the dashboard setting, which (2026-12-02) cancelled every `miaai` deployment, including
+code changes. With this file, code changes build; only verified documentation-only previews skip. A
+successful preview build is not cutover: DNS, production promotion, Privy origin changes and Railway
+retirement still need separate owner approval.
+
+### Preview-only ignored build helper
+
+`scripts/vercel-ignore-build.sh` is offline-tested and wired through `vercel.json`.
+It returns **1 (build)** for production, unknown environments,
 manual/redeploy ambiguity, missing/mismatched commit identities, shallow or
 diverged history and any non-documentation change. It returns **0 (skip)** only
 for a nonempty, verified preview diff consisting solely of README.md or
 Markdown files under docs/. The existing infrastructure verification exercises
 multi-commit histories, renames, force-build overrides and uncertainty.
 
-Leave the canonical production project's Ignored Build Step on its normal
-build behavior. The helper cannot solve plan eligibility, serverless financial
-transactions, queue cadence or the runtime lock. No production settings were
-changed by this addition.
+Production deployments always build. The helper cannot solve plan eligibility,
+serverless financial transactions, queue cadence or the runtime lock. No
+dashboard settings, DNS records or production promotions were changed.
