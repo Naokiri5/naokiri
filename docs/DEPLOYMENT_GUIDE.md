@@ -215,7 +215,14 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
 - The budget (at most 300 s) only stops later lanes from starting. Each lane reports
   `COMPLETED`, `FAILED` or `SKIPPED` with a reason (`STANDBY`, `IN_FLIGHT`, `LEASE_LOST`,
   `PROTECTION_NOT_CURRENT`, `TICKER_NOT_CURRENT`, `BUDGET_EXHAUSTED`).
-- It refuses to run beside the `setInterval` timers, during shutdown, or with an invalid budget.
+- A caller must first call `attachBoundedRuntime()` explicitly; a tick never re-attaches a stopped
+  engine. Attach refuses after an integrity takeover refusal (only the owner restart resets it),
+  beside the timers or during shutdown, and `startBot` throws while bounded mode is active rather
+  than silently doing nothing. Overlapping ticks and invalid budgets are rejected.
+- Protection currency is re-checked right before the ticker and scan lanes and must belong to the
+  same lease generation. A settlement wake never starts a scan outside a tick in bounded mode; the
+  tick's own scan covers it. A scan that reaches the budget stops, reports `FAILED` and leaves its
+  settlement cursor unadvanced. Offline mode is allowed (tests); production runs online.
 - Calls in one process share one engine lease generation. A new process per call would start a
   new generation whose takeover recovery suspends a running owner session, so entries would stay
   denied. Durable cross-process invocation identity bound to the session remains open, as does

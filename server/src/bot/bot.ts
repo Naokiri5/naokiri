@@ -53,6 +53,8 @@ export const botStatus = {
   lastMonitorAt: 0, monitorFailing: false,
   /** Early opportunity scans started because a position settled (continuous multi-trade). */
   settlementRescans: 0, lastSettlementRescanAt: 0,
+  /** Bounded mode: lanes run only when an external caller invokes runBoundedTick; no perpetual timers. */
+  boundedMode: false, lastBoundedTickAt: 0,
   /** Single-runner lock: only the LEADER (holder of the 'engine' lease) runs the lanes; a STANDBY copy keeps retrying. */
   role: 'STOPPED' as 'STOPPED' | 'LEADER' | 'STANDBY', instanceId: `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`,
 };
@@ -227,24 +229,22 @@ async function runLane(name: LaneName, pass: (lease: LeaseFence) => void | Promi
     if (!stillLeader(lease)) return skipped('LEASE_LOST');
     await pass(lease);
     if (!stillLeader(lease)) return { status: 'FAILED', reason: 'LEASE_LOST' };
-    {
-      const completedAt = Date.now();
-      // Protective exits are never interrupted by this diagnostic deadline.
-      // A delayed or clock-regressed pass cannot, however, certify new risk.
-      if (name === 'protection' && (!currentProtectionHeartbeat(lane.startedAt, false, completedAt) ||
-          performance.now() - started > protectionMaxAgeMs())) throw new Error('protection lane completion exceeded its freshness deadline');
-      // Never advertise a successful protection heartbeat if the durable attempt
-      // could not be claimed or completed. The actual exit pass above still ran.
-      if (!claim || !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('lane checkpoint completion unavailable');
-      if (name === 'protection' && !hasCurrentProtection(lease, Date.now(), completedAt))
-        throw new Error('completed protection checkpoint no longer current');
-      lane.completedAt = completedAt; lane.error = null;
-      if (name === 'protection') {
-        botStatus.lastMonitorAt = completedAt;
-        botStatus.monitorFailing = false;
-      }
-      return { status: 'COMPLETED', reason: null };
+    const completedAt = Date.now();
+    // Protective exits are never interrupted by this diagnostic deadline.
+    // A delayed or clock-regressed pass cannot, however, certify new risk.
+    if (name === 'protection' && (!currentProtectionHeartbeat(lane.startedAt, false, completedAt) ||
+        performance.now() - started > protectionMaxAgeMs())) throw new Error('protection lane completion exceeded its freshness deadline');
+    // Never advertise a successful protection heartbeat if the durable attempt
+    // could not be claimed or completed. The actual exit pass above still ran.
+    if (!claim || !finishLaneCheckpoint(claim, 'COMPLETED')) throw new Error('lane checkpoint completion unavailable');
+    if (name === 'protection' && !hasCurrentProtection(lease, Date.now(), completedAt))
+      throw new Error('completed protection checkpoint no longer current');
+    lane.completedAt = completedAt; lane.error = null;
+    if (name === 'protection') {
+      botStatus.lastMonitorAt = completedAt;
+      botStatus.monitorFailing = false;
     }
+    return { status: 'COMPLETED', reason: null };
   } catch (error) {
     if (error instanceof LeaseLostError) { stillLeader(lease); return { status: 'FAILED', reason: 'LEASE_LOST' }; }
     if (claim && stillLeader(lease)) {
@@ -290,6 +290,8 @@ export const SETTLEMENT_RESCAN_MIN_MS = 10_000;
 function wakeScanForSettlement(lease: LeaseFence, nowTs = Date.now()) {
   if (isShuttingDown() || !botStatus.lastTickerAt || nowTs - botStatus.lastSettlementRescanAt < SETTLEMENT_RESCAN_MIN_MS ||
       paperSettlementCursor() <= lastScannedSettlementCursor || !stillLeader(lease)) return;
+  // Bounded mode never starts work outside a tick's gates; that tick's own scan covers the settlement.
+  if (botStatus.boundedMode) return;
   botStatus.lastSettlementRescanAt = nowTs; botStatus.settlementRescans++;
   setImmediate(() => { if (stillLeader(lease)) void scanLane(); });
 }
@@ -355,8 +357,13 @@ async function scanLane() {
   scanDirty = false;
   if (botStatus.running && activeLease && stillLeader(activeLease)) setImmediate(() => { void scanLane(); });
 }
-function scanPass() {
+function scanPass(deadline?: number) {
   return runLane('scan', async (lease) => {
+    let budgetStopped = false;
+    const keepGoing = () => {
+      if (deadline !== undefined && performance.now() >= deadline) { budgetStopped = true; return false; }
+      return stillLeader(lease);
+    };
     await refreshDeep();
     if (!stillLeader(lease)) return;
     const shadowEnabled = process.env.MIA_CHOICE_SHADOW !== '0';
@@ -367,8 +374,10 @@ function scanPass() {
       totalReportsObserved++;
       if (shadowEnabled && observed.length < MAX_SHADOW_CANDIDATES) observed.push(freezeChoiceEvidence(report, snapshotId));
       onDecision(report, lease);
-    }, () => stillLeader(lease));
+    }, keepGoing);
     if (!stillLeader(lease)) return;
+    // A scan cut short by the tick budget is not a completed scan: keep the settlement cursor unadvanced.
+    if (budgetStopped) throw new Error('SCAN_BUDGET_EXHAUSTED');
     lastScannedSettlementCursor = settlementCursor;
     if (shadowEnabled) {
       const completedAt = Date.now();
@@ -536,40 +545,67 @@ export type BoundedTickReport = {
  * generation, whose takeover recovery suspends a running owner session; durable cross-process
  * invocation identity is a separate, later slice (DEPLOYMENT_GUIDE P1).
  */
+let tickInFlight = false;
+
+/**
+ * Explicitly attach this process for bounded ticks instead of perpetual timers. Deliberately separate
+ * from runBoundedTick: a periodic caller can never silently re-attach a stopped engine. Refuses after an
+ * integrity takeover refusal (the owner restart path, startBot, is the only reset), beside running
+ * timers, during shutdown, or when the engine is already running.
+ */
+export function attachBoundedRuntime() {
+  if (isShuttingDown() || activeDrain) throw new Error('BOUNDED_TICK_SHUTTING_DOWN');
+  if (takeoverRefused) throw new Error('BOUNDED_ATTACH_REFUSED_AFTER_INTEGRITY_FAILURE');
+  if (timers.length || botStatus.running || lanesBusy()) throw new Error('BOUNDED_ATTACH_ENGINE_ALREADY_RUNNING');
+  Object.assign(botStatus, { running: true, boundedMode: true, startedAt: Date.now(), lastMonitorAt: 0, lastTickerAt: 0,
+    lastScanAt: 0, lastBoundedTickAt: 0, monitorFailing: false });
+  journal('SYSTEM', `MIA engine attached for bounded ticks in ${displayMode()} mode`);
+}
+
 export async function runBoundedTick(budgetMs: number): Promise<BoundedTickReport> {
   if (!Number.isFinite(budgetMs) || budgetMs <= 0 || budgetMs > MAX_TICK_BUDGET_MS) throw new Error('INVALID_TICK_BUDGET');
-  if (timers.length) throw new Error('BOUNDED_TICK_TIMERS_ACTIVE');
   if (isShuttingDown() || activeDrain) throw new Error('BOUNDED_TICK_SHUTTING_DOWN');
-  if (!botStatus.running) {
-    Object.assign(botStatus, { running: true, startedAt: Date.now(), lastMonitorAt: 0, lastTickerAt: 0, lastScanAt: 0, monitorFailing: false });
-    takeoverRefused = false;
-    journal('SYSTEM', `MIA engine attached for bounded ticks in ${displayMode()} mode`);
-  }
-  const deadline = performance.now() + budgetMs;
-  const report: BoundedTickReport = { role: botStatus.role, lanes: [], protectionCurrent: false };
-  const step = async (lane: BoundedTickLane, run: () => Promise<LaneRun>, gate: string | null = null) => {
-    const t0 = performance.now();
-    const outcome = gate ? skipped(gate) : await run();
-    report.lanes.push({ lane, ...outcome, ms: Math.round(performance.now() - t0) });
-    return outcome.status === 'COMPLETED';
-  };
-  const budgetGate = () => (performance.now() >= deadline ? 'BUDGET_EXHAUSTED' : null);
+  if (timers.length) throw new Error('BOUNDED_TICK_TIMERS_ACTIVE');
+  if (!botStatus.running || !botStatus.boundedMode) throw new Error('BOUNDED_TICK_NOT_ATTACHED');
+  if (tickInFlight) throw new Error('BOUNDED_TICK_IN_FLIGHT');
+  tickInFlight = true;
+  try {
+    botStatus.lastBoundedTickAt = Date.now();
+    const deadline = performance.now() + budgetMs;
+    const report: BoundedTickReport = { role: botStatus.role, lanes: [], protectionCurrent: false };
+    const step = async (lane: BoundedTickLane, run: () => Promise<LaneRun>, gate: string | null = null) => {
+      const t0 = performance.now();
+      const outcome = gate ? skipped(gate) : await run();
+      report.lanes.push({ lane, ...outcome, ms: Math.round(performance.now() - t0) });
+      return outcome.status === 'COMPLETED';
+    };
+    const budgetGate = () => (performance.now() >= deadline ? 'BUDGET_EXHAUSTED' : null);
 
-  await step('positionBooks', booksLane);
-  const protectedNow = await step('protection', protectionLane);
-  const lease = activeEngineFence();
-  report.protectionCurrent = protectedNow && !!lease && !botStatus.monitorFailing &&
-    currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, Date.now()) &&
-    hasCurrentProtection(lease, Date.now(), botStatus.lastMonitorAt);
-  const entryGate = () => budgetGate() ?? (report.protectionCurrent ? null : 'PROTECTION_NOT_CURRENT');
-  const tickerFresh = await step('ticker', hotLane, entryGate());
-  await step('scan', scanPass, entryGate() ?? (tickerFresh ? null : 'TICKER_NOT_CURRENT'));
-  await step('background', backgroundLane, budgetGate());
-  report.role = botStatus.role;
-  return report;
+    await step('positionBooks', booksLane);
+    const protectedNow = await step('protection', protectionLane);
+    // Bind entry work to the lease generation that just completed protection, and re-check
+    // freshness right before each entry lane: a later lane may run for most of the budget.
+    const protectedLease = protectedNow ? activeEngineFence() : null;
+    const stillProtected = () => {
+      const lease = activeEngineFence(), now = Date.now();
+      return !!protectedLease && !!lease && lease.epoch === protectedLease.epoch && lease.acquired_at === protectedLease.acquired_at &&
+        !botStatus.monitorFailing && currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, now) &&
+        hasCurrentProtection(lease, now, botStatus.lastMonitorAt);
+    };
+    report.protectionCurrent = stillProtected();
+    const entryGate = () => budgetGate() ?? (stillProtected() ? null : 'PROTECTION_NOT_CURRENT');
+    const tickerFresh = await step('ticker', hotLane, entryGate());
+    // The scan stops at the deadline and then reports FAILED without advancing its settlement cursor.
+    await step('scan', () => scanPass(deadline), entryGate() ?? (tickerFresh ? null : 'TICKER_NOT_CURRENT'));
+    await step('background', backgroundLane, budgetGate());
+    report.role = botStatus.role;
+    return report;
+  } finally { tickInFlight = false; }
 }
 
 export function startBot() {
+  // Never silently ignore a start while bounded ticks own the engine: the caller would believe timers run.
+  if (botStatus.boundedMode) throw new Error('BOUNDED_MODE_ACTIVE');
   if (isShuttingDown() || activeDrain || botStatus.running || lanesBusy() || config.offline) return;
   Object.assign(botStatus, { running: true, startedAt: Date.now(), lastMonitorAt: 0, lastTickerAt: 0, lastScanAt: 0, monitorFailing: false });
   takeoverRefused = false;
@@ -593,6 +629,7 @@ export function stopBot() {
   activeLease = null;
   scanDirty = false;
   botStatus.running = false;
+  botStatus.boundedMode = false;
   botStatus.role = 'STOPPED';
   clearCognitiveEvidence();
 }
@@ -641,4 +678,4 @@ export function botStatusView(acct = accountState()) {
     state: ctl.emergency ? 'EMERGENCY' : ctl.pausedNewOrders ? 'PAUSED' : ctl.mode === 'OBSERVE' ? 'OBSERVING' : ctl.mode === 'PAPER' ? 'PAPER_TRADING' : ctl.mode === 'APPROVAL' ? 'AWAITING_APPROVAL' : 'BOUNDED_LIVE',
   };
 }
-export const _test = { onDecision, holdEngine: () => !!holdEngine(), hotLane, protectionLane, scanLane, scanDirty: () => scanDirty, backgroundLane, resetTakeoverRefusal: () => { takeoverRefused = false; } };
+export const _test = { onDecision, holdEngine: () => !!holdEngine(), hotLane, protectionLane, scanLane, scanDirty: () => scanDirty, backgroundLane, resetTakeoverRefusal: () => { takeoverRefused = false; }, markTakeoverRefused: () => { takeoverRefused = true; } };
