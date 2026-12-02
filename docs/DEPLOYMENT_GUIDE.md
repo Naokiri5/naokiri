@@ -277,14 +277,21 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
 - **F2 blockers (not acceptable for an authoritative writer):** the risk gate (sizing, open-risk, position and
   correlation limits) is still evaluated on SQLite state by the caller, and reconciliation, protection
   checkpoint, runtime integrity, decision evidence and the strategy configuration version are caller-supplied.
-  Rejections are returned, not recorded, so a refused candidate can be retried in PostgreSQL where SQLite
-  would answer DUPLICATE (approvals/rejects are the next slice). No `lock_timeout` is set yet. Real
-  two-connection concurrency is still to be proven in the CI PostgreSQL 16 suite.
+  Gate-stage refusals (last-moment risk, authorization issue) leave no PostgreSQL row until the gate itself is
+  ported; approvals are not ported yet. Recorded refusals write no ORDER journal row or bus event (SQLite does).
+  No `lock_timeout` is set yet. Real two-connection concurrency is still to be proven in the CI PostgreSQL 16 suite.
+- DB05 recorded rejections: execution refusals (consensus expiry, policy version or validity, priced-fill
+  reasons, non-`BOOK` fill, fill limits, cash units, capital ceiling) are recorded as a `REJECTED` entry order
+  under the same client order id, exactly like SQLite `reject()`, so a retry answers `DUPLICATE` in both stores.
+  Admission conflicts (clock, decision, authorization binding, duplicate, session, mandate including a changed
+  risk policy, fence, owner control) write nothing. The fence is re-checked after the refusal row, so a lease lost
+  inside the unit rolls it back.
 - `test/entry-settlement-paired.test.ts`: identical booked rows and fill event from the same snapshot and gate
   output; competing entries never overspend exact cash; the capital ceiling over real PostgreSQL session bookings;
   owner halt and control change, unbound or expired authorization, non-`BOOK` fill; duplicate, policy version, clock,
   consensus expiry, stale book, price through stop, stale strategy configuration, non-running or unbound
-  session refusals; rollback on lease expiry inside the unit.
+  session refusals; rollback on lease expiry inside the unit (fill and recorded refusal); a recorded refusal row
+  identical to SQLite's for the same refusal, retry as DUPLICATE, and no row when the mandate policy changed.
 
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 

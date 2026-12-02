@@ -163,33 +163,76 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     await query(`INSERT INTO ledger_entries(id,account,ts,kind,amount,amount_units,ref,note) VALUES('led_withdraw_fixture',$1,$2,'WITHDRAW',$3,$4,NULL,'fixture')`,
       [PAPER_ACCOUNT, at - 1, -withdraw / 1e8, -withdraw]);
     expect(await settle(query, a)).toMatchObject({ ok: true });
-    expect(await settle(query, b)).toEqual({ ok: false, reason: 'INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units' });
+    expect(await settle(query, b)).toMatchObject({ ok: false, recorded: true, reason: 'INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units' });
     expect(await pgCash(query)).toBeGreaterThanOrEqual(0);
-    expect(await query(`SELECT 1 FROM orders WHERE purpose='ENTRY'`)).toHaveLength(1);
+    expect(await query(`SELECT status FROM orders WHERE purpose='ENTRY' ORDER BY status`)).toEqual([{ status: 'FILLED' }, { status: 'REJECTED' }]);
+    expect(await query(`SELECT 1 FROM positions`)).toHaveLength(1);
   });
 
-  it('enforces the session capital ceiling, duplicate client order, policy version, consensus expiry and clock under its locks', async () => {
-    const report = entryReport(instrument, last), other = entryReport(instrument, last);
+  it('records execution refusals like SQLite (retry answers DUPLICATE) and returns admission conflicts without a row', async () => {
     await importSnapshot();
     const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
+    const fresh = () => entryReport(instrument, last);
     const audits = (await pgAudit(query)).length, cash = await pgCash(query);
+    const rejected = async (report: DecisionReport) =>
+      (await query(`SELECT status, qty, reject_reason FROM orders WHERE client_order_id=$1`, [`entry-${report.candidateId}`]));
+    const recordedRefusal = async (report: DecisionReport, r: PostgresEntryRequest, reason: RegExp) => {
+      const out = await settle(query, r) as any;
+      expect(out).toMatchObject({ ok: false, recorded: true });
+      expect(out.reason).toMatch(reason);
+      expect(await rejected(report)).toEqual([{ status: 'REJECTED', qty: 0, reject_reason: out.reason }]);
+      // The same candidate can never be retried, exactly as in SQLite.
+      expect((await settle(query, r) as any).reason).toMatch(/^DUPLICATE: order .* already REJECTED$/);
+    };
     await query(`UPDATE brainos_sessions SET capital_ceiling=1`);
-    expect((await settle(query, request(report, at, fill)) as any).reason).toMatch(/^MANDATE_CAPITAL_CEILING/);
+    let r = fresh(); await recordedRefusal(r, request(r, at, fill), /^MANDATE_CAPITAL_CEILING/);
     await query(`UPDATE brainos_sessions SET capital_ceiling=5000`);
-    const good = request(report, at, fill);
-    expect(await settle(query, { ...good, authorization: { ...good.authorization, policyVersion: good.authorization.policyVersion + 1 } }))
-      .toMatchObject({ ok: false, reason: expect.stringMatching(/^POLICY_VERSION_MISMATCH/) });
-    expect(await settle(query, { ...good, at: at - 10 * 60_000 })).toEqual({ ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' });
-    const expired = { ...report, consensus: { ...report.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
-    expect(await settle(query, { ...good, report: expired })).toEqual({ ok: false, reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' });
-    expect(await settle(query, { ...good, priceEntry: () => ({ reason: 'BOOK_STALE' }) })).toEqual({ ok: false, reason: 'BOOK_STALE' });
-    expect(await settle(query, { ...good, priceEntry: () => ({ price: report.stopLoss, impactBps: 1, basis: 'BOOK' }) })).toEqual({ ok: false, reason: 'PRICE_THROUGH_STOP' });
+    r = fresh(); { const g = request(r, at, fill); await recordedRefusal(r, { ...g, authorization: { ...g.authorization, policyVersion: g.authorization.policyVersion + 1 } }, /^POLICY_VERSION_MISMATCH/); }
+    r = fresh(); { const expired = { ...r, consensus: { ...r.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
+      const g = request(r, at, fill); await recordedRefusal(r, { ...g, report: expired, authorization: { ...g.authorization, expiresAt: at + 60_000 } }, /^CONSENSUS_EXPIRED/); }
+    r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ reason: 'BOOK_STALE' }) }, /^BOOK_STALE$/);
+    r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ price: r.stopLoss, impactBps: 1, basis: 'BOOK' }) }, /^PRICE_THROUGH_STOP$/);
+    r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ price: last, impactBps: 1, basis: 'QUOTE_BUFFERED' }) }, /^ENTRY_FILL_NOT_EXECUTABLE_BOOK$/);
     expect(await pgCash(query)).toBe(cash);
     expect(await pgAudit(query)).toHaveLength(audits);
-    expect(await settle(query, good)).toMatchObject({ ok: true });
-    expect((await settle(query, good) as any).reason).toMatch(/^DUPLICATE: order /);
-    expect(await settle(query, request(other, at, fill, { admission: { scope: classifyEntryScope(other), strategyConfigVersion: 'stale' } })))
+    expect(await query(`SELECT 1 FROM positions`)).toHaveLength(0);
+    // Admission conflicts write nothing, so a later valid submission of the same candidate can still book.
+    r = fresh();
+    // A current policy that differs from the mandate is an admission conflict in SQLite (mandateEntryDenial), judged
+    // before any recorded refusal: even an expired consensus or an authorization for another version leaves no row.
+    await query(`UPDATE brainos_sessions SET risk_policy_version=risk_policy_version+1`);
+    { const expired = { ...r, consensus: { ...r.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
+      const g = request(r, at, fill);
+      expect(await settle(query, { ...g, report: expired, authorization: { ...g.authorization, expiresAt: at + 60_000 } }))
+        .toEqual({ ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' });
+      expect(await settle(query, { ...g, authorization: { ...g.authorization, policyVersion: g.authorization.policyVersion + 1 } }))
+        .toEqual({ ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' }); }
+    await query(`UPDATE brainos_sessions SET risk_policy_version=risk_policy_version-1`);
+    expect(await settle(query, { ...request(r, at, fill), at: at - 10 * 60_000 })).toEqual({ ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' });
+    expect(await settle(query, request(r, at, fill, { admission: { scope: classifyEntryScope(r), strategyConfigVersion: 'stale' } })))
       .toEqual({ ok: false, reason: 'SESSION_STRATEGY_CONFIG_CHANGED' });
+    expect(await rejected(r)).toEqual([]);
+    expect(await pgCash(query)).toBe(cash);
+    expect(await pgAudit(query)).toHaveLength(audits);
+    expect(await settle(query, request(r, at, fill))).toMatchObject({ ok: true });
+    expect((await settle(query, request(r, at, fill)) as any).reason).toMatch(/^DUPLICATE: order .* already FILLED$/);
+  });
+
+  it('records the same rejected entry order as the SQLite OMS for the same refusal', async () => {
+    const report = entryReport(instrument, last);
+    await importSnapshot();
+    const at = Date.now();
+    const expired = { ...report, consensus: { ...report.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
+    const pgRequest = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' });
+    const sqlite = submitEntry(expired, 'bot', at, fence);
+    const pg = await settle(query, { ...pgRequest, report: expired, authorization: { ...pgRequest.authorization, expiresAt: at + 60_000 } });
+    expect(pg).toMatchObject({ ok: false, recorded: true, reason: (sqlite as any).reason });
+    const coid = `entry-${report.candidateId}`;
+    const pick = (o: Row) => ({ client_order_id: o.client_order_id, account: o.account, venue: o.venue, instrument: o.instrument, side: o.side, type: o.type,
+      qty: num(o.qty), filled_qty: num(o.filled_qty), fees: num(o.fees), avg_price: o.avg_price == null ? null : num(o.avg_price), status: o.status, purpose: o.purpose, decision_id: o.decision_id, reject_reason: o.reject_reason, position_id: o.position_id });
+    expect(pick((await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0])).toEqual(pick(get<Row>('SELECT * FROM orders WHERE client_order_id=?', coid)!));
+    expect((submitEntry(report, 'bot', at, fence) as any).reason).toMatch(/^DUPLICATE/);
+    expect((await settle(query, pgRequest) as any).reason).toMatch(/^DUPLICATE/);
   });
 
   it('applies the ceiling to real session bookings, owner control, a bound authorization and a BOOK-only fill', async () => {
@@ -212,8 +255,11 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     for (const bad of [{ ...good.authorization, decisionId: 'dec_other' }, { ...good.authorization, instrumentId: 'crypto:binance:BTCUSDT' },
       { ...good.authorization, expiresAt: at - 1 }, { ...good.authorization, qty: 0 }])
       expect(await settle(query, { ...good, authorization: bad })).toEqual({ ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' });
-    for (const basis of ['QUOTE_BUFFERED', 'BOOK_PARTIAL'])
-      expect(await settle(query, { ...good, priceEntry: () => ({ price: last, impactBps: 1, basis }) })).toEqual({ ok: false, reason: 'ENTRY_FILL_NOT_EXECUTABLE_BOOK' });
+    for (const basis of ['QUOTE_BUFFERED', 'BOOK_PARTIAL']) {
+      const other = entryReport(instrument, last);
+      expect(await settle(query, { ...request(other, at, fill), priceEntry: () => ({ price: last, impactBps: 1, basis }) }))
+        .toMatchObject({ ok: false, recorded: true, reason: 'ENTRY_FILL_NOT_EXECUTABLE_BOOK' });
+    }
     expect(await settle(query, { ...good, at: Date.now() + 60_000 })).toEqual({ ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' });
     expect(await settle(query, { ...good, report: { ...third, decision: 'APPROVED_FOR_USER_CONFIRMATION' } as DecisionReport }))
       .toEqual({ ok: false, reason: 'decision APPROVED_FOR_USER_CONFIRMATION does not permit automatic entry' });
@@ -240,6 +286,13 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
       return query(sql, params);
     };
     await expect(settle(expiring, good)).rejects.toThrow(/lease lost/i);
+    // A recorded refusal re-checks the fence too: a lease lost after its REJECTED insert rolls the row back.
+    const refusing: PgQuery = async (sql, params) => {
+      const out = await query(sql, params);
+      if (/^INSERT INTO orders/.test(sql)) await query(`UPDATE runtime_leases SET expires_at=1 WHERE name='engine'`);
+      return out;
+    };
+    await expect(settle(refusing, { ...good, priceEntry: () => ({ reason: 'BOOK_STALE' }) })).rejects.toThrow(/lease lost/i);
     expect(await pgCash(query)).toBe(cash);
     expect(await query(`SELECT 1 FROM orders WHERE purpose='ENTRY'`)).toHaveLength(0);
   });

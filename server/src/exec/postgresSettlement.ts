@@ -161,7 +161,7 @@ export interface PostgresEntryRequest {
    */
   priceEntry: (qty: number, nowTs: number) => { price: number; impactBps: number; basis: string } | { reason: string };
 }
-export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string };
+export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string; recorded?: true };
 
 const lower = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k.toLowerCase(), v]));
 const intOrNull = (v: unknown) => (v == null ? v : postgresInteger(String(v)));
@@ -185,7 +185,7 @@ async function postgresBookings(query: PgQuery, since: number): Promise<Booking[
  * session -> ledger -> audit, then every money gate is re-checked under those locks: duplicate client order, policy
  * version, running session bound to this fence, mandate expiry/scope/strategy/policy, consensus expiry, executable
  * fill limits, exact cash units and the session capital ceiling. Competing entries serialize on the same locks and
- * cannot overspend. Rejections write nothing here (recorded rejections are a later slice).
+ * cannot overspend. Execution refusals are recorded as REJECTED orders like SQLite reject(); admission conflicts write nothing.
  */
 export class PostgresEntrySettlement {
   constructor(private readonly session: PostgresRehearsalSession) {}
@@ -207,6 +207,19 @@ export class PostgresEntrySettlement {
       if (auth.decisionId !== report.id || auth.instrumentId !== report.instrumentId || !Number.isFinite(auth.qty) || !(auth.qty > 0) ||
           !Number.isSafeInteger(auth.expiresAt) || auth.expiresAt <= judgedAt) return { ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' };
       const coid = `entry-${report.candidateId}`;
+      /**
+       * Execution refusals are recorded exactly like SQLite reject(): a REJECTED entry order under the same client
+       * order id, so a retry of the same candidate answers DUPLICATE in both stores. Admission conflicts (duplicate,
+       * session, mandate, owner control, unbound request) are returned without a row, as in SQLite.
+       */
+      const reject = async (reason: string): Promise<PostgresEntryResult> => {
+        await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
+          position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',0,NULL,NULL,'REJECTED','ENTRY',NULL,$6,$7,$8,$8)`,
+        [uid('ord'), coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.id, reason, dbNow]);
+        // Same fence re-check as the fill path: a lease lost during the unit rolls the recorded refusal back too.
+        await lockPostgresFence(query, request.fence);
+        return { ok: false, reason, recorded: true };
+      };
       const existing = (await query('SELECT id, status FROM orders WHERE client_order_id=$1', [coid]))[0];
       if (existing) return { ok: false, reason: `DUPLICATE: order ${existing.id} already ${existing.status}` };
 
@@ -231,28 +244,28 @@ export class PostgresEntrySettlement {
       try { control = controlRow ? P(String(controlRow.value)) : {}; } catch { return { ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' }; }
       if (control.pausedNewOrders !== false || control.emergency !== false || control.mode !== 'PAPER') return { ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' };
       if (typeof control.updatedAt !== 'number' || control.updatedAt > (session.started_at ?? 0)) return { ok: false, reason: 'SESSION_OWNER_CONTROL_CHANGED' };
-      const expiresAt = Date.parse(report.consensus?.expiresAt);
-      if (!Number.isFinite(expiresAt) || expiresAt <= judgedAt) return { ok: false, reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
-
+      // Mandate-policy agreement is an admission check (SQLite mandateEntryDenial, a conflict with no row), so it is
+      // judged before any refusal that records: a changed or missing policy never leaves a REJECTED order.
       const policyRow = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
-      if (!policyRow) return { ok: false, reason: 'POLICY_UNAVAILABLE: no accepted risk policy at execution' };
-      const policyVersion = postgresInteger(policyRow.version);
-      if (policyVersion !== auth.policyVersion) return { ok: false, reason: `POLICY_VERSION_MISMATCH: authorized v${auth.policyVersion}, current v${policyVersion}` };
-      if (mandate.risk_policy_version !== policyVersion) return { ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' };
+      const policyVersion = policyRow ? postgresInteger(policyRow.version) : null;
+      if (policyVersion === null || mandate.risk_policy_version !== policyVersion) return { ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' };
+      const expiresAt = Date.parse(report.consensus?.expiresAt);
+      if (!Number.isFinite(expiresAt) || expiresAt <= judgedAt) return await reject('CONSENSUS_EXPIRED: re-evaluate from fresh data');
+      if (policyVersion !== auth.policyVersion) return await reject(`POLICY_VERSION_MISMATCH: authorized v${auth.policyVersion}, current v${policyVersion}`);
       let stored: unknown;
       try { stored = P(String(policyRow.policy)); } catch { stored = undefined; }
       const parsed = RiskPolicy.safeParse(stored);
-      if (!parsed.success) return { ok: false, reason: 'POLICY_INVALID: stored risk policy fails validation' };
+      if (!parsed.success) return await reject('POLICY_INVALID: stored risk policy fails validation');
       const pol = parsed.data;
 
       const qty = auth.qty;
       const priced = request.priceEntry(qty, dbNow);
-      if ('reason' in priced) return { ok: false, reason: priced.reason };
+      if ('reason' in priced) return await reject(priced.reason);
       // Never book an entry from a ticker fallback or a partial walk (invariant #4).
-      if (priced.basis !== 'BOOK') return { ok: false, reason: 'ENTRY_FILL_NOT_EXECUTABLE_BOOK' };
+      if (priced.basis !== 'BOOK') return await reject('ENTRY_FILL_NOT_EXECUTABLE_BOOK');
       const checked = entryFillDenial({ fill: priced, qty, stopLoss: report.stopLoss, takeProfit: report.takeProfit as EntryTarget[],
         maxSlippageBps: pol.maxSlippageBps, feeRate: pol.feeRate, sizing: auth.sizing });
-      if ('reason' in checked) return { ok: false, reason: checked.reason };
+      if ('reason' in checked) return await reject(checked.reason);
       const { notional, plannedMaxLoss } = checked;
       const fee = notional * pol.feeRate;
       let costUnits: number, availableUnits: number;
@@ -262,15 +275,15 @@ export class PostgresEntrySettlement {
           FROM ledger_entries WHERE account=$1) balance`, [PAPER_ACCOUNT]))[0];
         if (!balance || postgresInteger(balance.missing) !== 0 || postgresInteger(balance.diverged) !== 0) throw new Error('CASH_UNITS_UNVERIFIED');
         availableUnits = postgresInteger(balance.s);
-      } catch { return { ok: false, reason: 'CASH_UNITS_UNVERIFIED' }; }
-      if (costUnits <= 0 || availableUnits < costUnits) return { ok: false, reason: 'INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units' };
+      } catch { return await reject('CASH_UNITS_UNVERIFIED'); }
+      if (costUnits <= 0 || availableUnits < costUnits) return await reject('INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units');
       let bookings: Booking[] | null = null;
       try { bookings = await postgresBookings(query, mandate.authorized_at); } catch { bookings = null; }
       const capital = mandateCapitalVerdict(mandate, () => {
         if (!bookings) throw new Error('CAPITAL_BOOKING_UNVERIFIED');
         return foldSessionCapital(bookings, mandate.authorized_at, at);
       }, costUnits);
-      if (capital) return { ok: false, reason: capital };
+      if (capital) return await reject(capital);
 
       const plan = planEntrySettlement({ qty, fillPrice: priced.price, stopLoss: report.stopLoss, takeProfit: report.takeProfit as EntryTarget[],
         strategyId: report.strategy.id, asset: report.asset, notional, fee });
