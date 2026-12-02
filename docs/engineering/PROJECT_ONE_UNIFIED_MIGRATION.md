@@ -112,11 +112,11 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
-| R1 Restart-safe runner identity | Claude | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
+| R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
 | R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
-| F1 PostgreSQL financial port (F6.02-F6.05) | Codex | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | NOT STARTED |
-| F2 Single-writer switch + paired replay | Codex | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
-| V1 Adversarial verification | Codex | Independent review/fault injection of R1/R2; findings recorded here. | OPEN |
+| F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS |
+| F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
+| V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | OPEN |
 
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
 order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
