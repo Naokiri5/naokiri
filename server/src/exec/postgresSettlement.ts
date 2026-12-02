@@ -22,6 +22,11 @@ import { checkedUnits, LEDGER_BALANCE_PROJECTION } from '../portfolio/money.js';
 import { RiskPolicy } from '../risk/policy.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 
+/** A request clock may lag the database by the executable quote-age bound, but never run ahead of it. */
+const FUTURE_SKEW_MS = 5_000;
+const requestClockDenial = (at: number, dbNow: number) =>
+  !Number.isSafeInteger(at) || at - dbNow > FUTURE_SKEW_MS || dbNow - at > QUALITY_LIMITS.maxExecQuoteAgeMs;
+
 /** Same identity scope the SQLite OMS uses for every active-stop mutation. */
 const ACTIVE_STOP_SCOPE = `position_id=$1 AND account=$2 AND client_order_id=$3 AND instrument=$4 AND venue=$5 AND type=$6
   AND side='SELL' AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'`;
@@ -74,7 +79,7 @@ export class PostgresExitSettlement {
       await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
       await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
       const dbNow = await postgresClock(query);
-      if (!Number.isSafeInteger(request.at) || Math.abs(dbNow - request.at) > QUALITY_LIMITS.maxExecQuoteAgeMs) throw new Error('EXIT_CLOCK_UNVERIFIED');
+      if (requestClockDenial(request.at, dbNow)) throw new Error('EXIT_CLOCK_UNVERIFIED');
       // Exits read only the stop-fill buffer from the accepted policy. Like the SQLite OMS, an older stored policy
       // shape must not block protective exits; only a missing or invalid buffer is refused.
       const policyRow = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
@@ -140,15 +145,21 @@ export interface PostgresEntryRequest {
   at: number;
   /** The decision being executed; the consensus expiry and strategy identity come from it. */
   report: DecisionReport;
-  /** Exact output of the canonical risk gate and entry authorization (still SQLite-evaluated, F6.04). */
-  authorization: { qty: number; policyVersion: number; sizing: EntrySizing };
+  /**
+   * Exact output of the canonical risk gate and entry authorization (still SQLite-evaluated, F6.04), bound to this
+   * decision, instrument and expiry. Re-running the gate on PostgreSQL state is an F2 prerequisite.
+   */
+  authorization: { decisionId: string; instrumentId: string; expiresAt: number; qty: number; policyVersion: number; sizing: EntrySizing };
   /**
    * Admission evaluated by the incumbent runtime that has no PostgreSQL port yet (F6.03/F6.04): reconciliation,
    * protection checkpoint, runtime integrity, owner control and the current strategy configuration version.
    */
   admission: { scope: EntryScope; strategyConfigVersion: string };
-  /** Pure, synchronous market read called after every lock is held: the full-size executable fill, or a reason. */
-  priceEntry: (qty: number, nowTs: number) => { price: number; impactBps: number } | { reason: string };
+  /**
+   * Pure, synchronous market read called after every lock is held: the full-size fill walked on a fresh book
+   * (`basis: 'BOOK'`, invariant #4), or a reason.
+   */
+  priceEntry: (qty: number, nowTs: number) => { price: number; impactBps: number; basis: string } | { reason: string };
 }
 export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string };
 
@@ -189,7 +200,12 @@ export class PostgresEntrySettlement {
       await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
       await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
       const dbNow = await postgresClock(query), at = request.at;
-      if (!Number.isSafeInteger(at) || Math.abs(dbNow - at) > QUALITY_LIMITS.maxExecQuoteAgeMs) return { ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' };
+      if (requestClockDenial(at, dbNow)) return { ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' };
+      // Every expiry is judged at the later of the request and database clocks: a lagging caller cannot revive it.
+      const judgedAt = Math.max(at, dbNow);
+      if (report.decision !== 'PAPER_TRADE') return { ok: false, reason: `decision ${report.decision} does not permit automatic entry` };
+      if (auth.decisionId !== report.id || auth.instrumentId !== report.instrumentId || !Number.isFinite(auth.qty) || !(auth.qty > 0) ||
+          !Number.isSafeInteger(auth.expiresAt) || auth.expiresAt <= judgedAt) return { ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' };
       const coid = `entry-${report.candidateId}`;
       const existing = (await query('SELECT id, status FROM orders WHERE client_order_id=$1', [coid]))[0];
       if (existing) return { ok: false, reason: `DUPLICATE: order ${existing.id} already ${existing.status}` };
@@ -202,15 +218,21 @@ export class PostgresEntrySettlement {
       if (session.started_at !== mandate.authorized_at) return { ok: false, reason: 'SESSION_MANDATE_NOT_BOUND' };
       if (mandate.market_scope !== LANE_SCOPE.SPOT_PAPER) return { ok: false, reason: 'SESSION_MANDATE_SCOPE_INVALID' };
       if (at < mandate.authorized_at) return { ok: false, reason: 'SESSION_MANDATE_CLOCK_INVALID' };
-      if (at >= mandate.expires_at) return { ok: false, reason: 'SESSION_MANDATE_EXPIRED' };
+      if (judgedAt >= mandate.expires_at) return { ok: false, reason: 'SESSION_MANDATE_EXPIRED' };
       if (mandate.strategy_config_version !== request.admission.strategyConfigVersion) return { ok: false, reason: 'SESSION_STRATEGY_CONFIG_CHANGED' };
       if (request.admission.scope !== mandate.market_scope)
         return { ok: false, reason: `MARKET_OUTSIDE_SESSION_MANDATE: ${request.admission.scope} entry in a ${mandate.market_scope} session` };
       if (!report.strategy || !mandate.strategy_config_version.split(',').includes(`${report.strategy.id}@${report.strategy.version}`))
         return { ok: false, reason: 'SESSION_STRATEGY_OUTSIDE_MANDATE' };
       if (!sessionBoundToLease(session, request.fence)) return { ok: false, reason: 'STALE_OR_LOST_ENGINE_FENCE' };
+      // Owner control read in this transaction (same rules as paperSpotEntryDenial and the OMS mode check).
+      const controlRow = (await query(`SELECT value FROM settings WHERE key='control' FOR SHARE`))[0];
+      let control: { mode?: unknown; pausedNewOrders?: unknown; emergency?: unknown; updatedAt?: unknown } = {};
+      try { control = controlRow ? P(String(controlRow.value)) : {}; } catch { return { ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' }; }
+      if (control.pausedNewOrders !== false || control.emergency !== false || control.mode !== 'PAPER') return { ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' };
+      if (typeof control.updatedAt !== 'number' || control.updatedAt > (session.started_at ?? 0)) return { ok: false, reason: 'SESSION_OWNER_CONTROL_CHANGED' };
       const expiresAt = Date.parse(report.consensus?.expiresAt);
-      if (!Number.isFinite(expiresAt) || expiresAt <= at) return { ok: false, reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
+      if (!Number.isFinite(expiresAt) || expiresAt <= judgedAt) return { ok: false, reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
 
       const policyRow = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
       if (!policyRow) return { ok: false, reason: 'POLICY_UNAVAILABLE: no accepted risk policy at execution' };
@@ -226,6 +248,8 @@ export class PostgresEntrySettlement {
       const qty = auth.qty;
       const priced = request.priceEntry(qty, dbNow);
       if ('reason' in priced) return { ok: false, reason: priced.reason };
+      // Never book an entry from a ticker fallback or a partial walk (invariant #4).
+      if (priced.basis !== 'BOOK') return { ok: false, reason: 'ENTRY_FILL_NOT_EXECUTABLE_BOOK' };
       const checked = entryFillDenial({ fill: priced, qty, stopLoss: report.stopLoss, takeProfit: report.takeProfit as EntryTarget[],
         maxSlippageBps: pol.maxSlippageBps, feeRate: pol.feeRate, sizing: auth.sizing });
       if ('reason' in checked) return { ok: false, reason: checked.reason };

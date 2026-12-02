@@ -51,6 +51,8 @@ export const SESSION_CAPITAL_PARAMS = (account: string, since: number) => [accou
 
 /** Pure fold shared by the SQLite runtime and the PostgreSQL rehearsal; throws on any unverifiable booking. */
 export function foldSessionCapital(rows: readonly Booking[], since: number, at: number) {
+  if (!Number.isSafeInteger(since) || since <= 0 || !Number.isSafeInteger(at) || since > at)
+    throw new Error('INVALID_CAPITAL_WINDOW');
   let openUnits = 0n, realizedUnits = 0n;
   const grouped = new Map<string, Booking[]>();
   for (const row of rows) {

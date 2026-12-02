@@ -270,11 +270,19 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
   policy version, the executable fill limits, exact cash units and the session capital ceiling. It then writes
   the entry order, fill, position, protective stop, BUY and FEE ledger rows and the BUY fill event with session
   evidence, and checks the fence again before `COMMIT`. Competing entries serialize on those locks.
-- Still caller-supplied (SQLite-evaluated, F6.03/F6.04): the canonical risk gate and authorization, plus
-  reconciliation, protection checkpoint, runtime integrity, owner control and the strategy configuration
-  version. Rejections are returned, not recorded (approvals/rejects are the next slice).
+- Also checked under the locks after the independent trading-risk review: `PAPER_TRADE` decision, owner control
+  (pause, emergency, PAPER mode, no control change since session start), an authorization bound to this
+  decision, instrument and expiry, a `BOOK`-basis fill, and request clocks bounded by the database clock
+  (expiries judged at the later of the two; no future-dated request).
+- **F2 blockers (not acceptable for an authoritative writer):** the risk gate (sizing, open-risk, position and
+  correlation limits) is still evaluated on SQLite state by the caller, and reconciliation, protection
+  checkpoint, runtime integrity, decision evidence and the strategy configuration version are caller-supplied.
+  Rejections are returned, not recorded, so a refused candidate can be retried in PostgreSQL where SQLite
+  would answer DUPLICATE (approvals/rejects are the next slice). No `lock_timeout` is set yet. Real
+  two-connection concurrency is still to be proven in the CI PostgreSQL 16 suite.
 - `test/entry-settlement-paired.test.ts`: identical booked rows and fill event from the same snapshot and gate
-  output; competing entries never overspend exact cash; the capital ceiling, duplicate, policy version, clock,
+  output; competing entries never overspend exact cash; the capital ceiling over real PostgreSQL session bookings;
+  owner halt and control change, unbound or expired authorization, non-`BOOK` fill; duplicate, policy version, clock,
   consensus expiry, stale book, price through stop, stale strategy configuration, non-running or unbound
   session refusals; rollback on lease expiry inside the unit.
 

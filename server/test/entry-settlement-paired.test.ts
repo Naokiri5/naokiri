@@ -50,7 +50,8 @@ function gateFor(report: DecisionReport, at: number) {
   const issued = issueEntryAuthorization(fresh, { account: PAPER_ACCOUNT, instrumentId: report.instrumentId, decisionId: report.id,
     actor: 'bot', mode: 'PAPER', issuedAt: at, expiresAt: Date.parse(report.consensus.expiresAt) });
   if ('reason' in issued) throw new Error(issued.reason);
-  return { qty: issued.authorization.qty, policyVersion: fresh.policyVersion!, sizing: fresh.sizing! };
+  return { decisionId: report.id, instrumentId: report.instrumentId, expiresAt: Date.parse(report.consensus.expiresAt),
+    qty: issued.authorization.qty, policyVersion: fresh.policyVersion!, sizing: fresh.sizing! };
 }
 
 type Row = Record<string, unknown>;
@@ -124,7 +125,8 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     await importPostgresSnapshot(stage, schema, query);
     await query(`SET search_path TO ${schema}`);
   }
-  const request = (report: DecisionReport, at: number, fill: { price: number; impactBps: number }, overrides: Partial<PostgresEntryRequest> = {}): PostgresEntryRequest => ({
+  type Fill = { price: number; impactBps: number; basis: string };
+  const request = (report: DecisionReport, at: number, fill: Fill, overrides: Partial<PostgresEntryRequest> = {}): PostgresEntryRequest => ({
     fence, at, report, authorization: gateFor(report, at), admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
     priceEntry: () => fill, ...overrides,
   });
@@ -134,11 +136,11 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const report = entryReport(instrument, last);
     await importSnapshot();
     const at = Date.now(), coid = `entry-${report.candidateId}`;
-    const pgRequest = request(report, at, { price: 0, impactBps: 0 });
+    const pgRequest = request(report, at, { price: 0, impactBps: 0, basis: 'BOOK' });
     expect(submitEntry(report, 'bot', at, fence)).toMatchObject({ ok: true });
     const payload = JSON.parse(get<{ detail: string }>(LAST_FILL)!.detail).payload;
     expect(payload.sessionEvidence).toBeDefined();
-    const result = await settle(query, { ...pgRequest, priceEntry: () => ({ price: payload.price, impactBps: payload.impactBps }) });
+    const result = await settle(query, { ...pgRequest, priceEntry: () => ({ price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }) });
     expect(result).toMatchObject({ ok: true });
     expect(await postgresState(query, coid)).toEqual(sqliteState(coid));
     expect(await pgCash(query)).toBe(sqliteCash());
@@ -148,7 +150,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
   it('competing entries serialize on the ledger lock and can never overspend exact cash units', async () => {
     const first = entryReport(instrument, last), second = entryReport(instrument, last);
     await importSnapshot();
-    const at = Date.now(), fill = { price: last, impactBps: 1 };
+    const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
     const a = request(first, at, fill), b = request(second, at, fill);
     const checked = entryFillDenial({ fill, qty: a.authorization.qty, stopLoss: first.stopLoss, takeProfit: first.takeProfit, maxSlippageBps: DEFAULT_POLICY.maxSlippageBps, feeRate: DEFAULT_POLICY.feeRate, sizing: a.authorization.sizing });
     if ('reason' in checked) throw new Error(checked.reason);
@@ -166,7 +168,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
   it('enforces the session capital ceiling, duplicate client order, policy version, consensus expiry and clock under its locks', async () => {
     const report = entryReport(instrument, last), other = entryReport(instrument, last);
     await importSnapshot();
-    const at = Date.now(), fill = { price: last, impactBps: 1 };
+    const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
     const audits = (await pgAudit(query)).length, cash = await pgCash(query);
     await query(`UPDATE brainos_sessions SET capital_ceiling=1`);
     expect((await settle(query, request(report, at, fill)) as any).reason).toMatch(/^MANDATE_CAPITAL_CEILING/);
@@ -178,7 +180,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const expired = { ...report, consensus: { ...report.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
     expect(await settle(query, { ...good, report: expired })).toEqual({ ok: false, reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' });
     expect(await settle(query, { ...good, priceEntry: () => ({ reason: 'BOOK_STALE' }) })).toEqual({ ok: false, reason: 'BOOK_STALE' });
-    expect(await settle(query, { ...good, priceEntry: () => ({ price: report.stopLoss, impactBps: 1 }) })).toEqual({ ok: false, reason: 'PRICE_THROUGH_STOP' });
+    expect(await settle(query, { ...good, priceEntry: () => ({ price: report.stopLoss, impactBps: 1, basis: 'BOOK' }) })).toEqual({ ok: false, reason: 'PRICE_THROUGH_STOP' });
     expect(await pgCash(query)).toBe(cash);
     expect(await pgAudit(query)).toHaveLength(audits);
     expect(await settle(query, good)).toMatchObject({ ok: true });
@@ -187,10 +189,44 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
       .toEqual({ ok: false, reason: 'SESSION_STRATEGY_CONFIG_CHANGED' });
   });
 
+  it('applies the ceiling to real session bookings, owner control, a bound authorization and a BOOK-only fill', async () => {
+    const first = entryReport(instrument, last), second = entryReport(instrument, last);
+    await importSnapshot();
+    const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
+    const a = request(first, at, fill);
+    const checked = entryFillDenial({ fill, qty: a.authorization.qty, stopLoss: first.stopLoss, takeProfit: first.takeProfit, maxSlippageBps: DEFAULT_POLICY.maxSlippageBps, feeRate: DEFAULT_POLICY.feeRate, sizing: a.authorization.sizing });
+    if ('reason' in checked) throw new Error(checked.reason);
+    const cost = checked.notional * (1 + DEFAULT_POLICY.feeRate);
+    // Room for one entry under the ceiling, plenty of cash: the second entry must be refused by the session fold over
+    // the first entry's real PostgreSQL bookings (bigint sums, lowercase aliases), not by cash.
+    await query(`UPDATE brainos_sessions SET capital_ceiling=$1`, [cost * 1.5]);
+    expect(await settle(query, a)).toMatchObject({ ok: true });
+    expect((await settle(query, request(second, at, fill)) as any).reason).toMatch(/^MANDATE_CAPITAL_CEILING: open [0-9.]+ \+ realized loss/);
+
+    const third = entryReport(instrument, last);
+    await query(`UPDATE brainos_sessions SET capital_ceiling=5000`);
+    const good = request(third, at, fill);
+    for (const bad of [{ ...good.authorization, decisionId: 'dec_other' }, { ...good.authorization, instrumentId: 'crypto:binance:BTCUSDT' },
+      { ...good.authorization, expiresAt: at - 1 }, { ...good.authorization, qty: 0 }])
+      expect(await settle(query, { ...good, authorization: bad })).toEqual({ ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' });
+    for (const basis of ['QUOTE_BUFFERED', 'BOOK_PARTIAL'])
+      expect(await settle(query, { ...good, priceEntry: () => ({ price: last, impactBps: 1, basis }) })).toEqual({ ok: false, reason: 'ENTRY_FILL_NOT_EXECUTABLE_BOOK' });
+    expect(await settle(query, { ...good, at: Date.now() + 60_000 })).toEqual({ ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' });
+    expect(await settle(query, { ...good, report: { ...third, decision: 'APPROVED_FOR_USER_CONFIRMATION' } as DecisionReport }))
+      .toEqual({ ok: false, reason: 'decision APPROVED_FOR_USER_CONFIRMATION does not permit automatic entry' });
+    const control = String((await query(`SELECT value FROM settings WHERE key='control'`))[0].value);
+    await query(`UPDATE settings SET value=$1 WHERE key='control'`, [JSON.stringify({ ...JSON.parse(control), emergency: true })]);
+    expect(await settle(query, good)).toEqual({ ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' });
+    await query(`UPDATE settings SET value=$1 WHERE key='control'`, [JSON.stringify({ ...JSON.parse(control), updatedAt: Date.now() + 1 })]);
+    expect(await settle(query, good)).toEqual({ ok: false, reason: 'SESSION_OWNER_CONTROL_CHANGED' });
+    await query(`UPDATE settings SET value=$1 WHERE key='control'`, [control]);
+    expect(await settle(query, good)).toMatchObject({ ok: true });
+  });
+
   it('refuses a session that is not running or not bound to this fence, and rolls back on lease loss inside the unit', async () => {
     const report = entryReport(instrument, last);
     await importSnapshot();
-    const at = Date.now(), good = request(report, at, { price: last, impactBps: 1 }), cash = await pgCash(query);
+    const at = Date.now(), good = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }), cash = await pgCash(query);
     await query(`UPDATE brainos_sessions SET state='ENTRY_SUSPENDED_RISK_HALT', suspend_reason='RISK_HALT'`);
     expect(await settle(query, good)).toEqual({ ok: false, reason: 'SESSION_NOT_RUNNING' });
     await query(`UPDATE brainos_sessions SET state='RUNNING', suspend_reason='NONE', lease_epoch=lease_epoch+1`);

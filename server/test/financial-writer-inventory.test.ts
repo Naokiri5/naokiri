@@ -40,7 +40,7 @@ interface WriterEntry {
 const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'exec/oms.ts': {
     store: 'sqlite', tables: ['orders', 'fills', 'positions', 'paper_bundle_receipts', 'paper_bundle_legs'], via: ['ledger'], pg: null,
-    gap: 'F6.02/F6.05: only exit settlement has a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); entry, approval, bundle and reservation are unported, and there is no shared account lock or single-writer switch.',
+    gap: 'F6.02/F6.05: exit and post-authorization entry settlement have a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); the risk gate and admission on PostgreSQL state, approvals, recorded rejections, bundles and reservation are unported, and there is no single-writer switch.',
   },
   'exec/incidents.ts': {
     store: 'sqlite', tables: ['protection_incidents'], pg: 'exec/postgresIncidents.ts',
