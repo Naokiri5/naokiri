@@ -36,6 +36,21 @@ import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot } from '../src/ops/postgresMigration.js';
 import { freshDb, seedInstrument, seedProtectionCheckpoint, setBook } from './helpers.js';
 
+// Fixture setup only: on a file-backed WAL database one fsync can exceed the 250 ms QCI commit
+// budget on a loaded CI runner. Production then discards that evidence and the next pass commits
+// fresh evidence; model that with a new id. The budget itself is asserted in qci.test.ts.
+function commitFixtureConsensus(consensus: Parameters<typeof commitConsensus>[0]) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return commitConsensus(attempt === 1 ? consensus : { ...consensus, consensus_id: `${consensus.consensus_id}_retry${attempt}` }, []);
+    } catch (error) {
+      const late = (error as Error).message === 'QCI_EVIDENCE_NOT_DURABLY_COMMITTED' &&
+        ((error as Error).cause as Error | undefined)?.message === 'QCI_COMMIT_BUDGET_EXCEEDED';
+      if (!late || attempt >= 3) throw error;
+    }
+  }
+}
+
 async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, checkpoint?: ScanDecisionCheckpoint, source?: DecisionReport['source']) {
   const { inst, last } = instrument;
   const candidate: Candidate = {
@@ -60,7 +75,7 @@ async function eligibleDecision(instrument: ReturnType<typeof seedInstrument>, c
     domains: observed.domains.map(domain => ({ ...domain, score: 1, support: 1, oppose: 0, abstain: 0 })),
     consensus_id: observed.consensus_id + '_fixture',
   };
-  favorable.commit_receipt = commitConsensus(favorable, []);
+  favorable.commit_receipt = commitFixtureConsensus(favorable);
   const report = decide(candidate, context, favorable, { trades: 100, expectancyR: 0.2 }, 0, source, checkpoint);
   expect(report).toMatchObject({ decision: 'PAPER_TRADE', risk: { decision: 'ALLOW' } });
   return report;
