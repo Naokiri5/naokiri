@@ -194,6 +194,12 @@ to `www`). Pending: the Cloudflare connector lacks DNS edit permission, so the o
 The owner also asked to delete the duplicate Vercel `naokiri`/`naokiri-server` projects (dashboard confirmation
 required) and the Cloudflare Workers `naokiri` project.
 
+**Domain and wallet handoff, 2026-12-03.** Vercel's Git integration was disconnected from `naokiri` and
+`naokiri-server` after confirming both held only their generated Vercel domains. `miaai` stays connected and
+owns both custom names. The wallet screen restores the compact MIA secure access card from the contemporaneous
+Railway-era source at `a39ddaa`. The existing Privy modal and server session exchange are reused. The same card
+reports unavailable service when the Vercel API gate returns HTTP 503. This UI update does not bypass that gate.
+
 ## 8. Owner decisions required
 
 1. Approve a PostgreSQL 16+ provider (Vercel Marketplace or other) and plan; none is provisioned.

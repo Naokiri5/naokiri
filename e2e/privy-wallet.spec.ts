@@ -15,10 +15,31 @@ test('production wallet-only mode never renders the old passphrase form', async 
   await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//,
     route => route.abort());
   await page.goto('/app');
+  await expect(page.getByText('MIA · Secure access')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Connect wallet with Privy|Loading Privy/ })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByText('Owner setup')).toHaveCount(0);
+});
+
+test('the standalone wallet screen reports backend downtime and retries without starting Privy', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  let calls = 0;
+  await page.route('**/api/auth/state', route => {
+    calls += 1;
+    return calls === 1 ? route.fulfill({ status: 503, json: { error: 'runtime_not_certified' } }) :
+      route.fulfill({ json: state(null) });
+  });
+  await page.goto('/app/wallet');
+  await expect(page.getByText('MIA · Secure access')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('The MIA sign-in service is temporarily unavailable.');
+  await expect(page.getByRole('button', { name: 'Connect wallet with Privy' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Back to the MIA home page' })).toHaveAttribute('href', '/');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('heading', { name: 'Privy setup required' })).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  expect(calls).toBe(2);
 });
 
 test('missing Privy configuration never falls back to owner passphrase', async ({ page }) => {
