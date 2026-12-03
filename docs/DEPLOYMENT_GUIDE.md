@@ -293,6 +293,24 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
   session refusals; rollback on lease expiry inside the unit (fill and recorded refusal); a recorded refusal row
   identical to SQLite's for the same refusal, retry as DUPLICATE, and no row when the mandate policy changed.
 
+#### F1 increment 3: owner approval lifecycle (rehearsal only)
+
+- `PostgresApprovals` (`exec/postgresSettlement.ts`) ports `queueForApproval`, owner rejection and `expireApprovals`;
+  owner approval executes through `PostgresEntrySettlement.settle` with `actor: 'owner'`. Not wired to the runtime.
+- The owner path requires the matching `PENDING_APPROVAL` order and executes only the stored decision behind it
+  (a substituted report answers `PENDING_APPROVAL_MISMATCH`); it books or rejects that same order, never a second row.
+  `APPROVAL_POLICY_VERSION_CHANGED` is a recorded refusal, as in SQLite.
+- Entry and approval admission share one helper with SQLite's order and reasons, now including the decision-evidence
+  time check (`ENTRY_EVIDENCE_OUTSIDE_SESSION`). The approval identity checks (`matchesApproval`, `readApproval`)
+  live in `exec/paperOrders.ts` and are shared by both stores.
+- Every approval mutation takes the settlement lock order (fence where SQLite asserts one, ledger, audit), so
+  approvals and entries serialize. The owner's `order.approve` / `order.reject` audit rows are appended in the same
+  transaction, before the outcome, as in SQLite; an approval carrying execution evidence is never closed.
+- Paired tests: identical pending row; owner execution books rows identical to SQLite; owner rejection, consensus
+  expiry and missing-decision expiry produce SQLite's rows and reasons; an owner refusal rejects the pending order;
+  APPROVAL mode, a changed approval policy and owner audit parity are covered. Remaining F2 gaps: caller-supplied
+  reconciliation/decision-evidence admission and gate output, and no two-connection concurrency test yet.
+
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 
 - The incumbent authenticated PAPER allocation route now locks, validates exact cash units and appends the ledger and audit record in one SQLite transaction. Optional UUID `requestId` supports audited matching-intent replay; conflicting reuse is rejected. Unkeyed legacy requests are still accepted as separate new requests (the existing UI does not persist a retry key). An HTTP retry with an uncertain outcome must reuse the original UUID, never create a new one. These are simulated allocations, not Privy wallet movements.

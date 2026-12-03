@@ -1,13 +1,13 @@
 // F1 increment 2: the PostgreSQL rehearsal entry must book exactly what the incumbent SQLite OMS books from the
 // same verified snapshot and the same risk-gate authorization, and must re-check every money gate under its locks.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGlite } from '@electric-sql/pglite';
 import { seedFixtureEntryEvidence } from './entryFixtures.js';
 import { freshDb, seedInstrument, seedProtectionCheckpoint } from './helpers.js';
-import { all, closeDb, get } from '../src/db/db.js';
+import { all, closeDb, get, run } from '../src/db/db.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { config } from '../src/config.js';
 import { setupOwner } from '../src/api/auth.js';
@@ -28,8 +28,8 @@ import { evaluateRisk } from '../src/risk/gate.js';
 import { issueEntryAuthorization } from '../src/exec/authorization.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
-import { submitEntry } from '../src/exec/oms.js';
-import { PostgresEntrySettlement, type PostgresEntryRequest } from '../src/exec/postgresSettlement.js';
+import { decideApproval, expireApprovals, OmsError, queueForApproval, submitEntry } from '../src/exec/oms.js';
+import { PostgresApprovals, PostgresEntrySettlement, type PostgresEntryRequest } from '../src/exec/postgresSettlement.js';
 import { entryFillDenial } from '../src/exec/settlementContract.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 
@@ -37,12 +37,12 @@ const key = Buffer.alloc(32, 51);
 const evidence = Buffer.alloc(32, 53);
 const schema = 'mia_rehearsal_entry';
 
-function entryReport(id: string, last: number): DecisionReport {
+function entryReport(id: string, last: number, createdAt = Date.now(), decision: DecisionReport['decision'] = 'PAPER_TRADE'): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
-  return seedFixtureEntryEvidence({ createdAt: new Date().toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-entry', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
+  return seedFixtureEntryEvidence({ createdAt: new Date(createdAt).toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-entry', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
     entryRef: last, stopLoss: last * 0.97, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
     consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 60_000).toISOString() },
-    decision: 'PAPER_TRADE', opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
+    decision, opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
 }
 /** The canonical gate and authorization the SQLite OMS evaluates for this report at `at` (read-only). */
 function gateFor(report: DecisionReport, at: number) {
@@ -172,7 +172,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
   it('records execution refusals like SQLite (retry answers DUPLICATE) and returns admission conflicts without a row', async () => {
     await importSnapshot();
     const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
-    const fresh = () => entryReport(instrument, last);
+    const fresh = () => entryReport(instrument, last, at - 1);
     const audits = (await pgAudit(query)).length, cash = await pgCash(query);
     const rejected = async (report: DecisionReport) =>
       (await query(`SELECT status, qty, reject_reason FROM orders WHERE client_order_id=$1`, [`entry-${report.candidateId}`]));
@@ -249,14 +249,14 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await settle(query, a)).toMatchObject({ ok: true });
     expect((await settle(query, request(second, at, fill)) as any).reason).toMatch(/^MANDATE_CAPITAL_CEILING: open [0-9.]+ \+ realized loss/);
 
-    const third = entryReport(instrument, last);
+    const third = entryReport(instrument, last, at - 1);
     await query(`UPDATE brainos_sessions SET capital_ceiling=5000`);
     const good = request(third, at, fill);
     for (const bad of [{ ...good.authorization, decisionId: 'dec_other' }, { ...good.authorization, instrumentId: 'crypto:binance:BTCUSDT' },
       { ...good.authorization, expiresAt: at - 1 }, { ...good.authorization, qty: 0 }])
       expect(await settle(query, { ...good, authorization: bad })).toEqual({ ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' });
     for (const basis of ['QUOTE_BUFFERED', 'BOOK_PARTIAL']) {
-      const other = entryReport(instrument, last);
+      const other = entryReport(instrument, last, at - 1);
       expect(await settle(query, { ...request(other, at, fill), priceEntry: () => ({ price: last, impactBps: 1, basis }) }))
         .toMatchObject({ ok: false, recorded: true, reason: 'ENTRY_FILL_NOT_EXECUTABLE_BOOK' });
     }
@@ -295,5 +295,155 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     await expect(settle(refusing, { ...good, priceEntry: () => ({ reason: 'BOOK_STALE' }) })).rejects.toThrow(/lease lost/i);
     expect(await pgCash(query)).toBe(cash);
     expect(await query(`SELECT 1 FROM orders WHERE purpose='ENTRY'`)).toHaveLength(0);
+  });
+
+  // ---- Owner approval lifecycle (oms.ts queueForApproval / decideApproval / expireApprovals) ----
+  const approvals = (q: PgQuery) => new PostgresApprovals(new PostgresRehearsalSession(q, schema));
+  const admission = (r: DecisionReport) => ({ scope: classifyEntryScope(r), strategyConfigVersion: strategyConfigVersion() });
+  /** Run a SQLite OMS call at a pinned wall clock, so both stores write the same timestamps. */
+  function sqliteAt<T>(at: number, fn: () => T): T {
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(at);
+    try { return fn(); } finally { spy.mockRestore(); }
+  }
+  const pendingFields = (o: Row) => ({ client_order_id: o.client_order_id, account: o.account, venue: o.venue, instrument: o.instrument, side: o.side,
+    type: o.type, qty: num(o.qty), stop_price: num(o.stop_price), status: o.status, purpose: o.purpose, decision_id: o.decision_id,
+    reject_reason: o.reject_reason, position_id: o.position_id, filled_qty: num(o.filled_qty), created_at: num(o.created_at) });
+  const sqliteOrder = (coid: string) => pendingFields(get<Row>('SELECT * FROM orders WHERE client_order_id=?', coid)!);
+  const pgOrder = async (coid: string) => pendingFields((await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0]);
+
+  it('queues the same pending approval as SQLite and the owner executes that order into identical booked rows', async () => {
+    const t0 = Date.now();
+    const report = entryReport(instrument, last, t0, 'APPROVED_FOR_USER_CONFIRMATION');
+    const stranger = entryReport(instrument, last, t0, 'APPROVED_FOR_USER_CONFIRMATION');
+    await importSnapshot();
+    const queuedAt = Date.now(), coid = `entry-${report.candidateId}`;
+    // Gate outputs evaluated before anything is booked, as the incumbent runtime would supply them.
+    const ownerGate = request(report, queuedAt, { price: last, impactBps: 1, basis: 'BOOK' });
+    const strangerGate = request(stranger, queuedAt, { price: last, impactBps: 1, basis: 'BOOK' });
+    const sqliteId = sqliteAt(queuedAt, () => queueForApproval(report, fence));
+    expect(sqliteId).toBeTruthy();
+    const queued = await approvals(query).queue({ fence, at: queuedAt, report, admission: admission(report) });
+    expect(queued).toMatchObject({ ok: true });
+    expect(await pgOrder(coid)).toEqual(sqliteOrder(coid));
+    expect(await approvals(query).queue({ fence, at: queuedAt, report, admission: admission(report) }))
+      .toEqual({ ok: false, reason: `DUPLICATE: order ${(queued as any).orderId} already PENDING_APPROVAL` });
+    expect(await approvals(query).queue({ fence, at: queuedAt, report: entryReport(instrument, last, t0), admission: admission(report) }))
+      .toEqual({ ok: false, reason: 'decision PAPER_TRADE does not request approval' });
+
+    const execAt = Date.now();
+    expect(sqliteAt(execAt, () => decideApproval(sqliteId!, true, fence))).toMatchObject({ ok: true });
+    const payload = JSON.parse(get<{ detail: string }>(LAST_FILL)!.detail).payload;
+    const owner = { ...ownerGate, at: execAt, priceEntry: () => ({ price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }), actor: 'owner' as const };
+    // Only the owner, with the stored decision, may execute the pending approval.
+    expect(await settle(query, { ...owner, actor: 'bot' })).toEqual({ ok: false, reason: 'PENDING_APPROVAL_MISMATCH' });
+    expect(await settle(query, { ...owner, report: { ...report, stopLoss: report.stopLoss * 0.99 } }))
+      .toEqual({ ok: false, reason: 'PENDING_APPROVAL_MISMATCH' });
+    expect(await settle(query, { ...strangerGate, at: execAt, actor: 'owner' }))
+      .toEqual({ ok: false, reason: 'PENDING_APPROVAL_REQUIRED' });
+    expect(await settle(query, owner)).toMatchObject({ ok: true, orderId: (queued as any).orderId });
+    // Same owner and OMS audit actions as SQLite for the approval and its fill.
+    const actions = (rows: Row[]) => rows.filter(r => r.actor === 'owner' || r.action === 'fill.recorded.v1').map(r => `${r.actor}:${r.action}`);
+    expect(actions(await pgAudit(query) as Row[]).slice(-2)).toEqual(actions(all<Row>('SELECT actor, action FROM audit_log ORDER BY id')).slice(-2));
+    expect(actions(await pgAudit(query) as Row[]).slice(-2)).toEqual(['owner:order.approve', 'oms:fill.recorded.v1']);
+    expect(await postgresState(query, coid)).toEqual(sqliteState(coid));
+    expect(await pgCash(query)).toBe(sqliteCash());
+    expect(await query('SELECT 1 FROM orders WHERE client_order_id=$1', [coid])).toHaveLength(1);
+    expect((await settle(query, owner) as any).reason).toMatch(/^DUPLICATE: order .* already FILLED$/);
+    expect(verifyAuditChain(await pgAudit(query))).toMatchObject({ ok: true });
+  });
+
+  it('owner rejection, expiry and an owner execution refusal close pending approvals exactly like SQLite', async () => {
+    const t0 = Date.now();
+    const [rejected, elapsed, missing, alive, refused] = [0, 1, 2, 3, 4].map(() => entryReport(instrument, last, t0, 'APPROVED_FOR_USER_CONFIRMATION'));
+    await importSnapshot();
+    const queuedAt = Date.now();
+    const elapsedGate = request(elapsed, queuedAt, { price: last, impactBps: 1, basis: 'BOOK' });
+    const refusedGate = request(refused, queuedAt, { price: last, impactBps: 1, basis: 'BOOK' });
+    const ids: Record<string, string> = {};
+    for (const r of [rejected, elapsed, missing, alive, refused]) {
+      ids[r.candidateId] = sqliteAt(queuedAt, () => queueForApproval(r, fence))!;
+      expect(await approvals(query).queue({ fence, at: queuedAt, report: r, admission: admission(r) })).toMatchObject({ ok: true });
+    }
+    const cashBefore = await pgCash(query);
+    const pgId = async (r: DecisionReport) => String((await query('SELECT id FROM orders WHERE client_order_id=$1', [`entry-${r.candidateId}`]))[0].id);
+
+    // Owner rejection: CANCELLED with the same reason, audited in the same unit; a second rejection is refused.
+    expect(decideApproval(ids[rejected.candidateId], false)).toEqual({ ok: true });
+    const rejectedId = await pgId(rejected);
+    expect(await approvals(query).ownerReject(rejectedId)).toEqual({ ok: true });
+    const lastAudit = (await pgAudit(query)).at(-1)! as Row;
+    expect({ actor: lastAudit.actor, action: lastAudit.action, detail: JSON.parse(String(lastAudit.detail)) })
+      .toEqual({ actor: 'owner', action: 'order.reject', detail: { orderId: rejectedId } });
+    expect(() => decideApproval(ids[rejected.candidateId], false)).toThrow(OmsError);
+    expect(await approvals(query).ownerReject(rejectedId)).toEqual({ ok: false, reason: 'NOT_PENDING_APPROVAL: order is not pending approval' });
+
+    // Expiry: an elapsed consensus window and a missing decision expire with SQLite's reasons; a valid approval stays.
+    const pastReport = JSON.stringify({ ...elapsed, consensus: { ...elapsed.consensus, expiresAt: new Date(t0 - 1).toISOString() } });
+    run('UPDATE decisions SET report=? WHERE id=?', pastReport, elapsed.id);
+    await query('UPDATE decisions SET report=$1 WHERE id=$2', [pastReport, elapsed.id]);
+    run('DELETE FROM decisions WHERE id=?', missing.id);
+    await query('DELETE FROM decisions WHERE id=$1', [missing.id]);
+    const expireAt = Date.now();
+    sqliteAt(expireAt, () => expireApprovals(fence));
+    const expired = await approvals(query).expire(fence, expireAt);
+    expect(expired).toMatchObject({ ok: true });
+    expect([...(expired as any).expired].sort()).toEqual([await pgId(elapsed), await pgId(missing)].sort());
+    for (const r of [rejected, elapsed, missing, alive]) expect(await pgOrder(`entry-${r.candidateId}`)).toEqual(sqliteOrder(`entry-${r.candidateId}`));
+    expect((await pgOrder(`entry-${alive.candidateId}`)).status).toBe('PENDING_APPROVAL');
+    expect(await pgCash(query)).toBe(cashBefore);
+    expect(await query('SELECT 1 FROM fills')).toHaveLength(0);
+    expect(await approvals(query).expire(fence, Date.now() + 60_000)).toEqual({ ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' });
+    expect((await settle(query, { ...elapsedGate, at: Date.now(), actor: 'owner' }) as any).reason)
+      .toMatch(/^DUPLICATE: order .* already EXPIRED$/);
+
+    // An owner execution refusal is recorded on the pending order itself (no second row); a retry answers DUPLICATE.
+    const owner = { ...refusedGate, at: Date.now(), actor: 'owner' as const, priceEntry: () => ({ reason: 'BOOK_STALE' }) };
+    expect(await settle(query, owner)).toEqual({ ok: false, reason: 'BOOK_STALE', recorded: true });
+    expect(await query('SELECT status, reject_reason, qty FROM orders WHERE client_order_id=$1', [`entry-${refused.candidateId}`]))
+      .toEqual([{ status: 'REJECTED', reject_reason: 'BOOK_STALE', qty: num(refused.positionSize?.qty ?? 0) }]);
+    expect((await settle(query, owner) as any).reason).toMatch(/^DUPLICATE: order .* already REJECTED$/);
+    expect(await query(`SELECT 1 FROM positions`)).toHaveLength(0);
+    expect(verifyAuditChain(await pgAudit(query))).toMatchObject({ ok: true });
+  });
+
+  it('approval mode, a changed approval policy and an approval with execution evidence behave as in SQLite', async () => {
+    const t0 = Date.now();
+    const [approved, changed, evidenced] = [0, 1, 2].map(() => entryReport(instrument, last, t0, 'APPROVED_FOR_USER_CONFIRMATION'));
+    const bot = entryReport(instrument, last, t0);
+    await importSnapshot();
+    const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
+    const gates = { approved: request(approved, at, fill), changed: request(changed, at, fill), evidenced: request(evidenced, at, fill), bot: request(bot, at, fill) };
+    // APPROVAL mode: approvals queue and the owner executes; automatic entries are halted and write nothing.
+    const control = String((await query(`SELECT value FROM settings WHERE key='control'`))[0].value);
+    await query(`UPDATE settings SET value=$1 WHERE key='control'`, [JSON.stringify({ ...JSON.parse(control), mode: 'APPROVAL' })]);
+    for (const r of [approved, changed, evidenced]) expect(await approvals(query).queue({ fence, at, report: r, admission: admission(r) })).toMatchObject({ ok: true });
+    expect(await settle(query, gates.bot)).toEqual({ ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' });
+    expect(await query('SELECT 1 FROM orders WHERE client_order_id=$1', [`entry-${bot.candidateId}`])).toHaveLength(0);
+    expect(await settle(query, { ...gates.approved, at: Date.now(), actor: 'owner' })).toMatchObject({ ok: true });
+
+    // The owner approved under another policy version: recorded on the pending order, as SQLite does.
+    const stale = { ...changed, risk: { ...(changed.risk ?? {}), policyVersion: gates.changed.authorization.policyVersion + 1 } } as DecisionReport;
+    await query('UPDATE decisions SET report=$1 WHERE id=$2', [JSON.stringify(stale), changed.id]);
+    expect(await settle(query, { ...gates.changed, report: stale, at: Date.now(), actor: 'owner' }))
+      .toEqual({ ok: false, reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy', recorded: true });
+    expect((await pgOrder(`entry-${changed.candidateId}`)).status).toBe('REJECTED');
+
+    // A pending approval that carries execution evidence is never closed: it stays for reconciliation.
+    await query(`UPDATE orders SET filled_qty=1 WHERE client_order_id=$1`, [`entry-${evidenced.candidateId}`]);
+    const evidencedId = String((await query('SELECT id FROM orders WHERE client_order_id=$1', [`entry-${evidenced.candidateId}`]))[0].id);
+    expect(await approvals(query).ownerReject(evidencedId)).toEqual({ ok: false, reason: 'ORDER_STATE_CHANGED: entry is no longer pending approval' });
+    await query('DELETE FROM decisions WHERE id=$1', [evidenced.id]);
+    expect(await approvals(query).expire(fence, Date.now())).toEqual({ ok: true, expired: [] });
+    expect((await pgOrder(`entry-${evidenced.candidateId}`)).status).toBe('PENDING_APPROVAL');
+    expect(verifyAuditChain(await pgAudit(query))).toMatchObject({ ok: true });
+  });
+
+  it('refuses decision evidence created after the execution time, as the SQLite session admission does', async () => {
+    await importSnapshot();
+    const at = Date.now();
+    const report = entryReport(instrument, last, at - 1);
+    const late = { ...report, createdAt: new Date(at + 1_000).toISOString() } as DecisionReport;
+    expect(await settle(query, { ...request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }), report: late })).toEqual({ ok: false, reason: 'ENTRY_EVIDENCE_OUTSIDE_SESSION' });
+    expect(await query(`SELECT 1 FROM orders WHERE client_order_id=$1`, [`entry-${late.candidateId}`])).toHaveLength(0);
   });
 });

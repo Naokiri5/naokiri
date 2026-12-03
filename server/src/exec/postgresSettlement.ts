@@ -10,12 +10,13 @@ import { toUnits } from '../portfolio/money.js';
 import { QUALITY_LIMITS } from '../market/quality.js';
 import { DEFAULT_POLICY } from '../risk/policy.js';
 import { buildPaperFillEvent, PAPER_FILL_TOPIC, paperFillSnapshotId } from './fillEvents.js';
-import { PAPER_STOP_TYPE, VENUE } from './paperOrders.js';
+import { matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity,
   type EntrySizing, type EntryTarget, type ExitFillInput, type ExitPositionInput } from './settlementContract.js';
 import { readLocked } from '../ops/postgresDurableSession.js';
-import { sessionBoundToLease } from '../ops/sessionContract.js';
-import { completeMandate, LANE_SCOPE, type EntryScope } from '../ops/tradingMandateContract.js';
+import { sessionBoundToLease, type DurableBrainosSession } from '../ops/sessionContract.js';
+import { completeMandate, LANE_SCOPE, type EntryScope, type TradingMandate } from '../ops/tradingMandateContract.js';
+
 import { mandateCapitalVerdict } from '../ops/tradingMandate.js';
 import { foldSessionCapital, sessionCapitalSql, SESSION_CAPITAL_PARAMS, type Booking } from '../portfolio/sessionCapital.js';
 import { checkedUnits, LEDGER_BALANCE_PROJECTION } from '../portfolio/money.js';
@@ -30,6 +31,15 @@ const requestClockDenial = (at: number, dbNow: number) =>
 /** Same identity scope the SQLite OMS uses for every active-stop mutation. */
 const ACTIVE_STOP_SCOPE = `position_id=$1 AND account=$2 AND client_order_id=$3 AND instrument=$4 AND venue=$5 AND type=$6
   AND side='SELL' AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'`;
+
+/** Append one hash-chained audit row under the caller's audit_log lock (same record shape as core/audit.ts). */
+async function appendPostgresAudit(query: PgQuery, actor: string, action: string, detail: unknown, unverified: string) {
+  const previous = (await query('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1'))[0];
+  if (previous && (typeof previous.hash !== 'string' || !/^[a-f0-9]{64}$/.test(previous.hash))) throw new Error(unverified);
+  const audit = auditRecord(previous ? String(previous.hash) : null, await postgresClock(query), actor, action, detail);
+  await query('INSERT INTO audit_log(ts,actor,action,detail,prev_hash,hash) VALUES($1,$2,$3,$4,$5,$6)',
+    [audit.ts, audit.actor, audit.action, audit.detail, audit.prev_hash, audit.hash]);
+}
 
 export interface PostgresExitRequest {
   positionId: string; wantQty: number; reason: string; feeRate: number; fence: LeaseFence;
@@ -127,11 +137,7 @@ export class PostgresExitSettlement {
         side: 'SELL', qty: plan.qty, price: plan.price, fee: plan.fee, impactBps: plan.impactBps, at: plan.at, closed: plan.closed,
         strategy: row.strategy as string, netPnlAfterFill: plan.netPnlAfterFill, policyVersion },
       { report, snapshotId: paperFillSnapshotId(stored == null ? null : String(stored)), session: null });
-      const previous = (await query('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1'))[0];
-      if (previous && (typeof previous.hash !== 'string' || !/^[a-f0-9]{64}$/.test(previous.hash))) throw new Error('EXIT_AUDIT_UNVERIFIED');
-      const audit = auditRecord(previous ? String(previous.hash) : null, await postgresClock(query), 'oms', PAPER_FILL_TOPIC, event);
-      await query('INSERT INTO audit_log(ts,actor,action,detail,prev_hash,hash) VALUES($1,$2,$3,$4,$5,$6)',
-        [audit.ts, audit.actor, audit.action, audit.detail, audit.prev_hash, audit.hash]);
+      await appendPostgresAudit(query, 'oms', PAPER_FILL_TOPIC, event, 'EXIT_AUDIT_UNVERIFIED');
       // Same as the SQLite path's closing assertWriteFence: a lease lost mid-unit rolls everything back.
       await lockPostgresFence(query, request.fence);
       return { price: plan.price, pnl: plan.pnl, closed: plan.closed, qty: plan.qty, orderId, fillId };
@@ -160,6 +166,11 @@ export interface PostgresEntryRequest {
    * (`basis: 'BOOK'`, invariant #4), or a reason.
    */
   priceEntry: (qty: number, nowTs: number) => { price: number; impactBps: number; basis: string } | { reason: string };
+  /**
+   * 'bot' (default) books a PAPER_TRADE decision. 'owner' executes the owner's approval: it requires the matching
+   * PENDING_APPROVAL order and the stored decision behind it, and books or rejects that same order (oms.decideApproval).
+   */
+  actor?: 'bot' | 'owner';
 }
 export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string; recorded?: true };
 
@@ -179,6 +190,64 @@ async function postgresBookings(query: PgQuery, since: number): Promise<Booking[
   }));
 }
 
+/** Lock order shared by every financial unit after the fence and session: ledger, then audit. */
+async function lockFinancialTables(query: PgQuery) {
+  await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
+  await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
+}
+
+/** PostgreSQL order row as the shared approval checks read it (bigint columns arrive as text). */
+const approvalRow = (r: Record<string, unknown>): ApprovalOrder => ({
+  id: String(r.id), status: String(r.status), client_order_id: String(r.client_order_id), account: String(r.account),
+  venue: String(r.venue), side: String(r.side), purpose: String(r.purpose), decision_id: r.decision_id == null ? null : String(r.decision_id),
+  instrument: String(r.instrument), created_at: Number(r.created_at),
+});
+
+/** Same evidence time the SQLite OMS checks: the decision and its approval request, both no later than now. */
+function entryEvidenceAt(report: DecisionReport, at: number, approvalAt = at) {
+  const decisionAt = Date.parse(report.createdAt);
+  return decisionAt <= at && approvalAt <= at ? Math.min(decisionAt, approvalAt) : NaN;
+}
+
+/**
+ * Session, mandate, fence and owner-control admission under the caller's locks, in paperSpotEntryDenial order with its
+ * exact reasons (conflicts: nothing is recorded). Reconciliation, protection checkpoint and runtime integrity are still
+ * supplied by the incumbent runtime (F6.03/F6.04). `approvalMode` admits APPROVAL mode as SQLite does for approval
+ * queueing and owner execution; automatic entries require PAPER.
+ */
+async function entryAdmission(query: PgQuery, session: DurableBrainosSession | null, input: {
+  report: DecisionReport; fence: LeaseFence; admission: PostgresEntryRequest['admission']; at: number; judgedAt: number;
+  entryCreatedAt: number; approvalMode: boolean;
+}): Promise<{ reason: string } | { session: DurableBrainosSession; mandate: TradingMandate }> {
+  const { report, fence, admission, at, judgedAt } = input;
+  if (!session) return { reason: 'PAPER_SPOT_SESSION_REQUIRED' };
+  if (session.state !== 'RUNNING') return { reason: 'SESSION_NOT_RUNNING' };
+  if (session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER') return { reason: 'SESSION_NOT_SPOT_PAPER' };
+  const mandate = completeMandate(session);
+  if (!mandate) return { reason: 'SESSION_MANDATE_MISSING' };
+  if (session.started_at !== mandate.authorized_at) return { reason: 'SESSION_MANDATE_NOT_BOUND' };
+  if (mandate.market_scope !== LANE_SCOPE.SPOT_PAPER) return { reason: 'SESSION_MANDATE_SCOPE_INVALID' };
+  if (at < mandate.authorized_at) return { reason: 'SESSION_MANDATE_CLOCK_INVALID' };
+  if (judgedAt >= mandate.expires_at) return { reason: 'SESSION_MANDATE_EXPIRED' };
+  if (mandate.strategy_config_version !== admission.strategyConfigVersion) return { reason: 'SESSION_STRATEGY_CONFIG_CHANGED' };
+  if (admission.scope !== mandate.market_scope)
+    return { reason: `MARKET_OUTSIDE_SESSION_MANDATE: ${admission.scope} entry in a ${mandate.market_scope} session` };
+  if (!report.strategy || !mandate.strategy_config_version.split(',').includes(`${report.strategy.id}@${report.strategy.version}`))
+    return { reason: 'SESSION_STRATEGY_OUTSIDE_MANDATE' };
+  if (!sessionBoundToLease(session, fence)) return { reason: 'STALE_OR_LOST_ENGINE_FENCE' };
+  // Owner control read in this transaction (same rules as paperSpotEntryDenial and the OMS mode check).
+  const controlRow = (await query(`SELECT value FROM settings WHERE key='control' FOR SHARE`))[0];
+  let control: { mode?: unknown; pausedNewOrders?: unknown; emergency?: unknown; updatedAt?: unknown } = {};
+  try { control = controlRow ? P(String(controlRow.value)) : {}; } catch { return { reason: 'SESSION_OWNER_ENTRY_HALT' }; }
+  const modeAllowed = control.mode === 'PAPER' || (input.approvalMode && control.mode === 'APPROVAL');
+  if (control.pausedNewOrders !== false || control.emergency !== false || !modeAllowed) return { reason: 'SESSION_OWNER_ENTRY_HALT' };
+  const started = session.started_at ?? 0;
+  if (typeof control.updatedAt !== 'number' || control.updatedAt > started) return { reason: 'SESSION_OWNER_CONTROL_CHANGED' };
+  const createdAt = input.entryCreatedAt;
+  if (!Number.isSafeInteger(createdAt) || createdAt < started || createdAt > at) return { reason: 'ENTRY_EVIDENCE_OUTSIDE_SESSION' };
+  return { session, mandate };
+}
+
 /**
  * Isolated PostgreSQL rehearsal port of the SQLite entry write unit (oms.ts submitEntryInternal after its risk gate),
  * F1 increment 2. Not wired to the runtime: SQLite stays the only authoritative writer. Lock order engine fence ->
@@ -193,57 +262,58 @@ export class PostgresEntrySettlement {
   async settle(request: PostgresEntryRequest): Promise<PostgresEntryResult> {
     if (request.fence.name !== 'engine') throw new Error('Engine lease lost');
     const { report, authorization: auth } = request;
+    const actor = request.actor ?? 'bot';
     if (report.source === 'MANUAL') return { ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' };
     return this.session.transaction(async query => {
       await lockPostgresFence(query, request.fence);
-      const session = await readLocked(query);
+      const locked = await readLocked(query);
       await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
       await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
       const dbNow = await postgresClock(query), at = request.at;
       if (requestClockDenial(at, dbNow)) return { ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' };
       // Every expiry is judged at the later of the request and database clocks: a lagging caller cannot revive it.
       const judgedAt = Math.max(at, dbNow);
-      if (report.decision !== 'PAPER_TRADE') return { ok: false, reason: `decision ${report.decision} does not permit automatic entry` };
       if (auth.decisionId !== report.id || auth.instrumentId !== report.instrumentId || !Number.isFinite(auth.qty) || !(auth.qty > 0) ||
           !Number.isSafeInteger(auth.expiresAt) || auth.expiresAt <= judgedAt) return { ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' };
       const coid = `entry-${report.candidateId}`;
+      // Existing order first, exactly as submitEntryInternal: only the owner may execute a matching pending approval.
+      const row = (await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0];
+      const pending = row ? approvalRow(row) : null;
+      if (pending && pending.status !== 'PENDING_APPROVAL') return { ok: false, reason: `DUPLICATE: order ${pending.id} already ${pending.status}` };
+      if (pending && (actor !== 'owner' || !matchesApproval(pending, report))) return { ok: false, reason: 'PENDING_APPROVAL_MISMATCH' };
+      if (actor === 'owner' && !pending) return { ok: false, reason: 'PENDING_APPROVAL_REQUIRED' };
+      if (actor === 'bot' && report.decision !== 'PAPER_TRADE') return { ok: false, reason: `decision ${report.decision} does not permit automatic entry` };
+      if (pending) {
+        // The owner executes the stored decision the approval was raised for, never a caller-substituted report.
+        const stored = (await query('SELECT report FROM decisions WHERE id=$1', [pending.decision_id]))[0];
+        const approved = readApproval(pending, stored?.report == null ? null : String(stored.report));
+        if (!approved || JSON.stringify(approved) !== JSON.stringify(report)) return { ok: false, reason: 'PENDING_APPROVAL_MISMATCH' };
+        // The owner's decision is audited before execution, whatever its outcome (oms.decideApproval).
+        await appendPostgresAudit(query, 'owner', 'order.approve', { orderId: pending.id }, 'APPROVAL_AUDIT_UNVERIFIED');
+      }
       /**
        * Execution refusals are recorded exactly like SQLite reject(): a REJECTED entry order under the same client
-       * order id, so a retry of the same candidate answers DUPLICATE in both stores. Admission conflicts (duplicate,
-       * session, mandate, owner control, unbound request) are returned without a row, as in SQLite.
+       * order id (the pending approval itself when the owner executes one), so a retry answers DUPLICATE in both
+       * stores. Admission conflicts (duplicate, session, mandate, owner control, unbound request) write nothing.
        */
       const reject = async (reason: string): Promise<PostgresEntryResult> => {
-        await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
-          position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',0,NULL,NULL,'REJECTED','ENTRY',NULL,$6,$7,$8,$8)`,
-        [uid('ord'), coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.id, reason, dbNow]);
+        if (pending) {
+          const changed = await query(`UPDATE orders SET status='REJECTED', reject_reason=$1, updated_at=$2 WHERE id=$3 AND ${UNFILLED_APPROVAL} RETURNING id`,
+            [reason, dbNow, pending.id]);
+          if (changed.length !== 1) return { ok: false, reason: 'ORDER_STATE_CHANGED: entry order changed before rejection' };
+        } else {
+          await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
+            position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',0,NULL,NULL,'REJECTED','ENTRY',NULL,$6,$7,$8,$8)`,
+          [uid('ord'), coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.id, reason, dbNow]);
+        }
         // Same fence re-check as the fill path: a lease lost during the unit rolls the recorded refusal back too.
         await lockPostgresFence(query, request.fence);
         return { ok: false, reason, recorded: true };
       };
-      const existing = (await query('SELECT id, status FROM orders WHERE client_order_id=$1', [coid]))[0];
-      if (existing) return { ok: false, reason: `DUPLICATE: order ${existing.id} already ${existing.status}` };
-
-      if (!session) return { ok: false, reason: 'PAPER_SPOT_SESSION_REQUIRED' };
-      if (session.state !== 'RUNNING') return { ok: false, reason: 'SESSION_NOT_RUNNING' };
-      if (session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER') return { ok: false, reason: 'SESSION_NOT_SPOT_PAPER' };
-      const mandate = completeMandate(session);
-      if (!mandate) return { ok: false, reason: 'SESSION_MANDATE_MISSING' };
-      if (session.started_at !== mandate.authorized_at) return { ok: false, reason: 'SESSION_MANDATE_NOT_BOUND' };
-      if (mandate.market_scope !== LANE_SCOPE.SPOT_PAPER) return { ok: false, reason: 'SESSION_MANDATE_SCOPE_INVALID' };
-      if (at < mandate.authorized_at) return { ok: false, reason: 'SESSION_MANDATE_CLOCK_INVALID' };
-      if (judgedAt >= mandate.expires_at) return { ok: false, reason: 'SESSION_MANDATE_EXPIRED' };
-      if (mandate.strategy_config_version !== request.admission.strategyConfigVersion) return { ok: false, reason: 'SESSION_STRATEGY_CONFIG_CHANGED' };
-      if (request.admission.scope !== mandate.market_scope)
-        return { ok: false, reason: `MARKET_OUTSIDE_SESSION_MANDATE: ${request.admission.scope} entry in a ${mandate.market_scope} session` };
-      if (!report.strategy || !mandate.strategy_config_version.split(',').includes(`${report.strategy.id}@${report.strategy.version}`))
-        return { ok: false, reason: 'SESSION_STRATEGY_OUTSIDE_MANDATE' };
-      if (!sessionBoundToLease(session, request.fence)) return { ok: false, reason: 'STALE_OR_LOST_ENGINE_FENCE' };
-      // Owner control read in this transaction (same rules as paperSpotEntryDenial and the OMS mode check).
-      const controlRow = (await query(`SELECT value FROM settings WHERE key='control' FOR SHARE`))[0];
-      let control: { mode?: unknown; pausedNewOrders?: unknown; emergency?: unknown; updatedAt?: unknown } = {};
-      try { control = controlRow ? P(String(controlRow.value)) : {}; } catch { return { ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' }; }
-      if (control.pausedNewOrders !== false || control.emergency !== false || control.mode !== 'PAPER') return { ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' };
-      if (typeof control.updatedAt !== 'number' || control.updatedAt > (session.started_at ?? 0)) return { ok: false, reason: 'SESSION_OWNER_CONTROL_CHANGED' };
+      const admitted = await entryAdmission(query, locked, { report, fence: request.fence, admission: request.admission, at, judgedAt,
+        entryCreatedAt: entryEvidenceAt(report, at, pending?.created_at), approvalMode: actor === 'owner' });
+      if ('reason' in admitted) return { ok: false, reason: admitted.reason };
+      const { session, mandate } = admitted;
       // Mandate-policy agreement is an admission check (SQLite mandateEntryDenial, a conflict with no row), so it is
       // judged before any refusal that records: a changed or missing policy never leaves a REJECTED order.
       const policyRow = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
@@ -251,6 +321,10 @@ export class PostgresEntrySettlement {
       if (policyVersion === null || mandate.risk_policy_version !== policyVersion) return { ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' };
       const expiresAt = Date.parse(report.consensus?.expiresAt);
       if (!Number.isFinite(expiresAt) || expiresAt <= judgedAt) return await reject('CONSENSUS_EXPIRED: re-evaluate from fresh data');
+      // The owner approved under one policy; a different one at execution needs a fresh evaluation (as SQLite).
+      const approvedPolicy = report.risk?.policyVersion;
+      if (actor === 'owner' && approvedPolicy != null && approvedPolicy !== policyVersion)
+        return await reject('APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy');
       if (policyVersion !== auth.policyVersion) return await reject(`POLICY_VERSION_MISMATCH: authorized v${auth.policyVersion}, current v${policyVersion}`);
       let stored: unknown;
       try { stored = P(String(policyRow.policy)); } catch { stored = undefined; }
@@ -287,8 +361,13 @@ export class PostgresEntrySettlement {
 
       const plan = planEntrySettlement({ qty, fillPrice: priced.price, stopLoss: report.stopLoss, takeProfit: report.takeProfit as EntryTarget[],
         strategyId: report.strategy.id, asset: report.asset, notional, fee });
-      const orderId = uid('ord'), positionId = uid('pos'), fillId = uid('fil');
-      await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
+      const orderId = pending ? pending.id : uid('ord'), positionId = uid('pos'), fillId = uid('fil');
+      if (pending) {
+        // The approved order itself becomes the filled entry (SQLite updates the same row).
+        const filled = await query(`UPDATE orders SET status='FILLED', qty=$1, filled_qty=$1, avg_price=$2, fees=$3, position_id=$4, updated_at=$5
+          WHERE id=$6 AND ${UNFILLED_APPROVAL} RETURNING id`, [qty, priced.price, fee, positionId, at, orderId]);
+        if (filled.length !== 1) throw new Error('ORDER_STATE_CHANGED: entry order changed before submission');
+      } else await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
         position_id,decision_id,reject_reason,created_at,updated_at,filled_qty,avg_price,fees)
         VALUES($1,$2,$3,$4,$5,'BUY','MARKET',$6,NULL,NULL,'FILLED','ENTRY',$7,$8,NULL,$9,$9,$6,$10,$11)`,
       [orderId, coid, PAPER_ACCOUNT, VENUE, report.instrumentId, qty, positionId, report.id, at, priced.price, fee]);
@@ -310,13 +389,102 @@ export class PostgresEntrySettlement {
         netPnlAfterFill: plan.netPnlAfterFill, policyVersion, report },
       { report, snapshotId: paperFillSnapshotId(stored2 == null ? null : String(stored2)),
         session: { sessionId: session.session_id, sessionVersion: session.version, fencingEpoch: session.fence_epoch } });
-      const previous = (await query('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1'))[0];
-      if (previous && (typeof previous.hash !== 'string' || !/^[a-f0-9]{64}$/.test(previous.hash))) throw new Error('ENTRY_AUDIT_UNVERIFIED');
-      const audit = auditRecord(previous ? String(previous.hash) : null, await postgresClock(query), 'oms', PAPER_FILL_TOPIC, event);
-      await query('INSERT INTO audit_log(ts,actor,action,detail,prev_hash,hash) VALUES($1,$2,$3,$4,$5,$6)',
-        [audit.ts, audit.actor, audit.action, audit.detail, audit.prev_hash, audit.hash]);
+      await appendPostgresAudit(query, 'oms', PAPER_FILL_TOPIC, event, 'ENTRY_AUDIT_UNVERIFIED');
       await lockPostgresFence(query, request.fence);
       return { ok: true, orderId, positionId, costUnits };
+    });
+  }
+}
+
+export interface PostgresApprovalRequest {
+  fence: LeaseFence;
+  /** Request timestamp; must be within the executable quote-age bound of the database clock. */
+  at: number;
+  report: DecisionReport;
+  admission: PostgresEntryRequest['admission'];
+}
+export type PostgresApprovalResult = { ok: true; orderId: string } | { ok: false; reason: string };
+
+/**
+ * Isolated PostgreSQL rehearsal port of the SQLite approval lifecycle (oms.ts queueForApproval, decideApproval reject
+ * and expireApprovals), F1. Owner approval executes through PostgresEntrySettlement with actor 'owner'. Every mutation
+ * takes the same lock order as the settlements (engine fence where SQLite asserts one, ledger, audit), so approvals and
+ * entries serialize. Not wired to the runtime: SQLite stays the only authoritative writer. Reconciliation and decision
+ * evidence admission stay caller-supplied (F6.03/F6.04), as for entries.
+ */
+export class PostgresApprovals {
+  constructor(private readonly session: PostgresRehearsalSession) {}
+
+  /** APPROVAL mode: queue the pending owner approval (one per candidate). */
+  async queue(request: PostgresApprovalRequest): Promise<PostgresApprovalResult> {
+    if (request.fence.name !== 'engine') throw new Error('Engine lease lost');
+    const { report } = request;
+    if (report.source === 'MANUAL') return { ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' };
+    if (report.decision !== 'APPROVED_FOR_USER_CONFIRMATION') return { ok: false, reason: `decision ${report.decision} does not request approval` };
+    return this.session.transaction(async query => {
+      await lockPostgresFence(query, request.fence);
+      const locked = await readLocked(query);
+      await lockFinancialTables(query);
+      const dbNow = await postgresClock(query), at = request.at;
+      if (requestClockDenial(at, dbNow)) return { ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' };
+      const admitted = await entryAdmission(query, locked, { report, fence: request.fence, admission: request.admission, at,
+        judgedAt: Math.max(at, dbNow), entryCreatedAt: entryEvidenceAt(report, at), approvalMode: true });
+      if ('reason' in admitted) return { ok: false, reason: admitted.reason };
+      const coid = `entry-${report.candidateId}`;
+      const existing = (await query('SELECT id, status FROM orders WHERE client_order_id=$1', [coid]))[0];
+      if (existing) return { ok: false, reason: `DUPLICATE: order ${existing.id} already ${existing.status}` };
+      const orderId = uid('ord');
+      await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
+        position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',$6,NULL,$7,'PENDING_APPROVAL','ENTRY',NULL,$8,NULL,$9,$9)`,
+      [orderId, coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.positionSize?.qty ?? 0, report.stopLoss, report.id, at]);
+      await lockPostgresFence(query, request.fence);
+      return { ok: true, orderId };
+    });
+  }
+
+  /**
+   * Owner rejection of a pending approval (oms.decideApproval with approve=false). No fence, as in SQLite: it only
+   * closes an unfilled order. As in SQLite the owner's action is audited once the order is pending, before the
+   * guarded close; an approval carrying execution evidence stays open (ORDER_STATE_CHANGED) for reconciliation.
+   */
+  async ownerReject(orderId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    return this.session.transaction(async query => {
+      await lockFinancialTables(query);
+      const order = (await query(`SELECT id, status FROM orders WHERE id=$1 AND account=$2 AND venue=$3 AND purpose='ENTRY' AND side='BUY'`,
+        [orderId, PAPER_ACCOUNT, VENUE]))[0];
+      if (!order || order.status !== 'PENDING_APPROVAL') return { ok: false, reason: 'NOT_PENDING_APPROVAL: order is not pending approval' };
+      await appendPostgresAudit(query, 'owner', 'order.reject', { orderId }, 'APPROVAL_AUDIT_UNVERIFIED');
+      const changed = await query(`UPDATE orders SET status='CANCELLED', reject_reason='rejected by owner', updated_at=$1 WHERE id=$2 AND ${UNFILLED_APPROVAL} RETURNING id`,
+        [await postgresClock(query), orderId]);
+      if (changed.length !== 1) return { ok: false, reason: 'ORDER_STATE_CHANGED: entry is no longer pending approval' };
+      return { ok: true };
+    });
+  }
+
+  /** Expire pending approvals whose consensus window elapsed or whose stored decision is missing or invalid. */
+  async expire(fence: LeaseFence, at: number): Promise<{ ok: true; expired: string[] } | { ok: false; reason: string }> {
+    if (fence.name !== 'engine') throw new Error('Engine lease lost');
+    return this.session.transaction(async query => {
+      await lockPostgresFence(query, fence);
+      await lockFinancialTables(query);
+      const dbNow = await postgresClock(query);
+      if (requestClockDenial(at, dbNow)) return { ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' };
+      // Expired at the later of the two clocks: a lagging caller cannot keep a stale approval alive.
+      const judgedAt = Math.max(at, dbNow);
+      const pending = await query(`SELECT o.*, d.report AS decision_report FROM orders o LEFT JOIN decisions d ON d.id=o.decision_id
+        WHERE o.account=$1 AND o.venue=$2 AND o.status='PENDING_APPROVAL' ORDER BY o.id`, [PAPER_ACCOUNT, VENUE]);
+      const expired: string[] = [];
+      for (const row of pending) {
+        const report = readApproval(approvalRow(row), row.decision_report == null ? null : String(row.decision_report));
+        const expiresAt = report ? Date.parse(report.consensus.expiresAt) : NaN;
+        if (Number.isFinite(expiresAt) && expiresAt > judgedAt) continue;
+        const reason = Number.isFinite(expiresAt) ? 'consensus validity window elapsed' : 'approval evidence is missing or invalid';
+        const changed = await query(`UPDATE orders SET status='EXPIRED', reject_reason=$1, updated_at=$2 WHERE id=$3 AND ${UNFILLED_APPROVAL} RETURNING id`,
+          [reason, at, String(row.id)]);
+        if (changed.length === 1) expired.push(String(row.id));
+      }
+      await lockPostgresFence(query, fence);
+      return { ok: true, expired };
     });
   }
 }

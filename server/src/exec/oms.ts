@@ -26,7 +26,7 @@ import { recordPaperFill } from './fillEvents.js';
 import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
 import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
-import { PAPER_STOP_TYPE, UNFILLED_APPROVAL, VENUE } from './paperOrders.js';
+import { matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
 export { VENUE };
 
@@ -40,36 +40,6 @@ const feeRate = () => (currentPolicy()?.policy ?? DEFAULT_POLICY).feeRate;
 
 export class OmsError extends Error {}
 class EntryStateChanged extends Error {}
-
-interface ApprovalOrder {
-  id: string;
-  status: string;
-  client_order_id: string;
-  account: string;
-  venue: string;
-  side: string;
-  purpose: string;
-  decision_id: string | null;
-  instrument: string;
-  created_at: number;
-}
-
-function matchesApproval(order: ApprovalOrder, report: DecisionReport) {
-  return order.status === 'PENDING_APPROVAL' && order.account === PAPER_ACCOUNT && order.venue === VENUE &&
-    order.purpose === 'ENTRY' && order.side === 'BUY' && report.decision === 'APPROVED_FOR_USER_CONFIRMATION' &&
-    order.decision_id === report.id && order.instrument === report.instrumentId &&
-    order.client_order_id === `entry-${report.candidateId}`;
-}
-
-function readApproval(order: ApprovalOrder, json: string | null): DecisionReport | null {
-  try {
-    const report = P<DecisionReport | null>(json);
-    if (report && matchesApproval(order, report) && typeof report.strategy?.id === 'string' &&
-        typeof report.strategy.version === 'string' && typeof report.consensus?.expiresAt === 'string' &&
-        Number.isFinite(report.entryRef) && Number.isFinite(report.stopLoss) && Array.isArray(report.takeProfit)) return report;
-  } catch { /* Unreadable evidence invalidates this approval. */ }
-  return null;
-}
 
 function insertOrder(o: { clientOrderId: string; instrument: string; side: 'BUY' | 'SELL'; type: string; qty: number; limit?: number | null; stop?: number | null; status: string; purpose: string; positionId?: string | null; decisionId?: string | null; reject?: string | null; at?: number }) {
   const id = uid('ord'); const t = o.at ?? Date.now(); // `at`: same timestamp as the fill/ledger rows written with it
