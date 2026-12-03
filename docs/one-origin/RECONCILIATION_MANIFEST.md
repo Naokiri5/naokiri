@@ -64,9 +64,9 @@ PR #148 (Phase 14) and PR #137 (durable PAPER autonomy) need no separate merge.
 | #118 | Terminal paper approval states | Commit not present; no added test names | Diff `server/src/exec/oms.ts` by hand |
 | #119 | Entry risk inside fill transaction | Test present on #140 | Likely incorporated; confirm diff |
 | #131 | Exit depth recheck after write lock | Both tests present on #140 | Likely incorporated; confirm diff |
-| #121 | Executed-price loss/notional budget | 1 of 4 tests missing ("rejects a fill whose depth-walk notional exceeds the policy cap") | Port the missing check with its test |
-| #117 | LIVE mode read-only in authority | 1 of 5 tests missing (authenticated-HTTP legacy LIVE case) | Port the missing test; fix if it fails |
-| #114 | Safe ticker ingress (`market/fabric.ts`, `quality.ts`) | None of its 5 tests present | Port as its own slice; data-quality change, needs a trading-risk review |
+| #121 | Executed-price loss/notional budget | Covered by a different design: #140 caps the depth walk to fit the budget, and `server/test/oms-notional-backstop.test.ts` asserts `POSITION_NOTIONAL_LIMIT` at the executed price | Close as incorporated after the owner agrees with the redesign |
+| #117 | LIVE mode read-only in authority | Behavior present; the authenticated-HTTP test was missing | **Done:** test ported into `server/test/api.test.ts`; passes on #140's code unchanged |
+| #114 | Safe ticker ingress (`validateTicker24`, `market/fabric.ts`, `quality.ts`) | Absent. #140 validates order books (`validBook`) but not raw 24h tickers; 16 of #114's 17 tests fail against #140 (`validateTicker24` missing) | Next slice: port with a trading-risk review, since it changes market-data inputs |
 
 ### 3c. Feature PRs near `main`, not in #140 — review individually, no batch merge
 
@@ -94,7 +94,7 @@ merged as-is. Several are duplicate PRs for the same head branch:
 ## 4. Order of work
 
 1. Confirm the Workers Builds disconnect on the next push (Phase L prerequisite, already done by the owner).
-2. Port the safety gaps from 3b (#121, #117, then #114) into #140, each with its own test.
+2. Port the remaining safety gap from 3b (#114) with its tests; confirm #118's hand diff.
 3. Extract `e4cc0f6` from #138 for Phase F, against the owner-approved design.
 4. **Owner decisions needed before Phase G/H:** authorize durable PostgreSQL provisioning; choose the
    always-on runtime host for scheduling and REFLEX protection; export and verify the old host's data.
