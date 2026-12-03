@@ -155,7 +155,9 @@ export interface PostgresEntryRequest {
    * Exact output of the canonical risk gate and entry authorization (still SQLite-evaluated, F6.04), bound to this
    * decision, instrument and expiry. Re-running the gate on PostgreSQL state is an F2 prerequisite.
    */
-  authorization: { decisionId: string; instrumentId: string; expiresAt: number; qty: number; policyVersion: number; sizing: EntrySizing };
+  authorization: { decisionId: string; instrumentId: string; expiresAt: number; qty: number; policyVersion: number; sizing: EntrySizing;
+    /** Execution ceilings of the issued authorization (exec/authorization.ts entryExecutionDenial). */
+    limitPrice: number; maxCost: number };
   /**
    * Admission evaluated by the incumbent runtime that has no PostgreSQL port yet (F6.03/F6.04): reconciliation,
    * protection checkpoint, runtime integrity, owner control and the current strategy configuration version.
@@ -275,7 +277,8 @@ export class PostgresEntrySettlement {
       // Every expiry is judged at the later of the request and database clocks: a lagging caller cannot revive it.
       const judgedAt = Math.max(at, dbNow);
       if (auth.decisionId !== report.id || auth.instrumentId !== report.instrumentId || !Number.isFinite(auth.qty) || !(auth.qty > 0) ||
-          !Number.isSafeInteger(auth.expiresAt) || auth.expiresAt <= judgedAt) return { ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' };
+          !Number.isSafeInteger(auth.expiresAt) || auth.expiresAt <= judgedAt || !(auth.limitPrice > 0) || !Number.isFinite(auth.limitPrice) ||
+          !(auth.maxCost > 0) || !Number.isFinite(auth.maxCost)) return { ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' };
       const coid = `entry-${report.candidateId}`;
       // Existing order first, exactly as submitEntryInternal: only the owner may execute a matching pending approval.
       const row = (await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0];
@@ -359,6 +362,10 @@ export class PostgresEntrySettlement {
       } catch { return await reject('CASH_UNITS_UNVERIFIED'); }
       if (bounds && costUnits > bounds.maxCostUnits) return await reject('APPROVAL_COST_EXCEEDED: re-evaluate before approving a higher entry cost');
       if (costUnits <= 0 || availableUnits < costUnits) return await reject('INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units');
+      // The authorization's own execution ceilings, with SQLite's reasons (entryExecutionDenial).
+      if (priced.price > auth.limitPrice) return await reject(`AUTHORIZATION_LIMIT_PRICE: fill ${priced.price} above limit ${auth.limitPrice}`);
+      const authorizedCost = qty * priced.price + fee;
+      if (!(authorizedCost <= auth.maxCost)) return await reject(`AUTHORIZATION_MAX_COST: cost ${authorizedCost.toFixed(2)} above ${auth.maxCost.toFixed(2)}`);
       let bookings: Booking[] | null = null;
       try { bookings = await postgresBookings(query, mandate.authorized_at); } catch { bookings = null; }
       const capital = mandateCapitalVerdict(mandate, () => {

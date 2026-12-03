@@ -53,7 +53,8 @@ function gateFor(report: DecisionReport, at: number) {
     actor: 'bot', mode: 'PAPER', issuedAt: at, expiresAt: Date.parse(report.consensus.expiresAt) });
   if ('reason' in issued) throw new Error(issued.reason);
   return { decisionId: report.id, instrumentId: report.instrumentId, expiresAt: Date.parse(report.consensus.expiresAt),
-    qty: issued.authorization.qty, policyVersion: fresh.policyVersion!, sizing: fresh.sizing! };
+    qty: issued.authorization.qty, policyVersion: fresh.policyVersion!, sizing: fresh.sizing!,
+    limitPrice: issued.authorization.limitPrice, maxCost: issued.authorization.maxCost };
 }
 
 type Row = Record<string, unknown>;
@@ -194,6 +195,9 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ reason: 'BOOK_STALE' }) }, /^BOOK_STALE$/);
     r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ price: r.stopLoss, impactBps: 1, basis: 'BOOK' }) }, /^PRICE_THROUGH_STOP$/);
     r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ price: last, impactBps: 1, basis: 'QUOTE_BUFFERED' }) }, /^ENTRY_FILL_NOT_EXECUTABLE_BOOK$/);
+    // The authorization's execution ceilings bind PostgreSQL bot entries exactly as entryExecutionDenial does in SQLite.
+    r = fresh(); { const g = request(r, at, fill); await recordedRefusal(r, { ...g, authorization: { ...g.authorization, limitPrice: last * 0.999 } }, /^AUTHORIZATION_LIMIT_PRICE: fill /); }
+    r = fresh(); { const g = request(r, at, fill); await recordedRefusal(r, { ...g, authorization: { ...g.authorization, maxCost: 1 } }, /^AUTHORIZATION_MAX_COST: cost /); }
     expect(await pgCash(query)).toBe(cash);
     expect(await pgAudit(query)).toHaveLength(audits);
     expect(await query(`SELECT 1 FROM positions`)).toHaveLength(0);

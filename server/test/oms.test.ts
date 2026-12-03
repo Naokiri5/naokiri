@@ -135,7 +135,13 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     const lease = acquireOrRenewLease('engine', 'loss-budget-fixture', 60_000)!;
     checkpointPortfolioMarks(lease);
     setCrashHook(point => {
-      if (point === 'entry.preTx') ledger(PAPER_ACCOUNT, 'FEE', -200, 'loss-before-entry');
+      // The same 200 performance loss, as reconciled marks: the start-of-day/week and peak performance sit 200 above
+      // now. An orphan ledger debit would instead (correctly) fail reconciliation before the loss gate is reached.
+      if (point === 'entry.preTx') {
+        const key = 'marks2:' + PAPER_ACCOUNT;
+        const marks = JSON.parse(get<{ value: string }>('SELECT value FROM settings WHERE key=?', key)!.value);
+        run('UPDATE settings SET value=? WHERE key=?', JSON.stringify({ ...marks, sodPerf: marks.sodPerf + 200, sowPerf: marks.sowPerf + 200, hwmPerf: marks.hwmPerf + 200 }), key);
+      }
     });
     try {
       const denied = submitFixtureEntry(report(id, last), 'bot');
@@ -144,7 +150,7 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     } finally { setCrashHook(null); }
     expect(openPositions()).toHaveLength(0);
     expect(paperFillEvents(0, 5).events).toHaveLength(0);
-    expect(accountState().cash).toBe(9800);
+    expect(accountState().cash).toBe(10_000);
   });
   it('re-evaluates aggregate and correlated notional headroom at the OMS write boundary', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, maxAggregateNotionalPct: 10, maxCorrelatedNotionalPct: 10 });

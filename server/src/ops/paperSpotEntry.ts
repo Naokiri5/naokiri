@@ -31,8 +31,10 @@ export function paperSpotEntryDenial(fence: LeaseFence | null, at: number, entry
   // Recheck fill evidence under the OMS write lock even if the integrity latch could not be persisted.
   if (!session) {
     if (!config.offline) return 'PAPER_SPOT_SESSION_REQUIRED';
-    if (!fillEvidenceMismatches()) return null;
-    return unreconciledPaperOrders() ? 'UNRECONCILED_PAPER_ORDERS' : 'EXECUTION_NOT_RECONCILED';
+    // Same reconciliation gate as the session path below: any divergence blocks offline entries too.
+    if (unreconciledPaperOrders()) return 'UNRECONCILED_PAPER_ORDERS';
+    if (!reconcile().ok || fillEvidenceMismatches()) return 'EXECUTION_NOT_RECONCILED';
+    return null;
   }
   if (session.state !== 'RUNNING') return 'SESSION_NOT_RUNNING';
   if (session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER') return 'SESSION_NOT_SPOT_PAPER';

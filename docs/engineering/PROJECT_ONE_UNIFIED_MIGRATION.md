@@ -114,7 +114,7 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
 | R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
-| REFORGE X stabilization | Codex | PR #147. Shared-file scope covers queued approval limits in `exec/oms.ts`, fill reconciliation in `portfolio/` and integrity classification in `bot/bot.ts`. The acceptance cases for RFX-01 through RFX-04 are in the [BrainOS traceability tracker](BRAINOS_SPEC_TRACEABILITY.md#reforge-x-stabilization). | IMPLEMENTED (stacked review) |
+| REFORGE X stabilization | Codex | PR #147. Shared-file scope covers queued approval limits in `exec/oms.ts`, fill reconciliation in `portfolio/` and integrity classification in `bot/bot.ts`. The acceptance cases for RFX-01 through RFX-04 are in the [BrainOS traceability tracker](BRAINOS_SPEC_TRACEABILITY.md#reforge-x-stabilization). | INTEGRATED into #140 (`0af9796`, Claude review + full gate) |
 | F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) and portfolio marks (increment 4) done; risk gate/admission on PG state, bundles, policy open |
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
@@ -125,6 +125,16 @@ work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N
 = sprint item 3 (N15, N33, N47, N79); interface = N82-N88 (N84 blocked on the V29 v44 export); release/hosting =
 N89-N100 (owner prerequisites). Remaining N-IDs (market, FAST, DEEP, learning) are research-only and unclaimed until
 W1/W2 pass. Before claiming any N-ID, verify it against current code (W0: reuse / extend / wire / verify / defer).
+
+**Codex integration 2026-12-03:** PR #149 (causal candle, QCI and news evidence integrity) and PR #147 (PAPER approval
+bounds, fill-evidence integrity) are integrated into #140 after an independent trading-risk review (no HIGH) and the
+full gate. Conflict resolution: the approval identity and `approvalBounds` live in `exec/paperOrders.ts`, shared by
+SQLite and the PostgreSQL rehearsal, which now enforces the same approval ceilings. Review follow-ups fixed in #140:
+PostgreSQL bot entries enforce the authorization limit price and max cost (`AUTHORIZATION_LIMIT_PRICE/MAX_COST`), and
+offline PAPER without a session applies the full reconciliation gate. Open for Codex (LOW): a pending approval with
+unverifiable bounds stays PENDING until expiry (consider expiring it); news credibility trusts the feed's own source
+URL. Codex: rebase any new stacked work on the current #140 head; `exec/oms.ts`, `exec/paperOrders.ts` and
+`exec/postgresSettlement.ts` are shared files, so record requested changes here first.
 
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
 order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
