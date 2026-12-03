@@ -1,0 +1,103 @@
+# Project ONE ORIGIN — Phase A reconciliation manifest
+
+Snapshot taken 2026-12-03 from GitHub, the Vercel team `mia-a3d2` and Vercel's domain checks.
+This document changes nothing. It records what exists, so later phases can start from facts.
+Status labels: **VERIFIED** (observed directly), **PARTIAL**, **BLOCKED**, **UNVERIFIED**.
+
+Reference points:
+
+| Ref | Commit | Meaning |
+|---|---|---|
+| `main` | `a39ddaa` | Default branch (merge of #115) |
+| PR #140 `naokiri/jolly-wozniak-8q7ial` | `94dd29e` | Consolidated integration branch |
+| Production deploy source `codex/miaai-domain-wallet` | `ea8a2ec` | Already an ancestor of #140 |
+
+## 1. Infrastructure inventory
+
+| Component | State | Status |
+|---|---|---|
+| Vercel `miaai` (`prj_YnPV…`) | Vite; latest deployment READY. Domains: `www.miaai.trade`, `miaai.trade`, `miaai-mocha.vercel.app` and a branch alias for `codex/miaai-domain-wallet`. SSO protection covers everything except custom domains. | VERIFIED |
+| Vercel `naokiri` (`prj_qwfR…`) | Vite duplicate frontend; latest deployment BLOCKED (ignored build) | VERIFIED |
+| Vercel `naokiri-server` (`prj_eVe9…`) | Fastify; latest deployment CANCELED | VERIFIED |
+| `www.miaai.trade` DNS | Cloudflare nameservers `jill`/`sterling`. CNAME `5jifdlfl.up.railway.app`. Vercel reports misconfigured. | VERIFIED |
+| `miaai.trade` (apex) DNS | No A or CNAME values seen by Vercel; misconfigured | VERIFIED |
+| Vercel-recommended targets | www CNAME `e0ddf2ba72653c14.vercel-dns-017.com`; apex A `216.198.79.1`, `64.29.17.1` | VERIFIED 2026-12-03, re-check before the change |
+| Cloudflare Worker `naokiri` Git builds | Owner disconnected it in the dashboard on 2026-12-03; no push since to confirm | PARTIAL |
+| Cloudflare Pages project `naokiri` | Check succeeds on every push | VERIFIED; out of scope until Phase L |
+| Cloudflare zone records, rules, Workers | The session's Cloudflare connector lacks Workers/zone scopes (HTTP 403) | BLOCKED |
+| Old host's `/data` volume | Described in `docs/DEPLOYMENT_GUIDE.md`; backup never verified | UNVERIFIED |
+| Privy production app and allowed origins | No access from this session | UNVERIFIED |
+| Public HTTPS check of `www.miaai.trade` | The session's network blocks the host | BLOCKED |
+
+## 2. Component manifest (as on PR #140)
+
+| Component | Existing implementation | Depends on | Destination | Test status |
+|---|---|---|---|---|
+| API runtime gate | `web/vercel.json` rewrites `/api/*` to `web/api/runtime-gate.mjs` (503) | — | Keep until the Phase H blockers are proven | `scripts/vercel-config.test.mjs`, `server/test/vercel-static-csp.test.ts` |
+| Ignored-build guard | `scripts/vercel-ignore-build.sh` (only `miaai` builds) | Vercel project names | Keep | `scripts/vercel-ignore-build.test.mjs` |
+| Infrastructure policy | `scripts/check-infrastructure-policy.mjs` | ADR-INFRA-001 | Keep | `npm run verify:infrastructure` |
+| Privy login | `server/src/security/privy.ts`, `privyToken.ts`, `web/src/privy/*` | Privy app config, `MIA_PRIVY_*` env | Vercel `miaai` once the API is live | `server/test/privy-wallet-login.test.ts`, `e2e/privy-wallet.spec.ts` (mocked; doesn't certify real Privy) |
+| Privy sessions on PostgreSQL | `server/src/security/postgresPrivySessions.ts` | Durable PostgreSQL | Phase G/H | `server/test/postgres-privy-sessions.test.ts` |
+| PostgreSQL write path | `server/src/exec/postgres{Unit,Settlement,Incidents}.ts`, `portfolio/postgres{Allocation,Marks,Reconciliation}.ts`, `risk/postgresPolicy.ts` | Provisioned PostgreSQL (owner authorization) | Phase H | `postgres-distributed.test.ts`, `npm run test:pg16` (synthetic) |
+| Migration tooling | `server/src/ops/postgresMigration.ts`, `postgresMigrationCli.ts` | Verified source backup | Phase G | `postgres-migration.test.ts`, `postgres-migration-dryrun.test.ts` |
+| Fencing and session recovery | `server/src/ops/postgresLease.ts`, `postgresDurableSession.ts`, `postgresLaneCheckpoint.ts`, `durableSession.ts` | PostgreSQL, durable scheduler | Phase H | `postgres-distributed.test.ts`, `worker-lane-scheduler.test.ts` |
+| Independent supervision | `infra/sentinel-worker/index.mts` | Cloudflare deployment + alert route | Phase H (hosting and alert delivery unverified) | UNVERIFIED in production |
+| Landing page | `web/src/Landing.tsx` | Brand assets | Phase F; reconcile with #138 and #79 | e2e on #140 |
+| Dashboard pages | `web/src/pages/*` (Overview, AutopilotSession, Trading, Markets, Account, Joe…) | Live API | Phase F | e2e on #140 |
+
+## 3. Pull request reconciliation
+
+Method: each open PR's head is compared with PR #140 by ancestry (`git merge-base --is-ancestor`),
+by patch identity (`git cherry`), and, for small PRs, by whether their test names exist on #140.
+Re-run before acting; branches move.
+
+### 3a. Fully contained in #140 — close as incorporated once #140 lands (12)
+
+#88, #111, #127, #128, #129, #130, #132, #134, #135, #137, #148, and #140 itself.
+PR #148 (Phase 14) and PR #137 (durable PAPER autonomy) need no separate merge.
+
+### 3b. Small, near current `main`, carrying trading-safety work — port review needed
+
+| PR | Topic | Coverage on #140 | Action |
+|---|---|---|---|
+| #136 | Fence session recovery to active engine | Same patch already present (`git cherry` = 0 unique) | Close as incorporated |
+| #118 | Terminal paper approval states | Commit not present; no added test names | Diff `server/src/exec/oms.ts` by hand |
+| #119 | Entry risk inside fill transaction | Test present on #140 | Likely incorporated; confirm diff |
+| #131 | Exit depth recheck after write lock | Both tests present on #140 | Likely incorporated; confirm diff |
+| #121 | Executed-price loss/notional budget | 1 of 4 tests missing ("rejects a fill whose depth-walk notional exceeds the policy cap") | Port the missing check with its test |
+| #117 | LIVE mode read-only in authority | 1 of 5 tests missing (authenticated-HTTP legacy LIVE case) | Port the missing test; fix if it fails |
+| #114 | Safe ticker ingress (`market/fabric.ts`, `quality.ts`) | None of its 5 tests present | Port as its own slice; data-quality change, needs a trading-risk review |
+
+### 3c. Feature PRs near `main`, not in #140 — review individually, no batch merge
+
+#110 (docs), #112 (DITAS protection), #113 (DITAS no-trade), #116 (runtime health; adds a
+Dockerfile and compose file, check against ADR-INFRA-001), #120 (docs), #123 (HP97 read models),
+#124/#125 (DEMO/LIVE parity), #126 (choice shadow arbitration), #106 and #109 (mostly docs),
+#79 (landing motion; overlaps #138's `Landing.tsx`).
+
+### 3d. Hosting PRs
+
+| PR | Decision |
+|---|---|
+| #141 | Superseded; one CI-workflow commit for the retired host. Do not merge; close. |
+| #138 | Two commits. `e4cc0f6` (V5 landing, brand and mascot assets, `web/src/landing/**`) is the candidate to extract for Phase F. `c98034c` (Dockerfile, retired-host config, entrypoint, its deployment doc and config changes) conflicts with ADR-INFRA-001 and must not be carried over. |
+
+### 3e. Older PRs from a pre-#115 base (~60 PRs, #23–#101)
+
+These branches are 16–17 commits behind `main` and carry 60–250 commits that `main` absorbed
+through squash merges, so commit comparison overstates their unique content. They need a
+topic-level check (is the feature already on #140?) before closing as superseded; none should be
+merged as-is. Several are duplicate PRs for the same head branch:
+#100/#101, #94/#95, #97/#98, #91/#93, #89/#90, #85/#86, #82/#83, #72/#73, #69/#70,
+#65/#66, #56/#57, #46/#47.
+
+## 4. Order of work
+
+1. Confirm the Workers Builds disconnect on the next push (Phase L prerequisite, already done by the owner).
+2. Port the safety gaps from 3b (#121, #117, then #114) into #140, each with its own test.
+3. Extract `e4cc0f6` from #138 for Phase F, against the owner-approved design.
+4. **Owner decisions needed before Phase G/H:** authorize durable PostgreSQL provisioning; choose the
+   always-on runtime host for scheduling and REFLEX protection; export and verify the old host's data.
+5. Phase H runtime work, then 7–14 days of unattended PAPER operation, then DNS cutover (Phase K).
+
+DNS, Privy settings, Vercel projects and the runtime gate were **not** changed while producing this manifest.
