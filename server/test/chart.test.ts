@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { closedCandleMotion, FeatureEngine } from '../src/features/indicators.js';
 import { analyzeChart } from '../src/chart/analysis.js';
 import { replayChart } from '../src/chart/replay.js';
 import type { Candle } from '../src/market/types.js';
@@ -22,6 +23,41 @@ describe('deterministic chart intelligence', () => {
     if (fault === 'forming') cs[29].t += H;
     if (fault === 'badCloseTime') cs[5].closeTime = Infinity;
     expect(analyze(cs)).toMatchObject({ status: 'INVALID', detections: [], decision: 'NO TRADE' });
+  });
+  it('rejects fractional timestamps and a close timestamp that disagrees with the bar interval', () => {
+    const cs = history().map(c => ({ ...c, closeTime: c.t + H - 1 }));
+    expect(analyze(cs).status).toBe('VALID');
+    cs[5].closeTime = cs[5].t + H - 2;
+    expect(analyze(cs).issues).toContain('inconsistent candle timestamps');
+    const fractional = history().map(c => ({ ...c, t: c.t + 0.5 }));
+    expect(analyzeChart('test', '1h', fractional, 30 * H + 1).status).toBe('INVALID');
+    expect(analyzeChart('test', '1h', history(), 30 * H + 0.5).status).toBe('INVALID');
+  });
+  it('detects abrupt closed-bar expansion with prior-only Wilder ATR and no trading authority', () => {
+    const cs = history();
+    cs[29] = { ...cs[29], h: 120, c: 119 };
+    const motion = closedCandleMotion(cs)!;
+    const prior = new FeatureEngine(); prior.ingest(cs.slice(0, -1));
+    expect(motion).toMatchObject({ direction: 'UP', priorAtr14: 4, trueRange: 22, rangeToPriorAtr: 5.5 });
+    expect(motion.priorAtr14).toBe(prior.last!.atr14);
+    expect(Object.isFrozen(motion)).toBe(true);
+    expect(analyze(cs)).toMatchObject({ decision: 'NO TRADE' });
+    const signal = analyze(cs).detections.find(d => d.kind === 'CANDLE_RANGE_EXPANSION');
+    expect(signal).toMatchObject({ calibration: 'NOT_CALIBRATED', boundaries: { low: 98, high: 120 } });
+    expect(signal!.evidence).toContain('true range/previous ATR=5.5');
+    expect(analyzeChart('test', '1h', cs, 30 * H - 1).detections).toEqual([]);
+    const before = replayChart('test', '1h', cs, 29);
+    expect(before.report.detections.some(d => d.kind === 'CANDLE_RANGE_EXPANSION')).toBe(false);
+    cs[29] = { ...cs[29], o: 100, h: 102, l: 70, c: 71 };
+    expect(closedCandleMotion(cs)).toMatchObject({ direction: 'DOWN', priorAtr14: 4, trueRange: 32 });
+    expect(replayChart('test', '1h', cs, 29)).toEqual(before);
+  });
+  it('never manufactures expansion from a zero or unwarmed ATR baseline', () => {
+    const flat = history().map(c => ({ ...c, o: 100, h: 100, l: 100, c: 100 }));
+    flat[29] = { ...flat[29], o: 130, h: 130, l: 130, c: 130 };
+    expect(closedCandleMotion(flat)).toMatchObject({ direction: 'FLAT', trueRange: 30, bodyFraction: 0, priorAtr14: null, rangeToPriorAtr: null });
+    expect(analyze(flat).detections.some(d => d.kind === 'CANDLE_RANGE_EXPANSION')).toBe(false);
+    expect(closedCandleMotion(history(10))).toMatchObject({ priorAtr14: null, rangeToPriorAtr: null });
   });
   it('rejects stale histories', () => {
     expect(analyzeChart('test', '1h', history(), 40 * H).issues).toContain('stale candle history');

@@ -1,9 +1,18 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { submitFixtureEntry } from './entryFixtures.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ingestCandleBatch, validateCandleBatch, REBUILD_MIN_BARS } from '../src/market/fabric.js';
 import { market } from '../src/market/store.js';
-import { assessQuality, bookImpact } from '../src/market/quality.js';
+import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook } from '../src/market/quality.js';
 import { parseRss } from '../src/providers/googlenews.js';
-import { synthCandles } from './helpers.js';
+import { synthCandles, freshDb, seedInstrument, setBook } from './helpers.js';
+import { config } from '../src/config.js';
+import { fetchProvider, providerCircuitState, PROVIDER_CIRCUIT_COOLDOWN_MS, setRateLimit } from '../src/providers/http.js';
+import { report } from './crash/harness.js';
+import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
+import { updateControl } from '../src/core/mode.js';
+import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
+import { monitorPositions } from '../src/exec/oms.js';
+import { reconcile } from '../src/portfolio/calendar.js';
 
 const inst = { id: 'crypto:binance:TESTUSDT', symbol: 'TESTUSDT', base: 'TEST', quote: 'USDT', market: 'crypto' as const, venue: 'binance', tickSize: 0.01, stepSize: 0.001, minQty: 0.001, minNotional: 5 };
 function seed(nowTs: number) {
@@ -123,14 +132,15 @@ describe('book truth failures', () => {
 describe('RSS parsing', () => {
   it('parses Google News RSS items', () => {
     const xml = `<?xml version="1.0"?><rss><channel><item><title>BTC rallies - Reuters</title><link>https://x</link><guid isPermaLink="false">abc</guid><pubDate>Mon, 16 Nov 2026 10:00:00 GMT</pubDate><source url="https://reuters.com">Reuters</source></item></channel></rss>`;
-    const r = parseRss(xml); expect(r).toHaveLength(1); expect(r[0].source).toBe('Reuters'); expect(r[0].guid).toBe('abc');
+    const r = parseRss(xml, Date.UTC(2026, 10, 16, 11)); expect(r).toHaveLength(1); expect(r[0].source).toBe('Reuters'); expect(r[0].guid).toBe('abc');
+    expect(r[0].sourceDomain).toBe('reuters.com');
   });
 });
 
 describe('raw candle batch integrity and recovery', () => {
   const T = 1_800_000_000_000;
   beforeEach(() => seed(T));
-  it.each(['duplicate', 'unordered', 'gap', 'badOHLCV', 'future'] as const)('blocks %s before ingestion can mask it', fault => {
+  it.each(['duplicate', 'unordered', 'gap', 'badOHLCV', 'future', 'prematureCloseTime'] as const)('blocks %s before ingestion can mask it', fault => {
     const d = market.deep.get(inst.id)!;
     const before = structuredClone(d.engines['1h'].candles);
     const cs = synthCandles(4, { t0: T - 4 * 3_600_000 });
@@ -139,6 +149,7 @@ describe('raw candle batch integrity and recovery', () => {
     if (fault === 'gap') cs.splice(1, 1);
     if (fault === 'badOHLCV') cs[1].h = -1;
     if (fault === 'future') cs[3].t = T + 3_600_000;
+    if (fault === 'prematureCloseTime') cs[1].closeTime = cs[1].t + 3_600_000 - 2;
     expect(ingestCandleBatch(d, '1h', cs, T)).toBe(0);
     expect(d.engines['1h'].candles).toEqual(before);
     expect(d.integrityIssues?.['1h']?.length).toBeGreaterThan(0);
@@ -200,5 +211,152 @@ describe('raw candle batch integrity and recovery', () => {
     expect(d.engines['1h'].last?.t).toBe(T - 3_600_000);
     expect(d.forming['1h']?.t).toBe(T);
     expect(d.integrityIssues?.['1h']).toEqual([]);
+  });
+});
+
+describe('canonical execution depth invariants', () => {
+  const book = () => ({ bids: [[99, 2], [98, 3]] as [number, number][],
+    asks: [[101, 2], [102, 3]] as [number, number][], ts: 1000 });
+  it.each([
+    { setting: undefined, limit: 60_000 },
+    { setting: '15000', limit: 15_000 },
+    { setting: '60000', limit: 60_000 },
+    { setting: '60001', limit: 60_000 },
+    { setting: '9007199254740992', limit: 60_000 },
+    { setting: '25000.5', limit: 60_000 },
+    { setting: '0', limit: 60_000 },
+    { setting: 'NaN', limit: 60_000 },
+  ])('uses $limit ms of book freshness for MIA_MAX_EXEC_BOOK_AGE_MS=$setting', async ({ setting, limit }) => {
+    vi.stubEnv('MIA_MAX_EXEC_BOOK_AGE_MS', setting);
+    vi.resetModules();
+    try {
+      const quality = await import('../src/market/quality.js');
+      const depth = book();
+      expect(quality.QUALITY_LIMITS.maxExecBookAgeMs).toBe(limit);
+      expect(quality.bookFreshForExecution(depth, depth.ts + limit)).toBe(true);
+      expect(quality.bookFreshForExecution(depth, depth.ts + limit + 1)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+  it('rejects malformed and locked depth on both execution sides', () => {
+    for (const side of ['buy', 'sell'] as const) {
+      for (const levels of [
+        { bids: [[101, 1]] }, { bids: [[99, 1], [99, 2]] },
+        { asks: [[101, 2], [102, -1]] }, { asks: [[101, 1], [100, 1]] },
+        { asks: [[101, Infinity]] }, { bids: [[99, 2], [98, NaN]] },
+      ]) {
+        const b = { ...book(), ...levels } as ReturnType<typeof book>;
+        expect(walkBook(b, side, 1)).toBeNull();
+      }
+    }
+  });
+  it('rejects invalid quantities, directions and clocks', () => {
+    for (const qty of [0, -1, NaN, Infinity]) expect(walkBook(book(), 'buy', qty)).toBeNull();
+    expect(walkBook(book(), 'unknown' as 'buy', 1)).toBeNull();
+    for (const at of [NaN, Infinity, -1, 999]) {
+      expect(bookAge(book(), at)).toBeNull();
+      expect(bookFreshForExecution(book(), at)).toBe(false);
+    }
+  });
+  it('retains realistic multi-level and partial fill estimates', () => {
+    expect(walkBook(book(), 'buy', 3)).toMatchObject({ filledQty: 3, filledFully: true, worst: 102 });
+    expect(walkBook(book(), 'buy', 3)!.avgPrice).toBeCloseTo(304 / 3);
+    expect(walkBook(book(), 'sell', 8)).toMatchObject({ filledQty: 5, filledFully: false, worst: 98 });
+  });
+});
+
+describe('provider circuit entry safety', () => {
+  const T = 1_800_000_000_000;
+  const urls = { binance: 'https://data-api.binance.vision/api/v3/depth', kraken: 'https://api.kraken.com/0/public/Ticker' } as const;
+  let offline: boolean;
+  beforeEach(() => {
+    offline = config.offline;
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    vi.setSystemTime(T);
+    setRateLimit('binance', 600);
+    setRateLimit('kraken', 50);
+    seed(T);
+  });
+  async function trip(id: keyof typeof urls) {
+    config.offline = false;
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('', { status: 503 })));
+      for (let i = 0; i < 5; i++) await expect(fetchProvider(id, urls[id])).rejects.toMatchObject({ status: 503 });
+      expect(providerCircuitState(id)).toBe('OPEN');
+    } finally { config.offline = offline; }
+  }
+  async function recover(id: keyof typeof urls) {
+    vi.advanceTimersByTime(PROVIDER_CIRCUIT_COOLDOWN_MS);
+    config.offline = false;
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('{"ok":true}', { status: 200 })));
+      await expect(fetchProvider(id, urls[id])).resolves.toEqual({ ok: true });
+    } finally { config.offline = offline; }
+  }
+  afterEach(async () => {
+    try {
+      for (const id of Object.keys(urls) as Array<keyof typeof urls>) {
+        if (providerCircuitState(id) !== 'CLOSED') await recover(id);
+      }
+    } finally {
+      config.offline = offline;
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setRateLimit('binance', 600);
+      setRateLimit('kraken', 50);
+    }
+  });
+
+  it('rejects fresh cached primary data as soon as the entry circuit opens and until a successful probe', async () => {
+    expect(assessQuality(inst.id, '1h', T).status).toBe('OK');
+    await trip('binance');
+    const open = assessQuality(inst.id, '1h', T);
+    expect(open.status).toBe('FAIL');
+    expect(open.issues).toContain('primary provider binance circuit is OPEN');
+    expect(open.sources).not.toContain('binance');
+    expect(bookFreshForExecution(market.deep.get(inst.id)!.book, T)).toBe(true);
+    vi.advanceTimersByTime(PROVIDER_CIRCUIT_COOLDOWN_MS);
+    seed(T + PROVIDER_CIRCUIT_COOLDOWN_MS);
+    const halfOpen = assessQuality(inst.id, '1h', T + PROVIDER_CIRCUIT_COOLDOWN_MS);
+    expect(halfOpen.status).toBe('FAIL');
+    expect(halfOpen.issues).toContain('primary provider binance circuit is HALF_OPEN');
+    await recover('binance');
+    seed(Date.now());
+    expect(assessQuality(inst.id, '1h', Date.now()).status).toBe('OK');
+  });
+
+  it('excludes a failed optional source without masking a known cross-venue price conflict', async () => {
+    await trip('kraken');
+    const quality = assessQuality(inst.id, '1h', T);
+    expect(quality).toMatchObject({ status: 'WARN', sources: ['binance'], independentSources: 1 });
+    expect(quality.issues).toContain('kraken provider circuit is OPEN');
+    market.deep.get(inst.id)!.cross.kraken.price *= 1.05;
+    const conflicting = assessQuality(inst.id, '1h', T);
+    expect(conflicting.status).toBe('FAIL');
+    expect(conflicting.issues.join()).toMatch(/deviation/);
+  });
+
+  it('denies a new paper entry at the existing OMS write boundary but settles a protective stop using fresh depth', async () => {
+    // Existing test fixtures exercise the real risk gate, OMS, protective stop and ledger.
+    freshDb();
+    market.reset();
+    const held = seedInstrument('ETHUSDT', { seed: 2 });
+    const next = seedInstrument('SOLUSDT', { seed: 3 });
+    acceptPolicy('owner', DEFAULT_POLICY);
+    updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    expect(submitFixtureEntry(report(held.inst.id, held.last, 'PAPER_TRADE'), 'bot').ok).toBe(true);
+    await trip('binance');
+    const proposed = { ...report(next.inst.id, next.last, 'PAPER_TRADE'), id: 'dec_circuit_next', candidateId: 'cand_circuit_next' };
+    const denied = submitFixtureEntry(proposed, 'bot');
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain('DATA_QUALITY_FAIL:primary provider binance circuit is OPEN');
+    expect(openPositions()).toHaveLength(1);
+    setBook(held.inst.id, held.last * 0.96);
+    monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    expect(reconcile().ok).toBe(true);
   });
 });

@@ -1,0 +1,7 @@
+# MIA repository instructions
+
+[CLAUDE.md](CLAUDE.md) is the shared engineering guide for this repository. Read its trading and security invariants, then the applicable path-specific rules in [`.claude/rules`](.claude/rules).
+
+Use [architecture](docs/ARCHITECTURE.md) and [security](docs/SECURITY.md) to find the owning modules. Verify the current behavior against the source and tests at the exact commit under review. For Guardian Shield work, start with the [security audit](docs/engineering/GUARDIAN_SHIELD_SECURITY_AUDIT.md).
+
+Claude Code and Codex share one work register: [Claude / Codex engineering handoff](docs/engineering/PROJECT_ONE_UNIFIED_MIGRATION.md#7a-claude--codex-engineering-handoff). Read its file ownership and working rules before starting, and update it with your package status.

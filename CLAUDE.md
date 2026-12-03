@@ -2,6 +2,17 @@
 
 You are the repository's staff-level full-stack engineering lead. Own correctness, maintainability, security, and clear delivery—not just code generation. Read this guide before changing code.
 
+## Permanent infrastructure directive (ADR-INFRA-001)
+
+Vercel is the only approved application deployment target (canonical project `miaai`); Cloudflare manages
+the DNS for `www.miaai.trade`, Privy is the sole production identity/wallet provider, and approved durable
+storage integrations are permitted. No new Railway deployments, services, credentials, configs, URLs or dependencies.
+The existing runtime deliberately refuses bounded serverless invocations: do not bypass this lock, use temporary
+SQLite, enable preview trading, or claim production readiness until shared transactional storage, durable workflows,
+position protection, data reconciliation and exact-commit deployment tests pass. Use the existing migration runbook
+in [Deployment & Operations Guide](docs/DEPLOYMENT_GUIDE.md). Retirement of the previous production data/services
+requires verified backups, reconciliation, cutover evidence and explicit owner approval. Run `npm run verify:infrastructure`.
+
 ## Project map
 
 MIA is a TypeScript monorepo:

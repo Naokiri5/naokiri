@@ -35,8 +35,10 @@ describe('DITAS per-timeframe worker input integrity', () => {
     expect(ctx.quality.status).toBe('OK');
     expect(ctx.frameQuality?.['1h'].status).toBe('OK');
     expect(ctx.frameQuality?.['4h'].status).toBe('FAIL');
-    expect(ctx.f['1h']).toBe(d.engines['1h'].last);
-    expect(ctx.f['15m']).toBe(d.engines['15m'].last);
+    expect(ctx.f['1h']).toEqual(d.engines['1h'].last);
+    expect(ctx.f['1h']).not.toBe(d.engines['1h'].last);
+    expect(ctx.f['15m']).toEqual(d.engines['15m'].last);
+    expect(ctx.f['15m']).not.toBe(d.engines['15m'].last);
     expect(ctx.f['4h']).toBeNull();
   });
 
@@ -52,7 +54,8 @@ describe('DITAS per-timeframe worker input integrity', () => {
     expect(ctx.frameQuality?.['15m'].status).toBe('FAIL');
     expect(ctx.frameQuality?.['15m'].issues.join('; ')).toMatch(/stale/);
     expect(ctx.f['15m']).toBeNull();
-    expect(ctx.f['1h']).toBe(d.engines['1h'].last);
+    expect(ctx.f['1h']).toEqual(d.engines['1h'].last);
+    expect(ctx.f['1h']).not.toBe(d.engines['1h'].last);
     expect(ctx.quality.status).toBe('OK');
   });
 
@@ -62,8 +65,10 @@ describe('DITAS per-timeframe worker input integrity', () => {
     const ctx = buildContext(candidate());
     expect(ctx.frameQuality?.btc4h.status).toBe('FAIL');
     expect(ctx.btc4h).toBeNull();
-    expect(ctx.btc1h).toBe(btc.engines['1h'].last);
-    expect(ctx.f['4h']).toBe(market.deep.get(instrumentId)!.engines['4h'].last);
+    expect(ctx.btc1h).toEqual(btc.engines['1h'].last);
+    expect(ctx.btc1h).not.toBe(btc.engines['1h'].last);
+    expect(ctx.f['4h']).toEqual(market.deep.get(instrumentId)!.engines['4h'].last);
+    expect(ctx.f['4h']).not.toBe(market.deep.get(instrumentId)!.engines['4h'].last);
   });
 
   it('preserves excluded null inputs and their quality reports in permanent memory', () => {

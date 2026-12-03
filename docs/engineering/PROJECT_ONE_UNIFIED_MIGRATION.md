@@ -1,0 +1,159 @@
+# Project One: MIA AI unified production migration - status report
+
+Date: 2026-12-02. Integration branch: `naokiri/jolly-wozniak-8q7ial` (PR #140). This report records what was
+verified, what was changed, and what remains blocked. It certifies nothing that is not listed as verified.
+
+Status vocabulary: IMPLEMENTED AND VERIFIED, IMPLEMENTED BUT NOT CERTIFIED, IN PROGRESS, BLOCKED,
+NOT IMPLEMENTED, LOCKED.
+
+## 1. Verdict
+
+**Not release-ready. No production cutover, DNS change, Railway retirement or merge to `main` is authorized
+or performed.** This increment repairs the canonical Vercel build, consolidates four finished PRs into #140 and
+records the remaining gates. LIVE remains LOCKED. PAPER remains the default.
+
+## 2. Infrastructure inventory (read-only, 2026-12-02)
+
+| Resource | Observed state |
+|---|---|
+| Vercel `miaai` (canonical) | Root Directory `web`, Node 26.x, no environment variables. Owns `www.miaai.trade` (verified) and `miaai.trade` (307 to www). Every deployment up to `63a1923` was CANCELED by the Ignored Build Step. SSO protection on non-custom-domain deployments. |
+| Vercel `naokiri`, `naokiri-server` | Duplicate frontend/backend projects, still Git-linked. `naokiri` reports "Deployment was blocked"; `naokiri-server` is ignored. Untouched. |
+| Railway project `mia-privy-preview` / service `mia-web-api` | Live, runs a maintenance health server only (no BrainOS). Volume `mia-persistent-data` (500 MB) mounted at `/data`, preserved. Holds the custom domain `www.miaai.trade`. Variable names present: MIA_AUTH_MODE, MIA_DATA_DIR, MIA_HOST, MIA_PORT, MIA_PRIVY_APP_ID, MIA_PRIVY_OWNER_ID, MIA_SECURE_COOKIE, NODE_ENV, PORT (values not read). |
+| Railway project `mia-guardian-paper-staging` | Present, not inspected further; preserved. |
+| Cloudflare DNS | `www.miaai.trade` still targets Railway (per deployment guide; direct DNS resolution was not reachable from this environment). Unchanged. |
+
+## 3. Changes in this increment
+
+| Commit | Change | Status |
+|---|---|---|
+| `e02e2bf`, `36cab2a` | `web/vercel.json` + `web/api/runtime-gate.mjs`: build both workspaces from the monorepo root, serve `web/dist` with an SPA fallback that never captures `/api`, answer every `/api/*` with an uncacheable `503 runtime_not_certified` (PAPER, LIVE LOCKED). `ignoreCommand` uses the verified docs-only preview helper, replacing the dashboard setting that cancelled every build. Static CSP kept identical to the server's Privy policy (`server/test/vercel-static-csp.test.ts`). `scripts/vercel-config.test.mjs` runs in `npm run verify:infrastructure`. | IMPLEMENTED AND VERIFIED (preview) |
+| merges `7ee3a4e`, `155f74b`, `08d3970`, `a8cda3d` | PRs #142, #127, #111, #88 integrated (see register). | IMPLEMENTED AND VERIFIED (section 6) |
+| locator follow-up | Soak telemetry browser test updated to the `Trading session` region name introduced by #142 (semantic merge conflict; locator only, assertions unchanged). | IMPLEMENTED AND VERIFIED |
+| Codex stacked PRs #145, #146 | Bounded DEEP order-flow research (#145, research-only, no authority) and P0 100-worker task integrity, grouped QCI v4 and fenced REFLEX freshness (#146) merged into #140. Both failed CI only on a WAL-reopen paper-flow fixture whose direct evidence commit exceeded the 250 ms QCI budget on a loaded runner; the fixture now re-commits fresh evidence like production (budget unchanged). Independent reviews: #145 security, no critical/high; #146 trading-risk, no critical/high, one medium fixed (capacity outcomes no longer quarantine healthy workers). Open low items: order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll); 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support; consensus freshness checks quote/book age but not candle age; a persistently late protection pass keeps entries blocked. | IMPLEMENTED AND VERIFIED (section 6) |
+
+Live preview evidence for `36cab2a` (deployment `dpl_D11CjvJ3yZDLAZXsUJkZKK2QBPnK`, state READY):
+`/api/auth/state` returned 503 `runtime_not_certified` with `no-store` and the exact commit SHA; `/autopilot`
+returned the MIA shell (200); a missing `/assets/*` returned 404; every response carried the CSP, `nosniff`,
+`X-Frame-Options: DENY`, `no-referrer` and HSTS. This is the first successful `miaai` build for this branch.
+It is an inert placeholder: sign-in, portfolio and Autopilot are unavailable on Vercel by design.
+
+## 4. PR reconciliation register (108 open PRs, against #140)
+
+| Classification | PRs |
+|---|---|
+| MERGED | #144, #139 (via #137) |
+| ALREADY INCORPORATED (close as incorporated) | #137, #135, #134, #132, #130, #129, #128, #136, #131, #118, #119, #121, #6 |
+| READY FOR MERGE -> integrated into #140 in this increment | #142, #127, #111, #88 |
+| NEEDS REPAIR (rebase onto #140; append-only migration renumbering where noted) | #126, #123, #124, #125, #117, #114, #109 (migration), #106 (migration, OMS), #112, #113, #110 (2 tests fail against QCI evidence verification) |
+| BLOCKED (retired or non-Vercel hosting) | #138 (adds railway.json, Dockerfile and a commit retiring Vercel; its landing commit `e4cc0f6` could be cherry-picked alone if the owner prefers V5 over the integrated Brand V4), #116 (Dockerfile, docker-compose, container CI) |
+| SUPERSEDED | #141 (Railway deploy), #120 (old audit docs), #61, #58, #79, #21, #19, #15, #14, #8, #28, #26, #27, and the old unified/Omega/Guardian/Nexus stacks #18, #22-25, #29-37, #39-41, #43-48, #50-53, #55-57, #59, #62-76, #80-87, #89-95, #97-98, #100-101 |
+
+No PR was closed or commented on. Closing incorporated/superseded PRs is an owner action.
+
+## 5. Capability status
+
+| Capability | Status | Evidence / root cause |
+|---|---|---|
+| Canonical Vercel build of exact commit | IMPLEMENTED AND VERIFIED (preview) | Section 3. Production promotion not performed. |
+| Vercel API backend | BLOCKED | `server/src/config.ts` refuses serverless by design: SQLite WAL, process timers, single-host leases, in-memory SSE. |
+| PostgreSQL financial storage | IN PROGRESS | Rehearsal modules exist (`ops/postgres*`, `portfolio/postgresAllocation.ts`, `postgresReconciliation.ts`, `exec/postgresIncidents.ts`); OMS, ledger and risk policy remain SQLite-only (F6.01 inventory, gaps F6.02-F6.05). No approved hosted PostgreSQL target is provisioned. |
+| Durable BrainOS execution (no open browser) | BLOCKED | Lanes are `setInterval` in `bot/bot.ts`; `PostgresLaneCheckpoints` exists but no bounded invocation route. Hosting feasibility (guide, 2026-11-30): Hobby Workflow event quota and Schedules cadence cannot sustain 15 s protection; Daemons need plan/quota confirmation. Owner decision required; no purchase made. |
+| Independent REFLEX protection on Vercel | BLOCKED | Same root cause as above. |
+| Privy wallet authentication | IMPLEMENTED BUT NOT CERTIFIED on Vercel | Code unchanged and preserved; CSP mirrored on the static host. Owner DID binding lives in the Railway `/data` database; no migration performed. Privy Dashboard origin for `https://www.miaai.trade` not changed. |
+| Data migration from Railway `/data` | BLOCKED | Requires a verified encrypted snapshot via the existing backup tool (`MIA_BACKUP_KEY` not confirmed set) and an approved PostgreSQL target. Volume preserved. |
+| Cloudflare DNS to Vercel | NOT IMPLEMENTED (by policy) | Requires a certified candidate and owner cutover approval. |
+| 7-14 day unattended PAPER soak | NOT IMPLEMENTED | Cannot start before durable runtime and protection exist. Never simulated. |
+| LIVE trading, withdrawals, wallet signing | LOCKED | Unchanged. |
+
+## 6. Verification
+
+Commands run on `36cab2a`: `npm ci`, `npm run typecheck` (pass), `npm run build` (pass),
+`npm test` (server 1776 passed / 11 skipped; web 70 passed), `npm run verify:infrastructure` (pass),
+`npm run scan:secrets` (clean). Independent security review of the Vercel slice: no critical/high findings;
+all five recommendations applied.
+
+Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merged without force):
+`npm run typecheck` (pass), `npm test` (server 1803 passed / 11 skipped; web 87 passed), `npm run build` (pass),
+`npm run verify:infrastructure` (pass), `npm run scan:secrets` (clean, 591 files), `npm run test:e2e` equivalent
+(`playwright test -c e2e/playwright.config.ts`: 76 passed). The first integrated run failed one browser test because
+#142 renamed the Autopilot region; it was fixed rather than skipped. `npm audit --audit-level=high`: 0 vulnerabilities.
+
+## 7. Next slices (in order)
+
+1. PostgreSQL OMS/ledger/risk-policy port behind the shared account-row lock and lease fence (F6.02-F6.05),
+   SQLite remains default; paired SQLite/PG replay equality, partial/rejected fill, retry and idempotency tests.
+2. Bounded-invocation lane runner. Done in-process: `runBoundedTick` (see DEPLOYMENT_GUIDE, P1 increment).
+   Remaining: durable cross-process invocation identity bound to the owner session, then an authenticated,
+   idempotent trigger via `PostgresLeases` + `PostgresLaneCheckpoints` with protection scheduled independently.
+3. Serverless API split against PostgreSQL with resumable event cursor replacing in-memory SSE.
+4. Hosted rehearsal (owner-approved PostgreSQL), data import and semantic reconciliation, Privy origin,
+   then the unattended PAPER soak, then an owner-approved cutover.
+
+## 7a. Claude / Codex engineering handoff
+
+Single shared register for both coding agents. Update this section in the same commit as the work.
+Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
+
+**Integrated into #140 and verified at `8adae56`:** Vercel inert build + fail-closed `/api` gate; PRs #142, #127,
+#111, #88, #145, #146 (the owner directed merging the stacked Codex PRs, so #140 is no longer
+stabilization-only); QCI capacity-quarantine fix; in-process bounded lane tick (`runBoundedTick`,
+explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build, server 1860 passed /
+14 skipped, web 89, three shuffled P0 runs, browser 76, infrastructure, secret scan, audit 0.
+
+**Working rules for both agents**
+- Never push to another agent's branch. Codex works on its own branches stacked on
+  `naokiri/jolly-wozniak-8q7ial` and opens stacked draft PRs (as #145/#146 did). Claude integrates a
+  stacked PR into #140 only after an independent review and the full gate pass on the merged head.
+- No force-push, no history rewrite, no merge to `main` without explicit owner approval.
+- One owner per file group (below). To change a file owned by the other agent, record the request
+  here first. Migrations are append-only; claim the next schema version here before writing one.
+- Exactly one authoritative financial writer at any time. No PG financial writes on the runtime path
+  until the single-writer switch, paired replay tests and owner approval exist.
+
+| Package | Owner | Scope / files | Status |
+|---|---|---|---|
+| R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
+| R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
+| F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) and portfolio marks (increment 4) done; risk gate/admission on PG state, bundles, policy open |
+| F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
+| V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
+
+**Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
+[`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
+work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below
+= sprint item 3 (N15, N33, N47, N79); interface = N82-N88 (N84 blocked on the V29 v44 export); release/hosting =
+N89-N100 (owner prerequisites). Remaining N-IDs (market, FAST, DEEP, learning) are research-only and unclaimed until
+W1/W2 pass. Before claiming any N-ID, verify it against current code (W0: reuse / extend / wire / verify / defer).
+
+**Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
+order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
+a persistently late protection pass keeps entries blocked; transient
+DEADLINE still counts toward quarantine.
+
+**SENTINEL / EVOLUTION (Phase 13/14) import at `b00cd46`, Codex stacked draft:** see
+[`BRAINOS_SPEC_TRACEABILITY.md`](BRAINOS_SPEC_TRACEABILITY.md#sentinel-phase-13--evolution-phase-14--causal-evidence-and-v1-review-increment).
+Owner-requested narrow non-authorizing research evidence and existing defect repairs: prior-only closed candle
+motion in canonical chart/indicator code; same-scope/timeframe scenario integrity; existing QCI LOW candle
+age omission repaired; existing news provenance/receipt-clock and parser integrity. No N-ID execution
+package claimed or W1/W2 bypass. No F1/F2/R1/R2 production files, migrations or LIVE gates modified.
+Integrate only after independent review and exact merged-head full gate, not on the strength of these designs.
+
+**Interface baseline (owner, 2026-12-02):** Atelier V29 "Adaptive Motion", website version 44 (MIA AI V4.0 bear emblem, original wordmark, Horizon City artwork, Overview/Insights/Evidence modes, V29 motion system), with Antigravity as the final design direction. The repository currently holds Atelier V22 + Brand V4 (#142). Version 44 lives in the owner's ChatGPT workspace and is not in this repository; UI work against it is blocked until its source or export is supplied. Do not reconstruct or redesign it from descriptions.
+
+**Blocked on the owner:** hosted PostgreSQL provider/plan; continuous protection runtime (Vercel Daemons plan or
+supervised PAPER window); `MIA_BACKUP_KEY` and encrypted `/data` snapshot; DNS/Privy origin/promotion at cutover.
+
+## 8. Owner decisions required
+
+1. Approve a PostgreSQL 16+ provider (Vercel Marketplace or other) and plan; none is provisioned.
+2. Choose the continuous protection runtime (Vercel Daemons plan/quota, or a supervised PAPER window).
+3. Set `MIA_BACKUP_KEY` on the source and authorize the encrypted snapshot of `/data`.
+4. Close incorporated/superseded PRs; choose Brand V4 (integrated) or V5 landing from #138.
+5. Later, at cutover only: DNS switch, Privy production origin, production promotion, retirement of the
+   duplicate Vercel projects and the source service. Backups and the `/data` volume stay until then.
+
+## Backup and rollback
+
+Nothing destructive was done. Rolling back this increment: revert the four merge commits and/or delete
+`web/vercel.json` and `web/api/`; the dashboard returns to its prior behavior. Railway, DNS, Privy and the
+duplicate Vercel projects are unchanged.
