@@ -9,6 +9,8 @@ export const PG16_REQUIRED_SUITE_COUNT = 2;
 export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'fences competing migration rehearsals before DDL and releases the transaction lock on rollback',
   'serializes a Privy login against owner rebinding and revokes the old identity across connections',
+  'shares Privy login lockouts and the in-flight global budget across PostgreSQL connections',
+  'rejects a Privy proof that expires while a second connection holds the audit lock',
   'serializes competing PAPER allocations across two independent connections',
   'serializes independent lease contenders and duplicate dispatch claims, then fences takeover',
   'serializes takeover and recovery across independent connections; never restores entry authority',
