@@ -115,7 +115,7 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
 | R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
 | REFORGE X stabilization | Codex | PR #147. Shared-file scope covers queued approval limits in `exec/oms.ts`, fill reconciliation in `portfolio/` and integrity classification in `bot/bot.ts`. The acceptance cases for RFX-01 through RFX-04 are in the [BrainOS traceability tracker](BRAINOS_SPEC_TRACEABILITY.md#reforge-x-stabilization). | INTEGRATED into #140 (`0af9796`, Claude review + full gate) |
-| F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) and portfolio marks (increment 4) done; risk gate/admission on PG state, bundles, policy open |
+| F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) portfolio marks (increment 4) and risk-policy persistence (PH05) done; risk gate/admission on PG state and bundles open |
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 
@@ -138,6 +138,25 @@ URL. Codex: rebase any new stacked work on the current #140 head; `exec/oms.ts`,
 
 **AEGIS-100 (owner, 2026-12-03):** every stacked PR from either agent passes the division reviews and full gate in
 [`AEGIS_100_PROTOCOL.md`](AEGIS_100_PROTOCOL.md) before it lands in #140. #148 is superseded by #140 and can be closed.
+
+**Project PHOENIX (owner, 2026-12-03) PH-ID map.** PHOENIX packages PH01-PH40 are completion assignments tracked
+against the existing packages, not new systems. Status at `d339476`+:
+
+| PH | Existing package | Status |
+|---|---|---|
+| PH01-PH02 inventory, PR reconciliation | section 4 register, AEGIS-100 gate | #147/#149 integrated; #148 superseded; older drafts per section 4 |
+| PH03 PostgreSQL risk admission | F1 (F6.04) | OPEN: gate still evaluated on SQLite state |
+| PH04 bundle settlement | F1 | OPEN |
+| PH05 risk-policy persistence | F1 (F6.02) | REHEARSAL PORTED (`risk/postgresPolicy.ts`, paired tests) |
+| PH06 capital reservation | F1 | PARTIAL: exact cash units and session ceiling under the ledger lock; no reservation table |
+| PH07 single-writer switch | F2 | NOT STARTED (owner approval) |
+| PH08 migration/restore rehearsal | F2, backup tooling | PARTIAL: encrypted backup/restore/import used by every paired test; hosted rehearsal blocked on provider |
+| PH09-PH12 runner identity, scheduling, fencing, checkpoints | R1/R2 | fencing done (lease epoch); R1/R2 NOT STARTED |
+| PH13-PH15 REFLEX, watchdog, recovery | R2, existing protection lane | in-process; independent hosted protection blocked on runtime plan |
+| PH16 autonomous PAPER qualification | release gate | BLOCKED on PH07, R1/R2, hosting |
+| PH17-PH24 data and intelligence | SENTINEL/EVOLUTION (#149), NEXUS N09-N35 | causal candles/news/QCI freshness integrated; FAST/DEEP research-only |
+| PH25-PH32 website, API, Privy, security | interface N82-N89 | V29 v44 source still not supplied |
+| PH33-PH40 Vercel, PostgreSQL, Cloudflare, release | IN/R packages, owner decisions | one `miaai` project building; `/api` fail-closed; DNS and provider pending owner |
 
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
 order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;

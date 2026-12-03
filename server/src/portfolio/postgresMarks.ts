@@ -2,7 +2,7 @@ import type { LeaseFence } from '../ops/leaseContract.js';
 import { lockPostgresFence } from '../ops/postgresLease.js';
 import { postgresClock, postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
-import { lockFinancialTables, requestClockDenial } from '../exec/postgresSettlement.js';
+import { lockFinancialTables, requestClockDenial } from '../exec/postgresUnit.js';
 import { PAPER_ACCOUNT } from './accountIdentity.js';
 import { checkedUnits, fromUnits, LEDGER_BALANCE_PROJECTION } from './money.js';
 import { FUNDING_ORDER, marksKey, openQuantities, projectedMarks, valueOpenPositions, type ExecutableMark, type PerformanceMarks,

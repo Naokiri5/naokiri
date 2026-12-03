@@ -327,6 +327,16 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
 - `test/portfolio-marks-paired.test.ts`: identical marks for cash only, an open position and a legacy checkpoint with a
   same-timestamp deposit and withdrawal; nothing written for an incomplete valuation, a skewed clock or a lost lease.
 
+#### F1 increment 5 (PHOENIX PH05): risk-policy persistence (rehearsal only)
+
+- `risk/postgresPolicy.ts` ports `acceptPolicy`: owner only, schema-validated, append-only versions and the
+  `risk.policy.accept` audit row in one transaction, under the settlement lock order (ledger, audit), so policy changes
+  and settlements serialize. `postgresCurrentPolicy` reads the newest version.
+- Shared unit helpers (lock order, audit append, request-clock bound) moved to `exec/postgresUnit.ts`, which writes no
+  financial table, so PostgreSQL writers do not import each other (financial-writer inventory rule).
+- `test/risk-policy-paired.test.ts`: identical version, policy and audit detail to SQLite; non-owner and invalid
+  policies write nothing.
+
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 
 - The incumbent authenticated PAPER allocation route now locks, validates exact cash units and appends the ledger and audit record in one SQLite transaction. Optional UUID `requestId` supports audited matching-intent replay; conflicting reuse is rejected. Unkeyed legacy requests are still accepted as separate new requests (the existing UI does not persist a retry key). An HTTP retry with an uncertain outcome must reuse the original UUID, never create a new one. These are simulated allocations, not Privy wallet movements.

@@ -1,4 +1,3 @@
-import { auditRecord } from '../core/audit.js';
 import { uid } from '../core/util.js';
 import { P } from '../db/db.js';
 import type { DecisionReport } from '../decision/engine.js';
@@ -7,7 +6,6 @@ import { lockPostgresFence } from '../ops/postgresLease.js';
 import { postgresClock, postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { toUnits } from '../portfolio/money.js';
-import { QUALITY_LIMITS } from '../market/quality.js';
 import { DEFAULT_POLICY } from '../risk/policy.js';
 import { buildPaperFillEvent, PAPER_FILL_TOPIC, paperFillSnapshotId } from './fillEvents.js';
 import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
@@ -22,24 +20,12 @@ import { foldSessionCapital, sessionCapitalSql, SESSION_CAPITAL_PARAMS, type Boo
 import { checkedUnits, LEDGER_BALANCE_PROJECTION } from '../portfolio/money.js';
 import { RiskPolicy } from '../risk/policy.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
-
-/** A request clock may lag the database by the executable quote-age bound, but never run ahead of it. */
-const FUTURE_SKEW_MS = 5_000;
-export const requestClockDenial = (at: number, dbNow: number) =>
-  !Number.isSafeInteger(at) || at - dbNow > FUTURE_SKEW_MS || dbNow - at > QUALITY_LIMITS.maxExecQuoteAgeMs;
+import { appendPostgresAudit, lockFinancialTables, requestClockDenial } from './postgresUnit.js';
+export { appendPostgresAudit, lockFinancialTables, requestClockDenial };
 
 /** Same identity scope the SQLite OMS uses for every active-stop mutation. */
 const ACTIVE_STOP_SCOPE = `position_id=$1 AND account=$2 AND client_order_id=$3 AND instrument=$4 AND venue=$5 AND type=$6
   AND side='SELL' AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'`;
-
-/** Append one hash-chained audit row under the caller's audit_log lock (same record shape as core/audit.ts). */
-async function appendPostgresAudit(query: PgQuery, actor: string, action: string, detail: unknown, unverified: string) {
-  const previous = (await query('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1'))[0];
-  if (previous && (typeof previous.hash !== 'string' || !/^[a-f0-9]{64}$/.test(previous.hash))) throw new Error(unverified);
-  const audit = auditRecord(previous ? String(previous.hash) : null, await postgresClock(query), actor, action, detail);
-  await query('INSERT INTO audit_log(ts,actor,action,detail,prev_hash,hash) VALUES($1,$2,$3,$4,$5,$6)',
-    [audit.ts, audit.actor, audit.action, audit.detail, audit.prev_hash, audit.hash]);
-}
 
 export interface PostgresExitRequest {
   positionId: string; wantQty: number; reason: string; feeRate: number; fence: LeaseFence;
@@ -190,12 +176,6 @@ async function postgresBookings(query: PgQuery, since: number): Promise<Booking[
     principalRows: intOrNull(r.principalrows) as number, feeRows: intOrNull(r.feerows) as number,
     ledgerAt: intOrNull(r.ledgerat) as number, ledgerLastAt: intOrNull(r.ledgerlastat) as number,
   }));
-}
-
-/** Lock order shared by every financial unit after the fence and session: ledger, then audit. */
-export async function lockFinancialTables(query: PgQuery) {
-  await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
-  await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
 }
 
 /** PostgreSQL order row as the shared approval checks read it (bigint columns arrive as text). */

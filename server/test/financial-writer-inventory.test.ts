@@ -47,8 +47,8 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
     gap: 'F6.02: PostgreSQL latch shares exec/incidentContract.ts but is not yet committed inside the PostgreSQL OMS exit transaction it guards.',
   },
   'risk/policy.ts': {
-    store: 'sqlite', tables: ['risk_policy_versions'], pg: null,
-    gap: 'F6.02/F6.04: accepted risk policy versions have no PostgreSQL port or environment/account scope.',
+    store: 'sqlite', tables: ['risk_policy_versions'], pg: 'risk/postgresPolicy.ts',
+    gap: 'F6.02/F6.04: PostgreSQL acceptance is ported for rehearsal (append-only, audited, settlement lock order); no environment/account scope and no single-writer switch.',
   },
   'portfolio/ledger.ts': {
     store: 'sqlite', tables: ['ledger_entries'], pg: 'portfolio/postgresAllocation.ts',
@@ -76,6 +76,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'ops/postgresLaneCheckpoint.ts': { store: 'postgres', tables: ['brainos_lane_checkpoints', 'brainos_lane_dispatches'] },
   'ops/postgresLease.ts': { store: 'postgres', tables: ['runtime_leases', 'runtime_lease_epochs'] },
   'portfolio/postgresAllocation.ts': { store: 'postgres', tables: ['ledger_entries'] },
+  'risk/postgresPolicy.ts': { store: 'postgres', tables: ['risk_policy_versions'] },
   'db/migrations.ts': { store: 'schema', tables: ['brainos_sessions', 'brainos_session_events', 'ledger_entries'] },
 };
 
@@ -131,7 +132,7 @@ describe('F6.01 financial writer inventory', () => {
 
   it('records the canonical OMS as the only runtime order/fill/position writer; PostgreSQL covers exit settlement in rehearsal only', () => {
     const unported = Object.entries(FINANCIAL_WRITERS).filter(([, e]) => e.store === 'sqlite' && e.pg === null).map(([f]) => f);
-    expect(sorted(unported)).toEqual(['exec/oms.ts', 'risk/policy.ts']);
+    expect(sorted(unported)).toEqual(['exec/oms.ts']);
     const fillWriters = Object.entries(measureWriters(tree)).filter(([, m]) => m.tables.some(t => t === 'fills' || t === 'positions')).map(([f]) => f);
     expect(fillWriters.filter(f => FINANCIAL_WRITERS[f]?.store === 'sqlite')).toEqual(['exec/oms.ts']);
     expect(sorted(fillWriters)).toEqual(['exec/oms.ts', 'exec/postgresSettlement.ts']);
