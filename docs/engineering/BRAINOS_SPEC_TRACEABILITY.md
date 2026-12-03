@@ -765,7 +765,7 @@ and runtime gates and the canonical prospective PAPER qualification pass.
   V1 independent PG16 fault verification is scoped to synthetic rehearsal, not
   runtime PostgreSQL financial authority, real venue reconciliation or PITR.
 - T37/T40: rehearse actual existing exit settlement under killed connection,
-  partial-fill lost acknowledgment, duplicate recovery and stale fence.
+  lost acknowledgment after a partial position exit (fully filled exit order; the paper OMS books no partial order fills), sequential only (no concurrent writers yet), duplicate recovery and stale fence.
   No external asynchronous order lifecycle or six-scenario completeness claim.
 - T85/T86/T39: independent watchdog supervision tests tighten continuity
   semantics without changing heartbeat signing, trade permissions or the runtime
