@@ -4,25 +4,32 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export const authInfo: { mode: 'privy' | 'passphrase' } = { mode: 'privy' };
 
 export class ApiError extends Error { constructor(public status: number, msg: string, public retryAfterSeconds?: number) { super(msg); } }
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
-  const res = await fetch(path, { method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'), headers: { 'content-type': 'application/json', 'x-mia-csrf': '1' }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin', signal: opts.signal });
-  const data = await res.json().catch(() => ({}));
-  opts.signal?.throwIfAborted(); // cancel even if abort interrupted the response body after headers
+/** Shared JSON boundary. A deployment proxy/SPA can return HTTP 200 with HTML or no body; that is not a successful API response. */
+async function readJsonResponse<T>(res: Response, signal?: AbortSignal): Promise<T> {
+  let data: unknown;
+  let parsed = false;
+  try { data = await res.json(); parsed = true; } catch { /* preserve the real HTTP status on error responses */ }
+  signal?.throwIfAborted(); // cancel even if abort interrupted the response body after headers
   if (res.status === 401) window.dispatchEvent(new Event('mia:unauthorized'));
   if (!res.ok) {
     const retryAfter = res.headers.get('retry-after');
     const retryAfterSeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined;
-    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`, retryAfterSeconds);
+    const message = data !== null && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+      ? data.error : `HTTP ${res.status}`;
+    throw new ApiError(res.status, message, retryAfterSeconds);
   }
+  // 502 is a client-side classification of the unusable upstream representation, not a reported HTTP status.
+  if (!parsed) throw new ApiError(502, 'MIA API returned an invalid JSON response. Check the deployment and try again.');
   return data as T;
+}
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  const res = await fetch(path, { method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'), headers: { 'content-type': 'application/json', 'x-mia-csrf': '1' }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin', signal: opts.signal });
+  return readJsonResponse<T>(res, opts.signal);
 }
 /** Raw file upload (Academy documents). Same auth/CSRF/error contract as `api`; bytes are sent unmodified. */
 export async function uploadFile<T = any>(path: string, file: File): Promise<T> {
   const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-mia-csrf': '1', 'x-filename': encodeURIComponent(file.name) }, body: file, credentials: 'same-origin' });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401) window.dispatchEvent(new Event('mia:unauthorized'));
-  if (!res.ok) throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`);
-  return data as T;
+  return readJsonResponse<T>(res);
 }
 
 /** Live event stream (SSE). Components subscribe to topics to trigger refetches. */
