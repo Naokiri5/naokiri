@@ -136,6 +136,9 @@ unverifiable bounds stays PENDING until expiry (consider expiring it); news cred
 URL. Codex: rebase any new stacked work on the current #140 head; `exec/oms.ts`, `exec/paperOrders.ts` and
 `exec/postgresSettlement.ts` are shared files, so record requested changes here first.
 
+**AEGIS-100 (owner, 2026-12-03):** every stacked PR from either agent passes the division reviews and full gate in
+[`AEGIS_100_PROTOCOL.md`](AEGIS_100_PROTOCOL.md) before it lands in #140. #148 is superseded by #140 and can be closed.
+
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
 order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
 a persistently late protection pass keeps entries blocked; transient
