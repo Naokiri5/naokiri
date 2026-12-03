@@ -24,7 +24,7 @@ Reference points:
 | Vercel-recommended targets | www CNAME `e0ddf2ba72653c14.vercel-dns-017.com`; apex A `216.198.79.1`, `64.29.17.1` | VERIFIED 2026-12-03, re-check before the change |
 | Cloudflare Worker `naokiri` Git builds | Owner disconnected it in the dashboard on 2026-12-03; no push since to confirm | PARTIAL |
 | Cloudflare Pages project `naokiri` | Check succeeds on every push | VERIFIED; out of scope until Phase L |
-| Cloudflare zone records, rules, Workers | The session's Cloudflare connector lacks Workers/zone scopes (HTTP 403) | BLOCKED |
+| Cloudflare zone records, rules, Workers | Account `8867ccd07fb7f14ef0a32c83f5dc48b1`, zone `2712f70e9939f17269c107679862cc6e` (`miaai.trade`). Zone, DNS-record, DNS-export and SSL-setting reads all return HTTP 403: the connector lacks Zone Read and DNS Read. | BLOCKED |
 | Old host's `/data` volume | Described in `docs/DEPLOYMENT_GUIDE.md`; backup never verified | UNVERIFIED |
 | Privy production app and allowed origins | No access from this session | UNVERIFIED |
 | Public HTTPS check of `www.miaai.trade` | The session's network blocks the host | BLOCKED |
