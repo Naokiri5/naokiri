@@ -162,7 +162,7 @@ function OrderFlowEvidence({ sample, skill, symbol, serverAsOf, requestedAt }: {
   return <div className="col mia-research-detail" role="region" aria-label="DEEP order-flow sample">
     <div className="row between"><strong>S51 Order Flow Intelligence</strong><Badge v={status} /></div>
     {!evidence ? <div className="hint">{matchingSkill?.status === 'GAP' ? 'Feed sequence interrupted. ' : ''}
-      Awaiting a fresh Binance USD-M sample. Observations expire within three seconds.</div> : <>
+      Awaiting a fresh Binance USD-M sample. Observations expire within three seconds; this is not a continuous order book.</div> : <>
       <dl className="mia-facts">
         <dt>Tracked depth</dt><dd>{evidence.depth.bidLevels} bids / {evidence.depth.askLevels} asks · closest matched levels</dd>
         <dt>Bid / ask displayed base size</dt><dd>{formatFlowFixed(evidence.depth.bidBaseFp)} / {formatFlowFixed(evidence.depth.askBaseFp)}</dd>
@@ -197,7 +197,7 @@ function OrderFlowEvidence({ sample, skill, symbol, serverAsOf, requestedAt }: {
             </table></div>
           </details> : <div className="hint">Footprint unavailable: {reasonText(evidence.flow.profileStatus)}. No partial levels are presented.</div>}
       </> : <div className="hint">No completely observed finalized trade seconds in this sample.</div>}
-      <div className="hint">Observed {fmt.time(sample?.observedAt)} · Binance USD-M · Research only{currentSkill && ' · Abstains'}</div>
+      <div className="hint">Observed {fmt.time(sample?.observedAt)} · Binance USD-M · Research only{currentSkill && ' · Abstains'}. No executable liquidity or trading approval.</div>
     </>}
   </div>;
 }

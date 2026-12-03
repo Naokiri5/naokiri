@@ -138,6 +138,12 @@ describe('USD-M market truth sample', () => {
     expect(projectOrderFlowEvidence('BTCUSDT', result, T + 7_200)).toMatchObject({ status: 'STALE', features: null });
     expect(projectOrderFlowEvidence('BTCUSDT', result, T + 6_299)).toMatchObject({ status: 'STALE', features: null });
     expect(projectOrderFlowEvidence('ETHUSDT', result, T + 6_300)).toMatchObject({ status: 'UNAVAILABLE', features: null });
+    const corrupt = structuredClone(result);
+    (corrupt.evidence!.bars[0] as { deltaBaseFp: string }).deltaBaseFp = '1.5';
+    expect(() => projectOrderFlowEvidence('BTCUSDT', corrupt, T + 6_300)).not.toThrow();
+    expect(projectOrderFlowEvidence('BTCUSDT', corrupt, T + 6_300)).toMatchObject({
+      status: 'UNAVAILABLE', reasons: ['PROJECTION_ERROR'], stance: 'ABSTAIN', features: null, financialAuthority: false,
+    });
   });
   it('reports conservative coverage and abstains when a finalized second has no independently observed prints', () => {
     const w = bridged();

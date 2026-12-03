@@ -74,11 +74,19 @@ export function projectOrderFlowEvidence(symbol: FuturesResearchSymbol, sample: 
     return unavailable('UNAVAILABLE', 'INVALID_SAMPLE_COVERAGE');
   const coverage = finalizedSeconds > 0 ? coveredSeconds / finalizedSeconds : 0;
   const ready = coverage === 1 && flow?.profileStatus === 'OBSERVED';
-  let cumulative = 0n;
-  const sampleCvd = ready ? source.bars.map((bar) => {
-    cumulative += BigInt(bar.deltaBaseFp);
-    return { startMs: bar.startMs, endMs: bar.endMs, cumulativeDeltaFp: cumulative.toString() };
-  }) : null;
+  let sampleCvd: NonNullable<OrderFlowEvidence['features']>['sampleCvd'];
+  let valueArea: ReturnType<typeof observedValueArea>;
+  try {
+    let cumulative = 0n;
+    sampleCvd = ready ? source.bars.map((bar) => {
+      cumulative += BigInt(bar.deltaBaseFp);
+      return { startMs: bar.startMs, endMs: bar.endMs, cumulativeDeltaFp: cumulative.toString() };
+    }) : null;
+    valueArea = ready ? observedValueArea(flow) : null;
+  } catch {
+    // A malformed fixed-point field must not escape into the DEEP loop; publish no derived features.
+    return unavailable('UNAVAILABLE', 'PROJECTION_ERROR');
+  }
   return {
     ...base,
     snapshotId: `${source.sourceDigest}:${sample.observedAt}`,
@@ -93,7 +101,7 @@ export function projectOrderFlowEvidence(symbol: FuturesResearchSymbol, sample: 
       sampleCvd,
       imbalanceBps: source.depth.imbalanceBps,
       micropriceFp: source.depth.micropriceFp,
-      valueArea: ready ? observedValueArea(flow) : null,
+      valueArea,
     },
   };
 }
