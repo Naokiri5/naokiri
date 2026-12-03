@@ -93,6 +93,16 @@ export type WatchdogObservation = { status: 'HEALTHY' | 'UNHEALTHY'; health: Wat
   qualificationBreaches: string[]; tradingAuthority: false } |
   { status: 'UNKNOWN'; reason: 'INVALID_CONFIG' | 'TRANSPORT_FAILED' | 'UNVERIFIED_RESPONSE'; tradingAuthority: false };
 
+/** The observer's sampled qualification thresholds, not authorization rules.
+ * Re-evaluate at durable observation time as a signed receipt can outlive
+ * the protection checkpoint that it describes. */
+export function watchdogQualificationBreaches(health: WatchdogHealth, at: number): string[] {
+  return [
+    ...(health.protectionAt === null || at - health.protectionAt > 15_000 ? ['PROTECTION_15S_UNVERIFIED'] : []),
+    ...(health.integrityAt === null || at - health.integrityAt > 120_000 ? ['INTEGRITY_120S_UNVERIFIED'] : []),
+  ];
+}
+
 /** Shared small machine-response parser; no raw provider payload is persisted. */
 export async function boundedJson(response: Response): Promise<unknown> {
   if (!response.body || response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
@@ -134,10 +144,7 @@ export async function pollWatchdog(url: string, key: string, fetcher: typeof fet
     const now = clock();
     const health = await verifyWatchdogHealth(key, nonce, raw, now);
     if (!health || (response.status === 200) !== health.ready) return unknown('UNVERIFIED_RESPONSE');
-    const breaches = [
-      ...(health.protectionAt === null || now - health.protectionAt > 15_000 ? ['PROTECTION_15S_UNVERIFIED'] : []),
-      ...(health.integrityAt === null || now - health.integrityAt > 120_000 ? ['INTEGRITY_120S_UNVERIFIED'] : []),
-    ];
+    const breaches = watchdogQualificationBreaches(health, now);
     return {status:health.ready ? 'HEALTHY' : 'UNHEALTHY', health, qualificationBreaches:breaches, tradingAuthority:false};
   } catch { return unknown('UNVERIFIED_RESPONSE'); }
   finally { await response.body?.cancel().catch(() => {}); }

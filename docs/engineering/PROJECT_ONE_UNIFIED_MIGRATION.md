@@ -158,6 +158,15 @@ against the existing packages, not new systems. Status at `d339476`+:
 | PH25-PH32 website, API, Privy, security | interface N82-N89 | V29 v44 source still not supplied |
 | PH33-PH40 Vercel, PostgreSQL, Cloudflare, release | IN/R packages, owner decisions | one `miaai` project building; `/api` fail-closed; DNS and provider pending owner |
 
+**TITAN Phase 15A (Codex V1, stacked on `ad9c5c6`):** 14 source briefs reconciled in
+[BRAINOS_SPEC_TRACEABILITY.md](BRAINOS_SPEC_TRACEABILITY.md#titan-phase-15a--independent-foundation-and-supervision-verification).
+Use the existing PostgreSQL 16 rehearsal and exact-revision gate for settlement fault verification
+(T07/T37/T40); harden canonical watchdog gap detection (T39/T85/T86) and inert Vercel API boundary
+tests (T77/T81/T91/T92). Gate 1/2/3 remain incomplete: no production financial switch, new command
+database, alternate auth, external delivery, Vercel runtime unlock or shorter soak. F1/F2 and R1/R2
+remain Claude-owned; Phase 15B development deferred pending the gate prerequisites. No merge until
+independent review and passing exact-revision full gate.
+
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
 order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
 a persistently late protection pass keeps entries blocked; transient

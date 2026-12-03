@@ -73,6 +73,12 @@ describe('three-pass P0 evidence contract', () => {
     const pg16 = { manifest: makePg16Manifest(SHA, report), report };
     expect(verifyEngineeringEvidence(SHA, p0, pg16)).toMatchObject({
       ok: true, sha: SHA, certified: false, liveAllowed: false,
+      notVerified: expect.arrayContaining([
+        'authoritative PostgreSQL writer cutover and full financial replay parity (F2)',
+        'physical PostgreSQL point-in-time recovery (T10)',
+        'restart-safe hosted runtime and durable tick dispatch (R1/R2)',
+        'complete TITAN Gate 2 fault-injection and independent REFLEX qualification (T40/T66)',
+      ]),
     });
     expect(verifyEngineeringEvidence(SHA, p0, { ...pg16, manifest: makePg16Manifest('b'.repeat(40), report) }))
       .toMatchObject({ ok: false, offline: { ok: true }, database: { ok: false }, certified: false, liveAllowed: false });
