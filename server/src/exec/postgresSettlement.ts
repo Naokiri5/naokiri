@@ -21,7 +21,6 @@ import { checkedUnits, LEDGER_BALANCE_PROJECTION } from '../portfolio/money.js';
 import { RiskPolicy } from '../risk/policy.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { appendPostgresAudit, lockFinancialTables, requestClockDenial } from './postgresUnit.js';
-export { appendPostgresAudit, lockFinancialTables, requestClockDenial };
 
 /** Same identity scope the SQLite OMS uses for every active-stop mutation. */
 const ACTIVE_STOP_SCOPE = `position_id=$1 AND account=$2 AND client_order_id=$3 AND instrument=$4 AND venue=$5 AND type=$6
@@ -72,8 +71,7 @@ export class PostgresExitSettlement {
 
       // Serialize with every ledger/audit writer (same order as the allocation port) BEFORE pricing, so a fill is
       // never priced and then held behind a lock wait.
-      await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
-      await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
+      await lockFinancialTables(query);
       const dbNow = await postgresClock(query);
       if (requestClockDenial(request.at, dbNow)) throw new Error('EXIT_CLOCK_UNVERIFIED');
       // Exits read only the stop-fill buffer from the accepted policy. Like the SQLite OMS, an older stored policy
@@ -250,8 +248,7 @@ export class PostgresEntrySettlement {
     return this.session.transaction(async query => {
       await lockPostgresFence(query, request.fence);
       const locked = await readLocked(query);
-      await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
-      await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
+      await lockFinancialTables(query);
       const dbNow = await postgresClock(query), at = request.at;
       if (requestClockDenial(at, dbNow)) return { ok: false, reason: 'ENTRY_CLOCK_UNVERIFIED' };
       // Every expiry is judged at the later of the request and database clocks: a lagging caller cannot revive it.

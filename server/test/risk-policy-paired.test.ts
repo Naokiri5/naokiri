@@ -69,4 +69,19 @@ describe('risk policy persistence: SQLite and PostgreSQL rehearsal agree', () =>
     expect((await query('SELECT count(*)::int AS n FROM risk_policy_versions'))[0].n).toBe(before);
     expect(await pgAudit()).toHaveLength(audits);
   });
+
+  it('fails closed on a corrupt stored policy, still lets the owner replace it, and rolls back with a corrupt audit head', async () => {
+    await importSnapshot();
+    const v = (await postgresCurrentPolicy(query))!.version;
+    await query('UPDATE risk_policy_versions SET policy=$1 WHERE version=$2', [JSON.stringify({ legacyField: true }), v]);
+    await expect(postgresCurrentPolicy(query)).rejects.toThrow(/^POLICY_INVALID/);
+    // A double submit against a stale reviewed version is refused, not stacked.
+    await expect(store().accept('owner', DEFAULT_POLICY, v - 1)).rejects.toThrow(/^POLICY_VERSION_CONFLICT/);
+    expect(await store().accept('owner', DEFAULT_POLICY, v)).toMatchObject({ version: v + 1, policy: DEFAULT_POLICY });
+    // The audit append runs after the version insert: a corrupt chain head rolls the whole acceptance back.
+    const head = Number((await query('SELECT max(id)::text AS id FROM audit_log'))[0].id);
+    await query('UPDATE audit_log SET hash=$1 WHERE id=$2', ['not-a-hash', head]);
+    await expect(store().accept('owner', { ...DEFAULT_POLICY, riskPerTradePct: 0.3 })).rejects.toThrow('POLICY_AUDIT_UNVERIFIED');
+    expect((await postgresCurrentPolicy(query))!.version).toBe(v + 1);
+  });
 });

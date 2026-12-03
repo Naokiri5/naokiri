@@ -4,13 +4,25 @@ import { postgresClock, postgresInteger, PostgresRehearsalSession } from '../ops
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { RiskPolicy, type PolicyVersion } from './policy.js';
 
-/** The newest accepted policy version, validated. A stored policy that fails validation is reported, never repaired. */
+/** Version number of the newest stored policy (0 when none), whether or not its body is valid. */
+async function newestVersion(query: PgQuery): Promise<number> {
+  const row = (await query('SELECT version::text AS version FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
+  return row ? postgresInteger(row.version) : 0;
+}
+
+/**
+ * The newest accepted policy version, schema-validated. A stored policy that fails validation throws POLICY_INVALID
+ * (fail closed): it is reported, never repaired or returned as a typed policy.
+ */
 export async function postgresCurrentPolicy(query: PgQuery): Promise<PolicyVersion | null> {
   const row = (await query(`SELECT version::text AS version, policy, created_at::text AS created_at, accepted_by
     FROM risk_policy_versions ORDER BY version DESC LIMIT 1`))[0];
   if (!row) return null;
-  return { version: postgresInteger(row.version), policy: JSON.parse(String(row.policy)) as RiskPolicy,
-    created_at: postgresInteger(row.created_at), accepted_by: String(row.accepted_by) };
+  let stored: unknown;
+  try { stored = JSON.parse(String(row.policy)); } catch { stored = undefined; }
+  const parsed = RiskPolicy.safeParse(stored);
+  if (!parsed.success) throw new Error('POLICY_INVALID: stored risk policy fails validation');
+  return { version: postgresInteger(row.version), policy: parsed.data, created_at: postgresInteger(row.created_at), accepted_by: String(row.accepted_by) };
 }
 
 /**
@@ -24,16 +36,23 @@ export async function postgresCurrentPolicy(query: PgQuery): Promise<PolicyVersi
 export class PostgresRiskPolicy {
   constructor(private readonly session: PostgresRehearsalSession) {}
 
-  async accept(actor: string, input: unknown): Promise<PolicyVersion> {
+  /**
+   * `expectedVersion`, when given, is the version the owner reviewed: a newer accepted version answers
+   * POLICY_VERSION_CONFLICT instead of silently stacking a second change on top of it. A corrupt stored policy never
+   * blocks acceptance, so the owner can always replace it with a valid one.
+   */
+  async accept(actor: string, input: unknown, expectedVersion?: number): Promise<PolicyVersion> {
     if (actor !== 'owner') throw new Error('only the authenticated owner may change risk limits');
     const policy = RiskPolicy.parse(input);
     return this.session.transaction(async query => {
       await lockFinancialTables(query);
-      const current = await postgresCurrentPolicy(query);
-      const version = (current?.version ?? 0) + 1;
+      const previous = await newestVersion(query);
+      if (expectedVersion !== undefined && expectedVersion !== previous)
+        throw new Error(`POLICY_VERSION_CONFLICT: expected v${expectedVersion}, current v${previous}`);
+      const version = previous + 1;
       await query('INSERT INTO risk_policy_versions(version, policy, created_at, accepted_by) VALUES($1,$2,$3,$4)',
         [version, J(policy), await postgresClock(query), actor]);
-      await appendPostgresAudit(query, actor, 'risk.policy.accept', { version, policy, previous: current?.version ?? null }, 'POLICY_AUDIT_UNVERIFIED');
+      await appendPostgresAudit(query, actor, 'risk.policy.accept', { version, policy, previous: previous || null }, 'POLICY_AUDIT_UNVERIFIED');
       return (await postgresCurrentPolicy(query))!;
     });
   }
