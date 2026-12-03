@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FuturesMarketTruthWindow, observeFuturesTruth, sampleFuturesMarketTruth } from '../src/providers/binanceFuturesMarketTruth.js';
 import { DEEP_TRADE_BARS, FP_SCALE, TradeBarBuilder, type TradeEvent } from '../src/market/tradeBars.js';
 import { ObservedFlowProfile, observedDepth } from '../src/market/orderFlow.js';
+import { projectOrderFlowEvidence } from '../src/market/orderFlowEvidence.js';
 
 const T = Date.UTC(2026, 10, 30, 12);
 const snap = (at = T + 100, over: Record<string, unknown> = {}) => ({
@@ -91,6 +92,82 @@ describe('USD-M market truth sample', () => {
     expect(w.finish(T + 5_500)).toMatchObject({ status: 'OBSERVED', tradingAuthority: false,
       evidence: { flow: { profileStatus: 'LEVEL_LIMIT', levels: null, pointOfControlPriceFp: null,
         aggregatePrints: 257, buyBaseFp: '257000000000', sellBaseFp: '0', deltaBaseFp: '257000000000' } } });
+  });
+  it('retains the finalized footprint when unpublished edge seconds exceed the cap', () => {
+    const w = bridged();
+    for (let i = 0; i < 257; i++) w.trade(trade(i + 1, T + 1_100, { p: String(100 + i) }), T + 1_100);
+    w.trade(trade(258, T + 2_100, { p: '100', q: '3' }), T + 2_100);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    for (let i = 0; i < 257; i++) w.trade(trade(i + 259, T + 5_100, { p: String(100 + i) }), T + 5_100);
+    expect(w.finish(T + 5_500).evidence?.flow).toMatchObject({
+      profileStatus: 'OBSERVED', pointOfControlPriceFp: '100000000000', barCount: 1, aggregatePrints: 1,
+      levels: [{ priceFp: '100000000000', buyBaseFp: '3000000000', sellBaseFp: '0' }],
+    });
+  });
+  it('replays S51 from normalized inputs with exact sample CVD and deterministic value-area ties', () => {
+    function observe(alias = false, changed = false) {
+      const w = new FuturesMarketTruthWindow('BTCUSDT', T);
+      const bids = alias ? [['99.0', '3.0'], ['100.0', '2.000']] : [['100', '2'], ['99', '3']];
+      w.depth(depth(100, T + 40), T + 40);
+      w.snapshot(snap(T + 100, { bids }), T + 100);
+      w.depth(depth(101, T + 200), T + 200);
+      w.trade(trade(1, T + 1_100, { q: changed ? '7' : '2' }), T + 1_100);
+      w.trade(trade(2, T + 2_100, { p: '99', q: '2' }), T + 2_100);
+      w.trade(trade(3, T + 2_200, { p: '100', q: '3' }), T + 2_200);
+      w.trade(trade(4, T + 3_200, { p: '101', q: '2', m: true }), T + 3_200);
+      w.depth(depth(102, T + 4_200), T + 4_200);
+      w.trade(trade(5, T + 5_100), T + 5_100);
+      return w.finish(T + 6_300);
+    }
+    const result = observe();
+    const signal = projectOrderFlowEvidence('BTCUSDT', result, T + 6_300);
+    expect(signal).toMatchObject({
+      skillId: 'S51', status: 'READY', venueId: 'binance-usdm', stance: 'ABSTAIN', financialAuthority: false,
+      observedAt: T + 6_300, expiresAt: T + 7_200,
+      integrity: { sequenceVerified: true, oldestSourceAt: T + 4_200, coverage: 1, coveredSeconds: 2, finalizedSeconds: 2,
+        sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      features: { deltaBaseFp: '3000000000', sampleCvd: [
+        { startMs: T + 2_000, endMs: T + 3_000, cumulativeDeltaFp: '5000000000' },
+        { startMs: T + 3_000, endMs: T + 4_000, cumulativeDeltaFp: '3000000000' },
+      ], valueArea: { lowPriceFp: '99000000000', highPriceFp: '100000000000' } },
+    });
+    expect(projectOrderFlowEvidence('BTCUSDT', observe(true), T + 6_300)).toEqual(signal);
+    const changed = projectOrderFlowEvidence('BTCUSDT', observe(false, true), T + 6_300);
+    expect(changed.features).toEqual(signal.features);
+    expect(changed.integrity.sourceDigest).not.toBe(signal.integrity.sourceDigest);
+    expect(projectOrderFlowEvidence('BTCUSDT', result, T + 7_200)).toMatchObject({ status: 'STALE', features: null });
+    expect(projectOrderFlowEvidence('BTCUSDT', result, T + 6_299)).toMatchObject({ status: 'STALE', features: null });
+    expect(projectOrderFlowEvidence('ETHUSDT', result, T + 6_300)).toMatchObject({ status: 'UNAVAILABLE', features: null });
+  });
+  it('reports conservative coverage and abstains when a finalized second has no independently observed prints', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 1_100), T + 1_100);
+    w.trade(trade(2, T + 2_100), T + 2_100);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(3, T + 5_100), T + 5_100);
+    expect(projectOrderFlowEvidence('BTCUSDT', w.finish(T + 6_300), T + 6_300)).toMatchObject({
+      status: 'WARMING_UP', stance: 'ABSTAIN', reasons: ['INCOMPLETE_FINALIZED_COVERAGE'],
+      integrity: { coverage: 0.5, coveredSeconds: 1, finalizedSeconds: 2 },
+      features: { sampleCvd: null, valueArea: null },
+    });
+    w.depth(depth(104, T + 6_400), T + 6_400);
+    expect(projectOrderFlowEvidence('BTCUSDT', w.finish(T + 6_400), T + 6_400)).toMatchObject({
+      status: 'GAP', reasons: ['DEPTH_SEQUENCE_GAP'], stance: 'ABSTAIN', features: null,
+      integrity: { sequenceVerified: false, coverage: 0, sourceDigest: null },
+    });
+  });
+  it('excludes the unanchored first trade bucket even when a trade arrived on its opening millisecond', () => {
+    const w = bridged();
+    w.trade(trade(500, T + 1_000, { q: '1000' }), T + 1_000);
+    w.trade(trade(501, T + 2_100, { q: '1' }), T + 2_100);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(502, T + 5_100), T + 5_100);
+    const sample = w.finish(T + 5_500);
+    expect(sample.evidence?.bars.map(bar => bar.startMs)).toEqual([T + 2_000]);
+    expect(projectOrderFlowEvidence('BTCUSDT', sample, T + 5_500)).toMatchObject({
+      status: 'READY', integrity: { coveredSeconds: 1, finalizedSeconds: 1 },
+      features: { deltaBaseFp: '1000000000' },
+    });
   });
   it('publishes only matched depth levels and leaves flow unavailable without a complete finalized second', () => {
     const w = bridged();

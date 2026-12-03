@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePrivy } from '@privy-io/react-auth';
 import { PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
+import { WalletAccess } from './privy/WalletAccess';
 import { requirePrivyLogout, completePrivyLogout } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { api, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
+import { api, ApiError, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
 import { ErrorLine } from './ui';
 import { JoeDrawer } from './pages/Joe';
 import * as P from './pages';
@@ -32,21 +33,28 @@ export default function ProtectedApp() {
         throw new Error('Privy configuration is unavailable on this MIA server');
       authInfo.mode = raw.mode;
       setAuth(raw as AuthReply); setError(null);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Authentication service unavailable'); setAuth(null); }
+    } catch (e) {
+      // A 503 carries a human-readable reason (the Vercel runtime gate explains that the backend is not certified on
+      // this deployment). Show it; fall back to a generic outage text only when the server gave no reason.
+      setError(e instanceof ApiError && e.status === 503
+        ? (e.message && e.message !== 'HTTP 503' ? e.message : 'The MIA sign-in service is temporarily unavailable.')
+        : e instanceof Error ? e.message : 'Authentication service unavailable');
+      setAuth(null);
+    }
   }, []);
   useEffect(() => { void load(); const f = () => setAuth(a => a ? { ...a, authenticated: false } : a);
     window.addEventListener('mia:unauthorized', f); return () => window.removeEventListener('mia:unauthorized', f); }, [load]);
   useEffect(() => { if (auth?.authenticated) connectStream(); else disconnectStream(); }, [auth?.authenticated]);
-  if (error) return <AccessScreen><section className="mia-wallet-card" role="alert">
-    <h1>Unable to connect to MIA</h1><p>{error}</p>
-    <button className="primary mia-wallet-button" onClick={() => void load()}>Try again</button>
-  </section></AccessScreen>;
-  if (!auth) return <AccessScreen><div className="mia-wallet-card" role="status">Connecting to MIA…</div></AccessScreen>;
+  if (error) return <WalletAccess title="Unable to connect to MIA" role="alert">
+    <p>{error}</p>
+    <button className="primary mia-wallet-button" onClick={() => { setError(null); void load(); }}>Try again</button>
+    <a href="/">Back to the MIA home page</a>
+  </WalletAccess>;
+  if (!auth) return <WalletAccess title="Connecting to MIA…" role="status" />;
   if (auth.mode === 'privy') {
-    if (!auth.privy?.enabled || !auth.privy.appId) return <AccessScreen>
-      <section className="mia-wallet-card" role="alert"><h1>Privy setup required</h1>
-        <p>MIA wallet sign-in is not configured. The server administrator must set MIA_PRIVY_APP_ID and MIA_PRIVY_OWNER_ID.</p>
-        </section></AccessScreen>;
+    if (!auth.privy?.enabled || !auth.privy.appId) return <WalletAccess title="Privy setup required" role="alert">
+      <p>MIA wallet sign-in is not configured. The server administrator must set MIA_PRIVY_APP_ID and MIA_PRIVY_OWNER_ID.</p>
+    </WalletAccess>;
     return <PrivyShell appId={auth.privy.appId}><PrivyOwnerApp auth={auth} load={load} /></PrivyShell>;
   }
   // Historical passphrase forms exist only in explicit OFFLINE recovery and test mode.

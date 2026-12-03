@@ -128,9 +128,9 @@ earlier binding. The rehearsal has no endpoint to change the owner or the Privy 
 The real source backup has schema 6 and needs a verified mapping before hosted use. Approved durable rate limiting,
 least-privilege grants, exact-origin Privy verification and actual owner sign-in remain release work. The rehearsal
 uses synthetic identities and leaves the production API gate in place.
-The owner approved Neon Free for a separate rehearsal database. Vercel requires acceptance of the integration's
-Marketplace terms before provisioning. `miaai-mocha.vercel.app` serves the static wallet interface directly while
-Cloudflare DNS cutover is pending.
+Vercel Marketplace provisioned the owner-approved Neon Free database `miaai-auth-rehearsal`. It is isolated from
+production and preview. `miaai-mocha.vercel.app` serves the static wallet interface directly while Cloudflare DNS
+cutover is pending.
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
@@ -171,8 +171,38 @@ against the existing packages, not new systems. Status at `d339476`+:
 | PH25-PH32 website, API, Privy, security | interface N82-N89 | V29 v44 source still not supplied |
 | PH33-PH40 Vercel, PostgreSQL, Cloudflare, release | IN/R packages, owner decisions | one `miaai` project building; `/api` fail-closed; DNS and provider pending owner |
 
+**TITAN Phase 15A (Codex V1, stacked on `ad9c5c6`):** 14 source briefs reconciled in
+[BRAINOS_SPEC_TRACEABILITY.md](BRAINOS_SPEC_TRACEABILITY.md#titan-phase-15a--independent-foundation-and-supervision-verification).
+Use the existing PostgreSQL 16 rehearsal and exact-revision gate for settlement fault verification
+(T07/T37/T40); harden canonical watchdog gap detection (T39/T85/T86) and inert Vercel API boundary
+tests (T77/T81/T91/T92). Gate 1/2/3 remain incomplete: no production financial switch, new command
+database, alternate auth, external delivery, Vercel runtime unlock or shorter soak. F1/F2 and R1/R2
+remain Claude-owned; Phase 15B development deferred pending the gate prerequisites. No merge until
+independent review and passing exact-revision full gate.
+
+**NEXUS FLOW (Phase 15) research increment**
+
+GitHub's comparison confirms `ad9c5c6` contains all commits from #148 and is 11 commits ahead. This stack starts at
+`ad9c5c6` and extends the existing DEEP sampler and `/api/choice/dual/status` read path. The 100-worker registry, the
+Risk Governor, OMS, FAST research, and the PostgreSQL writer and runtime assignments retain their existing owners.
+
+| Packages | Evidence and remaining work |
+|---|---|
+| OF04–OF06 | The existing bounded sampler normalizes prices and quantities, rejects sequence gaps and repeated aggregates, and expires evidence three seconds after the older of the last trade and depth transaction times. S51 reports gaps and strips expired values. |
+| OF07–OF09, OF11 | S51 exposes fixed-point delta, a sample-anchored CVD series, footprint, POC, the 70% value area and existing displayed depth measures. Coverage is the share of eligible finalized one-second buckets with verified prints. Both partial edges are excluded. Session CVD and event-level OFI remain open. |
+| OF13, OF18, OF29 | The deterministic Futures S51 skill appends to S01–S50 with a degraded manifest status. Individual usable samples may be ready for research and always abstain from a directional stance. The existing DEEP view displays scope, expiry, coverage and the sample features. |
+| OF01–OF03, OF10, OF12, OF14–OF17, OF19–OF28, OF30 | Continuous capture, recovery and durable replay are prerequisites for validated hypotheses, worker and QCI integration, execution research and unattended PAPER qualification. PH07, R1/R2, independent hosted protection, and prospective certification remain open. |
+
+The source digest hashes accepted normalized snapshot, depth-diff, and aggregate-trade records with exchange and
+receive times, scoped to instrument and sample start. Tests replay fixtures through the sampler. No prospective
+market or session evidence was collected in this increment.
+
+Independent AEGIS review found two medium data-integrity issues and no high findings. The first aggregate bucket
+now requires an earlier sequence anchor to count toward coverage, so the sampler drops that unanchored bucket.
+The S51 availability timestamp now records sample completion. The older source timestamp controls expiry.
+
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
-order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
+liquidity condition workers count as predictive support;
 a persistently late protection pass keeps entries blocked; transient
 DEADLINE still counts toward quarantine.
 
@@ -197,6 +227,13 @@ not retired. Target records (Cloudflare zone `miaai.trade`, proxy off): `www` CN
 to `www`). Pending: the Cloudflare connector lacks DNS edit permission, so the owner applies it or re-grants access.
 The owner also asked to delete the duplicate Vercel `naokiri`/`naokiri-server` projects (dashboard confirmation
 required) and the Cloudflare Workers `naokiri` project.
+
+**Domain and wallet handoff, 2026-12-03.** Vercel's Git integration was disconnected from `naokiri` and
+`naokiri-server` after confirming both held only their generated Vercel domains (evidence: their last Git deployments
+are for `a5202ce` around 09:00 UTC; the later pushes `ea8a2ec` and `a78c027` created none). `miaai` stays connected and
+owns both custom names. The wallet screen restores the compact MIA secure access card from the contemporaneous
+Railway-era source at `a39ddaa`. The existing Privy modal and server session exchange are reused. The same card
+reports unavailable service when the Vercel API gate returns HTTP 503. This UI update does not bypass that gate.
 
 ## 8. Owner decisions required
 

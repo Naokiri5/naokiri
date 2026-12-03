@@ -733,3 +733,50 @@ Inspection started at `4bfce4d`. PR #147 initially used `41c3d18` as its base, i
 | RFX-02 | IMPLEMENTED · Runtime and portfolio integration | `4bfce4d`, `ops/integrity.ts`. The same fill-price mutation that failed G05 left takeover and periodic integrity green because only aggregate ledger reconciliation ran. | Reuse the existing order and position evidence queries in one snapshot. An orphan fill or unverified open exposure prevents takeover. A price discrepancy on fully reconciled closed exposure pauses entries and allows verified protection to run. `ops-lease-hardening.test.ts` covers PAPER fills, missing rows, restart checks and the runtime latch. |
 | RFX-03 | IMPLEMENTED · Test engineering | `41c3d18`, `brainos-paper-flow.test.ts`. The loaded-runner WAL fixture could hit the real QCI commit deadline. A retried receipt used a different consensus ID from the decision fixture. | Hold the test monotonic clock steady during the WAL case's synthetic decision setup. Keep the real SQLite reopen and reconciliation assertions and the persisted DITAS context. `qci.test.ts` separately verifies that an over-budget commit grants no authority. |
 | RFX-04 | IMPLEMENTED · Evidence QA | `4bfce4d`, `qa/gates.ts`. Five inert-preview and watchdog tests ran in P0 without being required by the evidence manifest. | Pin those exact assertion names and the new integrity regressions in the existing inventory. `p0-evidence.test.ts` rejects matching, rehashed omissions across every seed. The verifier and same-run CI reports tie results to the tested revision. |
+
+## TITAN Phase 15A — independent foundation and supervision verification
+
+Baseline: `ad9c5c65471b3bf2b0be7f8471b1d4656cfd3cc7`, stacked against PR #140.
+Fourteen owner-supplied briefs were reviewed against the actual repository, not
+imported as replacement architecture. Existing AEGIS-100, Project ONE and
+PHOENIX ownership govern. Phase 15B is deferred until the applicable foundation
+and runtime gates and the canonical prospective PAPER qualification pass.
+
+| Provided brief | Canonical integration and disposition |
+|---|---|
+| TITAN unified foundation audit | REUSE staged Phase 15A/15B and hard gate order. Reject a new persistent Railway host under ADR-INFRA-001; qualify durable runtime on the approved Vercel topology. |
+| Master Claude/Codex Phase 15A execution | REUSE partition: Claude F1/F2/R1/R2; Codex V1. No production writer, migration or session consumer changes from this draft. |
+| Gate 1/2 exact verification contract | WIRE independently faulted actual rehearsal settlement and lease behavior into existing `server/test/postgres-distributed.test.ts`; remaining capabilities require their real implementations. |
+| Gate 1 PITR drill and T07/T37/T66 scaffolds | Reuse canonical PG16 tests and restore/import runbook. A canary physical backup alone cannot prove migrated MIA state; real PITR and destination reconciliation remain unverified. |
+| Gate 2 T40 chaos skeleton and aggregation | WIRE actual backend termination, lost ACK/reconciliation and stale-fence verification where existing settlement ports support them. Do not generate placeholder metrics or claim all six scenarios passed. |
+| GitHub Actions Gate 1/2 job YAML | REUSE `.github/workflows/ci.yml`, `scripts/verify-postgres16.sh`, exact test inventory and SHA/byte-bound report join. No duplicate workflow. |
+| Gate 3 deployment boundary specification | REJECT Railway, unqualified BFF/storage authority and alternate runtime. Existing `web/api/runtime-gate.mjs` stays inert. Test the proposed routes and enforce no additional filesystem API entrypoints before qualification. |
+| Migration 007 and command consumer | REJECT duplicate physical schema, unscoped INSERT/SELECT privileges, terminal-row forgery and completion-before-effects. Future authenticated command dispatch must use canonical session, lease, mandate and financial contracts after R1/R2. Do not allocate a schema version here. |
+| Four thin BFF read routes | DEFER; root API is outside web-rooted Vercel project, proposed auth has unfinished wiring and caller-supplied scope. Existing routes, Privy, CSRF, readiness and `commandStatus.ts` own the interface. |
+| React hook and command center | REUSE truthful queued-versus-completed principle; DEFER alternative client and view until backend is qualified and approved V29 source supplied. Keep existing Run Session / Close Session owner interface; no pause/resume/clear-halt authority or browser-stored bearer. |
+| React unit test brief | REUSE state/terminal-result requirements later against actual canonical client; no new RTL/jsdom dependency or fake BFF. |
+| Gate 3 Vitest security and watchdog suite | WIRE supervision verification at current signed pull protocol; BFF role isolation/consumer tests require actual qualified implementation. Reject claim that a trigger enforces immutability against a database superuser. |
+| Kernel watchdog pulse sender and 72h soak | REFINE existing `watchdogIncident.ts` and `infra/sentinel-worker`; no competing push HMAC/KV protocol. Gap evidence is not consent or protection. REUSE canonical 14-day PAPER and release evidence; do not substitute a 72h or caller-adjustable receipt. |
+| Phase 15B handoff and AEGIS assignments | DEFER nonessential UI/cognition, keep existing NEXUS/PHOENIX and AEGIS register; separate already-open #150 S51 order-flow research and #151 wallet presentation work. |
+
+### T-ID ownership and release boundaries
+
+- T01–T10 (F1/F2), T11–T20 and T66 (R1/R2): Claude retains implementation.
+  V1 independent PG16 fault verification is scoped to synthetic rehearsal, not
+  runtime PostgreSQL financial authority, real venue reconciliation or PITR.
+- T37/T40: rehearse actual existing exit settlement under killed connection,
+  lost acknowledgment after a partial position exit (fully filled exit order; the paper OMS books no partial order fills), sequential only (no concurrent writers yet), duplicate recovery and stale fence.
+  No external asynchronous order lifecycle or six-scenario completeness claim.
+- T85/T86/T39: independent watchdog supervision tests tighten continuity
+  semantics without changing heartbeat signing, trade permissions or the runtime
+  cycle. No actual external schedule/alert delivery or hosted recovery proof.
+- T77/T81–T83/T91–T95: the proposed backend-for-frontend is blocked; preserve the
+  production refusal and exact-revision 503 observation. No new command, wallet,
+  signer or credentials.
+- T99: genuine prospective qualification remains blocked. Keep existing
+  `PAPER_SOAK_MS` and release gates intact; no synthetic duration/coverage.
+- All other TITAN items retain their NEXUS/PHOENIX existing responsibilities;
+  no new engine or worker registry. Do not infer Phase 15A/15B PASS from this code.
+
+Rollback of this draft is a normal revert: no data/schema migration, provider,
+hosting settings, deployment promotion or financial mutation is introduced.

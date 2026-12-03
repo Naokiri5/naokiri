@@ -58,14 +58,15 @@ const SPECS: readonly Spec[] = [
   ['Leader lease verification','ops/lease.ts','HOT',['runtime_lease'],'READY'],
   ['Audit/evidence record','ditas/memory.ts','WARM',['market_snapshot'],'READY'],
   ['Model promotion review','ditas/calibration.ts','COLD',['holdout_evidence'],'DEGRADED'],
+  ['Order Flow Intelligence','market/orderFlowEvidence.ts','HOT',['binance_usdm_aggregate_trades','binance_usdm_reconstructed_depth'],'DEGRADED'],
 ];
-if (SPECS.length !== 50) throw new Error('BRAINOS_SKILL_MANIFEST_COUNT_MISMATCH');
+if (SPECS.length !== 51) throw new Error('BRAINOS_SKILL_MANIFEST_COUNT_MISMATCH');
 export const BRAIN_SKILLS: readonly BrainSkillContract[] = Object.freeze(SPECS.map((s, i) => {
   const id = 'S' + String(i + 1).padStart(2,'0');
   return Object.freeze({
     id, name: s[0], version: '1.0.0', ownerModule: s[1], lane: s[2],
-    requiredSources: s[3], status: s[4], maxEvidenceAgeMs: s[2] === 'HOT' ? 15_000 : 300_000,
-    supportedMarkets: i >= 5 && i < 10 ? ['FUTURES'] as const :
+    requiredSources: s[3], status: s[4], maxEvidenceAgeMs: id === 'S51' ? 3_000 : s[2] === 'HOT' ? 15_000 : 300_000,
+    supportedMarkets: (i >= 5 && i < 10) || id === 'S51' ? ['FUTURES'] as const :
       i >= 35 && i < 40 ? ['MEMECOIN'] as const : undefined,
     executionClass: 'DETERMINISTIC' as const, financialAuthority: false as const,
   });
