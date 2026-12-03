@@ -118,6 +118,21 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) portfolio marks (increment 4) and risk-policy persistence (PH05) done; risk gate/admission on PG state and bundles open |
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
+| P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry and logout against canonical PostgreSQL rehearsal settings and sessions. | Rehearsal only. Vercel serves the wallet interface and its API remains gated. |
+
+The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
+and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
+binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
+Production identity changes must revoke all sessions atomically under the owner lock, including when restoring an
+earlier binding. The rehearsal has no endpoint to change the owner or the Privy app.
+The real source backup has schema 6 and needs a verified mapping before hosted use. Approved durable rate limiting,
+least-privilege grants, exact-origin Privy verification and actual owner sign-in remain release work. The rehearsal
+uses synthetic identities and leaves the production API gate in place.
+Vercel Marketplace provisioned the owner-approved Neon Free database `miaai-auth-rehearsal`. On `98d3ba5`, a
+synthetic PostgreSQL 18 rehearsal verified sign-in, session lookup and logout across two independent connections,
+non-owner and legacy-cookie refusal, and the audit chain. The synthetic schema, temporary development connection and
+local credential file were removed. Local PostgreSQL 16 verification passed all 12 cases on that revision.
+`miaai-mocha.vercel.app` serves the static wallet interface directly while Cloudflare DNS cutover is pending.
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new

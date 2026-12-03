@@ -4,11 +4,11 @@ import { getSetting, setSetting } from '../core/settings.js';
 import { sha256 } from '../core/util.js';
 import { audit } from '../core/audit.js';
 import { failureGate } from '../core/ratelimit.js';
+import { AuthError, createSessionToken, SESSION_MS } from '../security/authSession.js';
 
-export class AuthError extends Error { statusCode: number; constructor(msg: string, code = 401) { super(msg); this.statusCode = code; } }
+export { AuthError } from '../security/authSession.js';
 
 /** Single-owner local authentication. Passphrase hashed with scrypt; sessions stored as SHA-256 of token. */
-const SESSION_MS = 12 * 3600_000;
 export const isSetup = () => !!getSetting<any>('owner', null);
 export function setupOwner(pass: string) {
   if (isSetup()) throw new Error('owner already configured');
@@ -38,7 +38,7 @@ export function login(pass: string, ip: string) {
 /** One established MIA cookie/session table, shared by password recovery and verified Privy owner. */
 export function createSession(ip: string, method: 'passphrase' | 'privy') {
   run('DELETE FROM sessions WHERE expires_at <= ?', Date.now());
-  const token = randomBytes(32).toString('hex');
+  const token = createSessionToken();
   run('INSERT INTO sessions(token_hash, created_at, expires_at) VALUES (?,?,?)',
     sha256(token), Date.now(), Date.now() + SESSION_MS);
   audit('owner', 'auth.login', { ip, method });
