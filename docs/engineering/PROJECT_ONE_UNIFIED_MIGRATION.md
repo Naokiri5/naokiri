@@ -135,6 +135,15 @@ DEADLINE still counts toward quarantine.
 **Blocked on the owner:** hosted PostgreSQL provider/plan; continuous protection runtime (Vercel Daemons plan or
 supervised PAPER window); `MIA_BACKUP_KEY` and encrypted `/data` snapshot; DNS/Privy origin/promotion at cutover.
 
+**Owner decision 2026-12-03 (DNS):** the owner directed `www.miaai.trade` to be pointed at the Vercel `miaai`
+project now, accepting that login, portfolio and trading (`/api`, fail-closed 503) are unavailable there until the
+PostgreSQL migration and runtime gates pass. Railway keeps running untouched as the fallback; its data and volume are
+not retired. Target records (Cloudflare zone `miaai.trade`, proxy off): `www` CNAME `e0ddf2ba72653c14.vercel-dns-017.com`
+(was CNAME `5jifdlfl.up.railway.app`); apex `miaai.trade` A `216.198.79.1` and `64.29.17.1` (Vercel redirects the apex
+to `www`). Pending: the Cloudflare connector lacks DNS edit permission, so the owner applies it or re-grants access.
+The owner also asked to delete the duplicate Vercel `naokiri`/`naokiri-server` projects (dashboard confirmation
+required) and the Cloudflare Workers `naokiri` project.
+
 ## 8. Owner decisions required
 
 1. Approve a PostgreSQL 16+ provider (Vercel Marketplace or other) and plan; none is provisioned.
