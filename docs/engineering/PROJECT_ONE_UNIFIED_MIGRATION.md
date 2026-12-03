@@ -139,6 +139,18 @@ URL. Codex: rebase any new stacked work on the current #140 head; `exec/oms.ts`,
 **AEGIS-100 (owner, 2026-12-03):** every stacked PR from either agent passes the division reviews and full gate in
 [`AEGIS_100_PROTOCOL.md`](AEGIS_100_PROTOCOL.md) before it lands in #140. #148 is superseded by #140 and can be closed.
 
+**AEGIS-100 integration of Codex #150, #151, #152 (2026-12-03).** Test-merged into #140 at `919b074` (#152),
+`1e2d31f` (#151) and `457988c` (#150). Review fixes landed at `e2bd338`, `04ba64d` and `2512075`. Full gate on
+`2512075`: typecheck, `npm test` (1946 passed, 15 skipped), build, `verify:infrastructure`, `scan:secrets` and
+`test:e2e` (78 passed) all exit 0. Independent division reviews found no HIGH findings. None of the three PRs adds a
+financial writer, trading authority, Railway dependency or live path.
+
+| PR | Fixed in #140 | Open for Codex (LOW unless marked) |
+|---|---|---|
+| #150 S51 order flow | Cadence wording (M1 text); "not a continuous order book" and "no executable liquidity" disclaimers (L1); AST test keeping qci/decision/risk/exec/portfolio off S51 code (L2 guard); malformed fixed-point input returns UNAVAILABLE `PROJECTION_ERROR` (L5) | MEDIUM M1: push a refresh over the existing SSE topics when a sample completes, and measure how often READY is observed (do not lengthen expiry); L2: rename or document per-sample READY vs the DEGRADED manifest; L3: quiet seconds reported as missing data; L4: source digest is an in-process consistency key, not audit provenance; L6: web rebuilds the instrument ID (legacy `research.deep` rows lack `instrumentId`); L7: S51 special cases in `cognitive/registry.ts` |
+| #151 wallet access | 503 shows the runtime-gate message and e2e uses the real gate body (M1); home link restored on the mark (L1); Vercel disconnection evidence (L3); e2e locator uses the exact link name | L2: focus moves to body after "Try again"; L4: check eyebrow contrast in both themes |
+| #152 TITAN 15A | T37/T40 wording no longer implies partial-fill coverage (L3) | MEDIUM M1: two writers racing one exit on separate PG16 backends; T40 does not count as passed until it exists. L1: backend death during an in-flight COMMIT is untested. L2: price fixture ignores the DB clock. L4: write down the watchdog cron cadence beside the 120 s limit. L5: shared-describe `freshDb` and the weak quantity assertion. INFO: durable exit-intent key before any F2 writer cutover |
+
 **Project PHOENIX (owner, 2026-12-03) PH-ID map.** PHOENIX packages PH01-PH40 are completion assignments tracked
 against the existing packages, not new systems. Status at `d339476`+:
 
