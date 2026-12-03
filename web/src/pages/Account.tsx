@@ -1,8 +1,13 @@
+import { SectionIndex } from '../components/SectionIndex';
+import { useWorkspacePreferences } from '../workspacePreferences';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, authInfo, fmt, useApi } from '../api';
 import { ConnectedWallets } from '../privy/WalletLogin';
 import { Action, Badge, Card, Empty, ErrorLine, Page, Tabs } from '../ui';
 import { StepUp } from './Trading';
+import { Icon, type IconName } from '../brand';
+import { useMiaTheme } from '../theme';
 
 export function Wallet() {
   const { data, error, reload } = useApi('/api/wallet');
@@ -80,27 +85,91 @@ export function QA() {
   </Page>;
 }
 
+const settingsSections: { title: string; detail: string; to: string; icon: IconName }[] = [
+  { title: 'General', detail: 'Theme, timezone, and display', to: '#appearance', icon: 'sun' },
+  { title: 'Trading', detail: 'Paper capital and execution permissions', to: '/autopilot', icon: 'compass' },
+  { title: 'Risk', detail: 'Limits, incidents, and protection', to: '/risk', icon: 'shield' },
+  { title: 'Intelligence', detail: 'Assistant model and tools', to: '#assistant-settings', icon: 'spark' },
+  { title: 'Strategies', detail: 'Backtests and approved strategies', to: '/lab', icon: 'layers' },
+  { title: 'Connections', detail: 'Market feeds and provider health', to: '/connections', icon: 'network' },
+  { title: 'Memory and evidence', detail: 'Recorded decisions and outcomes', to: '/ditas', icon: 'chart' },
+  { title: 'System', detail: 'Diagnostics and release gates', to: '/qa', icon: 'settings' },
+];
+
+const settingsIndex = [
+  { id: 'settings-workspace', label: 'Workspace' }, { id: 'appearance', label: 'Appearance' },
+  { id: 'settings-security', label: 'Security' }, { id: 'settings-notifications', label: 'Notifications' },
+  { id: 'settings-timezone', label: 'Timezone' }, { id: 'assistant-settings', label: 'Trader Joe' },
+  { id: 'settings-guardian', label: 'Guardian' },
+] as const;
+
+function GuardianEvidence() {
+  const { data, error, loading, reload } = useApi<{ gates: { id: string; status: string }[] }>('/api/qa');
+  const gates = !error && Array.isArray(data?.gates) ? data.gates : [];
+  const passing = gates.filter(gate => gate.status === 'PASS').length;
+  return <Card id="settings-guardian" title="Guardian · Release evidence">
+    {gates.length ? <div className="mia-guardian-progress">
+      <div className="row between"><strong>{passing} of {gates.length} gates passed</strong><Badge v={passing === gates.length ? 'Evidence recorded' : 'Unresolved gates'} tone="b-neutral" /></div>
+      <progress value={passing} max={gates.length} aria-label="Release gates passed" />
+    </div> : <p className="muted">{error ? 'Release evidence unavailable.' : 'Waiting for release evidence.'}</p>}
+    <p className="hint">Evidence only. This progress does not authorize live execution or change security settings.</p>
+    <div className="row"><Link to="/qa">Review release gates and audit log</Link><button type="button" className="sm" disabled={loading} onClick={() => void reload()}>Refresh evidence</button></div>
+  </Card>;
+}
+
 export function Settings() {
   const { data, error, reload } = useApi('/api/settings');
   const [pw, setPw] = useState({ current: '', next: '' }); const [tz, setTz] = useState<number | null>(null); const [prefs, setPrefs] = useState<any>(null);
+  const [search, setSearch] = useState('');
+  const [theme, toggleTheme] = useMiaTheme();
+  const { preferences, update, deviceReducedMotion, persisted } = useWorkspacePreferences();
   const p = prefs ?? data?.notifyPrefs;
-  return <Page title="Settings" sub="Security, notifications, display and assistant configuration. Risk limits live in the Risk Center; execution mode in Bot Account.">
+  const filtered = settingsSections.filter(({ title, detail }) => (title + ' ' + detail).toLowerCase().includes(search.trim().toLowerCase()));
+  const settingsLink = ({ title, detail, icon }: (typeof settingsSections)[number]) => <>
+    <span className="mia-settings-icon"><Icon name={icon} size={20} /></span><span><strong>{title}</strong><small>{detail}</small></span><Icon name="chevron" size={16} />
+  </>;
+  return <Page title="Settings" sub="Manage workspace preferences, connections, and operating permissions.">
     <ErrorLine e={error} />
+    <SectionIndex sections={settingsIndex} label="Settings sections" />
+    <Card id="settings-workspace" className="mia-dashboard-section" title="Workspace settings">
+      <label className="mia-settings-search">Find settings<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by name or capability" /></label>
+      <div className="mia-settings-grid">
+        {filtered.map((section) => section.to.startsWith('#')
+          ? <a key={section.to} href={section.to}>{settingsLink(section)}</a>
+          : <Link key={section.to} to={section.to}>{settingsLink(section)}</Link>)}
+      </div>
+      {!filtered.length && <p className="muted" role="status">No matching settings.</p>}
+    </Card>
     <div className="grid g2">
-      <Card title="Security"><div className="col">
+      <div id="appearance" tabIndex={-1}><Card title="Appearance">
+        <div className="row between">
+          <span className="muted">Color theme</span>
+          <div className="mia-segment" role="group" aria-label="Color theme">
+            <button type="button" aria-pressed={theme === 'dark'} onClick={() => { if (theme !== 'dark') toggleTheme(); }}><Icon name="moon" size={15} /> Dark</button>
+            <button type="button" aria-pressed={theme === 'light'} onClick={() => { if (theme !== 'light') toggleTheme(); }}><Icon name="sun" size={15} /> Light</button>
+          </div>
+        </div>
+        <div className="mia-preference-row">
+          <div><strong id="motion-label">Reduce dashboard motion</strong><p className="hint" id="motion-detail">{deviceReducedMotion ? 'Your device requests reduced motion; that preference is always honored.' : 'Reduce decorative animations and render still frames in the 3D studio.'}</p></div>
+          <button type="button" role="switch" className="mia-display-switch" aria-labelledby="motion-label" aria-describedby="motion-detail" aria-checked={preferences.reduceMotion} onClick={() => update('reduceMotion', !preferences.reduceMotion)}><span aria-hidden="true" /></button>
+        </div>
+        <p className="hint">{persisted ? 'Display preferences are saved on this browser only.' : 'Display preferences are active but browser storage is unavailable.'}</p>
+      </Card></div>
+      <Card id="settings-security" title="Security"><div className="col">
         {authInfo.mode === 'passphrase' ? <>
           <input type="password" placeholder="Current passphrase" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} autoComplete="current-password" />
           <input type="password" placeholder="New passphrase (≥10 chars)" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
           <Action className="primary" label="Change passphrase (signs out all sessions)" run={async () => { await api('/api/settings/password', { body: pw }); window.location.reload(); }} />
         </> : <TwoFactorSetup />}
         <div className="hint">MIA never requests seed phrases or private keys. Secrets and recovery credentials stay on the server. Wallet login does not authorize LIVE trading.</div></div></Card>
-      <Card title="Notifications"><div className="col">{p && <>
+      <Card id="settings-notifications" title="Notifications"><div className="col">{p && <>
         <label className="row">Telegram minimum severity <select value={p.telegramMinSeverity} onChange={(e) => setPrefs({ ...p, telegramMinSeverity: e.target.value })}><option>INFO</option><option>WARNING</option><option>CRITICAL</option></select></label>
         <label className="row">Quiet hours (UTC, critical always delivered) <input type="number" min={0} max={23} style={{ width: 60 }} value={p.quietHoursUtc?.[0] ?? ''} onChange={(e) => setPrefs({ ...p, quietHoursUtc: e.target.value === '' ? null : [Number(e.target.value), p.quietHoursUtc?.[1] ?? 7] })} />–<input type="number" min={0} max={23} style={{ width: 60 }} value={p.quietHoursUtc?.[1] ?? ''} onChange={(e) => setPrefs({ ...p, quietHoursUtc: [p.quietHoursUtc?.[0] ?? 22, Number(e.target.value)] })} /></label>
         <div className="row"><Action className="primary" label="Save" run={async () => { await api('/api/settings/notify', { body: p }); reload(); }} /><Action label="Send test notification" run={() => api('/api/notifications/test', { body: {} })} /></div>
         <div className="hint">Telegram: {data?.telegram.configured ? 'configured' : 'not configured (set TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID on the server)'}</div></>}</div></Card>
-      <Card title="Profit calendar timezone"><div className="row"><select value={tz ?? data?.calendarTzOffsetMin ?? 0} onChange={(e) => setTz(Number(e.target.value))} aria-label="Timezone offset">{Array.from({ length: 27 }, (_, i) => (i - 12) * 60).map((m) => <option key={m} value={m}>UTC{m >= 0 ? '+' : ''}{m / 60}</option>)}</select><Action label="Save" run={async () => { await api('/api/calendar/tz', { body: { offsetMin: tz ?? 0 } }); reload(); }} /></div><div className="hint">Defines the day boundary for daily PnL attribution.</div></Card>
-      <Card title="Trader Joe"><div className="kv"><span>Mode</span><span>{data?.joe.llm ? `Claude API (${data.joe.model})` : 'Command mode — set ANTHROPIC_API_KEY on the server for conversational answers'}</span><span>Tools</span><span className="hint">{data?.joe.tools.join(', ')}</span><span>Authority</span><span className="hint">read, analyze, and risk-reducing pause only</span></div></Card>
+      <Card id="settings-timezone" title="Profit calendar timezone"><div className="row"><select value={tz ?? data?.calendarTzOffsetMin ?? 0} onChange={(e) => setTz(Number(e.target.value))} aria-label="Timezone offset">{Array.from({ length: 27 }, (_, i) => (i - 12) * 60).map((m) => <option key={m} value={m}>UTC{m >= 0 ? '+' : ''}{m / 60}</option>)}</select><Action label="Save" run={async () => { await api('/api/calendar/tz', { body: { offsetMin: tz ?? 0 } }); reload(); }} /></div><div className="hint">Defines the day boundary for daily PnL attribution.</div></Card>
+      <div id="assistant-settings" tabIndex={-1}><Card title="Trader Joe"><div className="kv"><span>Mode</span><span>{data ? data.joe.llm ? `Claude API (${data.joe.model})` : 'Command mode' : 'Awaiting settings'}</span><span>Tools</span><span className="hint">{data?.joe.tools.join(', ')}</span><span>Authority</span><span className="hint">Read stored evidence; explicit owner pause only</span></div></Card></div>
+      <GuardianEvidence />
     </div>
   </Page>;
 }

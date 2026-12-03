@@ -6,7 +6,7 @@ import { deriveStatus, type RibbonModel, type ShellDto } from './status';
 export interface ShellState { data: ShellDto | null; requestedAt: number | null; error: string | null; reload: () => void }
 
 /** Ticks once a second inside the component that uses it, so ages advance without re-rendering the whole shell. */
-function useRibbon(shell: ShellState): RibbonModel {
+export function useRibbon(shell: ShellState): RibbonModel {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => { const t = window.setInterval(() => setNow(performance.now()), 1000); return () => clearInterval(t); }, []);
   return deriveStatus({ shell: shell.data, requestedAt: shell.requestedAt, error: shell.error, streamConnected: streamState.connected, now });
@@ -29,6 +29,6 @@ export function StatusRibbon({ shell }: { shell: ShellState }) {
 export function StaleBanner({ shell }: { shell: ShellState }) {
   const model = useRibbon(shell);
   if (!model.stale) return null;
-  return <div className="banner stale"><span role="alert">⚠ Lost contact with the MIA server. Everything on screen may be out of date until the link recovers.</span>
+  return <div className="banner stale"><span role="alert">Lost contact with the MIA server. Everything on screen may be out of date until the link recovers.</span>
     <span>Status last confirmed {model.lastConfirmedAgo ? `${model.lastConfirmedAgo} ago` : 'never'}.</span></div>;
 }
