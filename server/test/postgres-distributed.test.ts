@@ -119,15 +119,16 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       await a('BEGIN'); changing = true;
       await a(`UPDATE ${settings} SET value=$1, updated_at=$2 WHERE key='privy_link'`, [JSON.stringify(successor), successor.linkedAt]);
       await a(`DELETE FROM ${sessionTable}`); // Canonical rebind revokes all sessions under the same lock.
-      const lockRequested = Promise.withResolvers<void>();
+      let reportLockRequest!: () => void;
+      const lockRequested = new Promise<void>(resolve => { reportLockRequest = resolve; });
       const observed: PgQuery = (sql, params) => {
         const result = b(sql, params);
-        if (sql.includes("key='privy_link' FOR UPDATE")) lockRequested.resolve();
+        if (sql.includes("key='privy_link' FOR UPDATE")) reportLockRequest();
         return result;
       };
       const racing = new PostgresPrivySessions(new PostgresRehearsalSession(observed, schema));
       const rejected = expect(racing.signIn(oldProof)).rejects.toMatchObject({ statusCode: 401 });
-      await lockRequested.promise;
+      await lockRequested;
       await a('COMMIT'); changing = false;
 
       await rejected;
