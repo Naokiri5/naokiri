@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { fmt, useApi } from '../api';
 import { Icon } from '../brand';
-import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample } from '../orderFlowEvidence';
+import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample, type OrderFlowSkill } from '../orderFlowEvidence';
 import { Badge, Card, Empty, ErrorLine, Freshness } from '../ui';
 import type { Mind } from './AutopilotSession';
 import { CandleChart, type MarketCandle, type MarketPriceLevel } from './Markets';
@@ -77,7 +77,8 @@ type DeepResult = {
     requiredMissing: readonly string[];
   } | null;
 };
-type DeepStatus = { symbol: string | null; stale: boolean; error: string | null; result: DeepResult | null; marketTruth?: OrderFlowSample | null };
+type DeepStatus = { symbol: string | null; stale: boolean; error: string | null; result: DeepResult | null;
+  marketTruth?: OrderFlowSample | null; orderFlow?: OrderFlowSkill | null };
 type DeepInstrument = DeepStatus & { instrumentId: string; symbol: string };
 type ResearchSnapshot = {
   asOf?: number;
@@ -136,8 +137,8 @@ function DeepEvidence({ result }: { result: DeepResult }) {
   </div>;
 }
 
-function OrderFlowEvidence({ sample, symbol, serverAsOf, requestedAt }: {
-  sample: OrderFlowSample | null | undefined; symbol: string | null | undefined;
+function OrderFlowEvidence({ sample, skill, symbol, serverAsOf, requestedAt }: {
+  sample: OrderFlowSample | null | undefined; skill: OrderFlowSkill | null | undefined; symbol: string | null | undefined;
   serverAsOf: number | undefined; requestedAt: number | null;
 }) {
   const [, expire] = useState(0);
@@ -147,10 +148,21 @@ function OrderFlowEvidence({ sample, symbol, serverAsOf, requestedAt }: {
     const timer = window.setTimeout(() => expire(value => value + 1), Math.max(1, Math.ceil(remaining)));
     return () => window.clearTimeout(timer);
   }, [remaining, sample, symbol, serverAsOf, requestedAt]);
-  const evidence = remaining > 0 ? sample?.evidence : null;
+  const matchingSkill = skill?.skillId === 'S51' && skill.instrumentId === 'futures:binance-usdm:' + symbol &&
+    skill.financialAuthority === false && skill.stance === 'ABSTAIN' ? skill : null;
+  const currentSkill = remaining > 0 && matchingSkill?.expiresAt === sample?.expiresAt &&
+    matchingSkill?.integrity.sourceDigest && matchingSkill.integrity.sourceDigest === sample?.evidence?.sourceDigest ? matchingSkill : null;
+  const evidence = remaining > 0 && (!skill || currentSkill) ? sample?.evidence : null;
+  const sampleCvd = currentSkill?.features?.sampleCvd;
+  const valueArea = currentSkill?.features?.valueArea;
+  const expired = matchingSkill?.status === 'STALE' ||
+    (sample?.symbol === symbol && sample?.status === 'OBSERVED' && remaining <= 0);
+  const status = currentSkill?.status === 'WARMING_UP' ? 'Incomplete sample' : evidence ? 'Observed sample' :
+    matchingSkill?.status === 'GAP' ? 'Feed gap' : expired ? 'Expired' : 'Unavailable';
   return <div className="col mia-research-detail" role="region" aria-label="DEEP order-flow sample">
-    <div className="row between"><strong>Order flow · USD-M research</strong><Badge v={evidence ? 'Observed sample' : 'Unavailable'} /></div>
-    {!evidence ? <div className="hint">Awaiting a fresh bounded stream sample. Observations expire after at most three seconds; this is not a continuous order book.</div> : <>
+    <div className="row between"><strong>S51 Order Flow Intelligence</strong><Badge v={status} /></div>
+    {!evidence ? <div className="hint">{matchingSkill?.status === 'GAP' ? 'Feed sequence interrupted. ' : ''}
+      Awaiting a fresh Binance USD-M sample. Observations expire within three seconds.</div> : <>
       <dl className="mia-facts">
         <dt>Tracked depth</dt><dd>{evidence.depth.bidLevels} bids / {evidence.depth.askLevels} asks · closest matched levels</dd>
         <dt>Bid / ask displayed base size</dt><dd>{formatFlowFixed(evidence.depth.bidBaseFp)} / {formatFlowFixed(evidence.depth.askBaseFp)}</dd>
@@ -160,11 +172,20 @@ function OrderFlowEvidence({ sample, symbol, serverAsOf, requestedAt }: {
       </dl>
       {evidence.flow ? <>
         <dl className="mia-facts">
-          <dt>Finalized coverage</dt><dd>{evidence.flow.coveredSeconds} observed seconds · {evidence.flow.aggregatePrints} aggregate prints</dd>
+          <dt>Finalized coverage</dt><dd>{evidence.flow.coveredSeconds}{currentSkill ? ` of ${currentSkill.integrity.finalizedSeconds}` : ''} seconds with prints · {evidence.flow.aggregatePrints} aggregate prints</dd>
           <dt>Buy / sell base volume</dt><dd>{formatFlowFixed(evidence.flow.buyBaseFp)} / {formatFlowFixed(evidence.flow.sellBaseFp)}</dd>
-          <dt>Observed sample delta</dt><dd>{formatFlowFixed(evidence.flow.deltaBaseFp)} base · not session CVD</dd>
+          <dt>Observed sample delta</dt><dd>{formatFlowFixed(evidence.flow.deltaBaseFp)} base</dd>
           <dt>Sample point of control</dt><dd>{formatFlowFixed(evidence.flow.pointOfControlPriceFp)} USDT</dd>
+          {valueArea && <><dt>70% volume value area</dt><dd>{formatFlowFixed(valueArea.lowPriceFp)}–{formatFlowFixed(valueArea.highPriceFp)} USDT</dd></>}
         </dl>
+        {!!sampleCvd?.length && <details><summary>Sample cumulative delta</summary>
+          <div className="tablewrap"><table aria-label="Sample cumulative delta by second">
+            <thead><tr><th>Second ending</th><th className="num">Cumulative delta (base)</th></tr></thead>
+            <tbody>{sampleCvd.map(point => <tr key={point.startMs}>
+              <td>{fmt.time(point.endMs)}</td><td className="num">{formatFlowFixed(point.cumulativeDeltaFp)}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </details>}
         {evidence.flow.profileStatus === 'OBSERVED' && Array.isArray(evidence.flow.levels) ?
           <details><summary>Executed volume at price ({evidence.flow.levels.length} levels)</summary>
             <div className="tablewrap"><table aria-label="Sample executed volume at price">
@@ -176,7 +197,7 @@ function OrderFlowEvidence({ sample, symbol, serverAsOf, requestedAt }: {
             </table></div>
           </details> : <div className="hint">Footprint unavailable: {reasonText(evidence.flow.profileStatus)}. No partial levels are presented.</div>}
       </> : <div className="hint">No completely observed finalized trade seconds in this sample.</div>}
-      <div className="hint">Observed {fmt.time(sample?.observedAt)} · single venue, research only. No executable liquidity or trading approval.</div>
+      <div className="hint">Observed {fmt.time(sample?.observedAt)} · Binance USD-M · Research only{currentSkill && ' · Abstains'}</div>
     </>}
   </div>;
 }
@@ -202,7 +223,7 @@ function FuturesResearch({ research, requestedAt }: { research: ResearchSnapshot
       </select>
     </label> : null}
     {result && matchesMarket && !stale && !row?.error ? <DeepEvidence result={result} /> : <Empty>{status}</Empty>}
-    <OrderFlowEvidence sample={row?.marketTruth} symbol={row?.symbol} serverAsOf={research.asOf} requestedAt={requestedAt} />
+    <OrderFlowEvidence sample={row?.marketTruth} skill={row?.orderFlow} symbol={row?.symbol} serverAsOf={research.asOf} requestedAt={requestedAt} />
   </details>;
 }
 

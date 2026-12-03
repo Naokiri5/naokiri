@@ -192,6 +192,61 @@ test('DEEP switches between instrument evidence without granting execution autho
   }
 });
 
+test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: await page.context().storageState() });
+  await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
+  const view = await context.newPage();
+  let publishSample = false;
+  const sourceDigest = 'e'.repeat(64);
+  const deep = { symbol: 'BTCUSDT', stale: true, error: null, result: null };
+  try {
+    await view.clock.install();
+    await view.route('**/api/choice/dual/status', async (route) => {
+      const now = await view.evaluate(() => Date.now());
+      const expiresAt = now + 2800;
+      const status = { asOf: now, tradingAuthority: false, fast: { stale: true, result: null }, deep };
+      if (!publishSample) return route.fulfill({ json: status });
+      return route.fulfill({ json: { ...status, deep: { ...deep,
+        marketTruth: { symbol: 'BTCUSDT', tradingAuthority: false, source: 'binance-usdm-public-stream-sample',
+          status: 'OBSERVED', observedAt: now - 100, expiresAt,
+          evidence: { sourceDigest,
+            depth: { bidLevels: 1, askLevels: 1, bidBaseFp: '2000000000', askBaseFp: '1000000000',
+              imbalanceBps: 3333, spreadMilliBps: 100, micropriceFp: '100000000000' },
+            flow: { coveredSeconds: 1, aggregatePrints: 2, buyBaseFp: '2000000000', sellBaseFp: '1000000000',
+              deltaBaseFp: '1000000000', pointOfControlPriceFp: '100000000000', profileStatus: 'OBSERVED', levels: [] },
+          },
+        },
+        orderFlow: { skillId: 'S51', instrumentId: 'futures:binance-usdm:BTCUSDT', expiresAt, status: 'READY',
+          stance: 'ABSTAIN', financialAuthority: false, integrity: { sourceDigest, coveredSeconds: 1, finalizedSeconds: 1 },
+          features: { valueArea: { lowPriceFp: '100000000000', highPriceFp: '100000000000' },
+            sampleCvd: [{ startMs: now - 2000, endMs: now - 1000, cumulativeDeltaFp: '1000000000' }] },
+        },
+      } } });
+    });
+    await view.goto('/autopilot');
+    await view.getByRole('button', { name: 'DEEP' }).click();
+    await view.getByText('Perpetual futures research').click();
+    const flow = view.getByRole('region', { name: 'DEEP order-flow sample' });
+    await expect(flow).toContainText('S51 Order Flow Intelligence');
+    await expect(flow).toContainText('Awaiting a fresh Binance USD-M sample');
+    const renderedAt = await view.evaluate(() => Date.now());
+    await view.clock.pauseAt(renderedAt + 500);
+    publishSample = true;
+    await view.clock.fastForward(30_000);
+    await expect(flow).toContainText('1 of 1 seconds with prints');
+    await expect(flow).toContainText('100–100 USDT');
+    await expect(flow).toContainText('Research only · Abstains');
+    await flow.getByText('Sample cumulative delta', { exact: true }).dispatchEvent('click');
+    await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toBeVisible();
+
+    await view.clock.runFor(2801);
+    await expect(flow).toContainText('Expired');
+    await expect(flow).not.toContainText('100–100 USDT');
+    await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toHaveCount(0);
+    await expect(view.locator('.mode')).toHaveText('READ-ONLY');
+  } finally { await context.close(); }
+});
+
 test('server readiness explains the disabled session controls and the Live lock', async () => {
   await page.goto('/app');
   const session = page.getByRole('region', { name: 'Trading session' });

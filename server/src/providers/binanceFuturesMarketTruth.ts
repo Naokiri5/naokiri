@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { TradeBarBuilder, FP_SCALE, DEEP_TRADE_BARS, type TradeEvent } from '../market/tradeBars.js';
 import { ObservedFlowProfile, observedDepth, type ObservedDepth, type ObservedFlow } from '../market/orderFlow.js';
@@ -8,6 +9,7 @@ import { FUTURES_RESEARCH_SYMBOLS, futuresResearchInstrumentId, type FuturesRese
 export const FUTURES_TRUTH_MAX_AGE_MS = 3_000;
 const MAX_LEVELS = 2_500, MAX_FRAME_LEVELS = 1_000, MAX_BUFFERED = 64, MAX_TRADES = 20_000;
 const SAMPLE_MS = 5_500;
+const BAR_MS = 1_000, BAR_LATENESS_MS = 2_000;
 type Level = readonly [bigint, bigint];
 type DepthDiff = { first: number; last: number; previous: number; at: number; txAt: number; receivedAt: number; bids: Level[]; asks: Level[] };
 
@@ -63,6 +65,10 @@ const apply = (side: Map<bigint, bigint>, updates: readonly Level[]) => {
   if (side.size > MAX_LEVELS) throw new Error('DEPTH_LEVEL_LIMIT');
 };
 
+// Hash normalized prices and quantities in numeric price order. Each accepted record is framed by LF.
+const digestLevels = (levels: Iterable<Level>) => [...levels].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  .map(([price, quantity]) => [price.toString(), quantity.toString()]);
+
 export interface FuturesTruthObservation {
   symbol: FuturesResearchSymbol;
   source: 'binance-usdm-public-stream-sample';
@@ -75,6 +81,8 @@ export interface FuturesTruthObservation {
   evidence: null | {
     lastUpdateId: number; depthEvents: number; tradeEvents: number;
     depthAt: number; tradeAt: number;
+    sourceDigest: string;
+    finalizedSeconds: number;
     bestBidFp: string; bestAskFp: string;
     /** Bounded market-observation projections; not actionable or complete depth. */
     depth: ObservedDepth;
@@ -108,12 +116,14 @@ export class FuturesMarketTruthWindow {
   private invalid: string | null = null;
   private readonly bars: TradeBarBuilder;
   private readonly profile = new ObservedFlowProfile();
+  private readonly depthDigest = createHash('sha256');
+  private readonly tradeDigest = createHash('sha256');
 
   constructor(private readonly symbol: FuturesResearchSymbol, private readonly startedAt: number) {
     if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(startedAt) || startedAt <= 0) throw new Error('INVALID_SAMPLE');
     this.clock = startedAt;
     this.bars = new TradeBarBuilder({ ...DEEP_TRADE_BARS, instrumentId: futuresResearchInstrumentId(symbol),
-      baseIntervalMs: 1_000, intervalsMs: [1_000], allowedLatenessMs: 2_000, maxFutureSkewMs: 0,
+      baseIntervalMs: BAR_MS, intervalsMs: [BAR_MS], allowedLatenessMs: BAR_LATENESS_MS, maxFutureSkewMs: 0,
       maxFinalBars: 10, maxTradesPerBaseBar: MAX_TRADES, maxSeenIds: MAX_TRADES });
   }
   get failure() { return this.invalid; }
@@ -146,6 +156,8 @@ export class FuturesMarketTruthWindow {
       const bids = new Map(levels(s.bids, true)), asks = new Map(levels(s.asks, true));
       if (extrema(bids, true) >= extrema(asks, false)) throw new Error('CROSSED_BOOK');
       this.bids = bids; this.asks = asks; this.snapshotId = id;
+      this.depthDigest.update(JSON.stringify(['snapshot', id, at, txAt, now,
+        digestLevels(bids), digestLevels(asks)]) + '\n');
       for (const event of this.buffered) this.applyDepth(event);
       this.buffered = [];
     });
@@ -162,6 +174,8 @@ export class FuturesMarketTruthWindow {
     if (event.txAt < this.startedAt || this.clock - event.txAt > FUTURES_TRUTH_MAX_AGE_MS) throw new Error('STALE_DEPTH');
     apply(this.bids, event.bids); apply(this.asks, event.asks);
     if (extrema(this.bids, true) >= extrema(this.asks, false)) throw new Error('CROSSED_BOOK');
+    this.depthDigest.update(JSON.stringify(['diff', event.first, event.last, event.previous, event.at,
+      event.txAt, event.receivedAt, digestLevels(event.bids), digestLevels(event.asks)]) + '\n');
     this.lastId = event.last; this.depthAt = event.txAt; this.depthEventAt = event.at; this.depthEvents++;
   }
   trade(value: unknown, now: number) {
@@ -180,6 +194,8 @@ export class FuturesMarketTruthWindow {
         eventTimeMs: at, priceFp: exact(row.p), baseQtyFp: exact(row.q), aggressor: row.m ? 'sell' : 'buy', finality: 'final' };
       if (this.bars.ingest(trade, now).status !== 'ACCEPTED') throw new Error('TRADE_BAR_REJECTED');
       this.profile.accept(trade);
+      this.tradeDigest.update(JSON.stringify([id, first, last, eventAt, at, now,
+        trade.priceFp.toString(), trade.baseQtyFp.toString(), trade.aggressor]) + '\n');
       this.lastTradeId = id; this.lastRawTradeId = last;
       if (!this.firstTradeAt) this.firstTradeAt = at;
       this.tradeAt = at; this.tradeEvents++;
@@ -192,8 +208,12 @@ export class FuturesMarketTruthWindow {
         now - this.tradeAt >= FUTURES_TRUTH_MAX_AGE_MS)
       return observation(this.symbol, this.startedAt, now, 'UNAVAILABLE', 'INSUFFICIENT_FRESH_CONTINUITY');
     this.bars.advance(now);
-    const finalized = this.bars.finalBars(1_000).filter(bar =>
-      bar.startMs >= this.firstTradeAt && bar.endMs <= this.tradeAt && bar.trades > 0 && !bar.quality.feedGap &&
+    // The initial aggregate has no preceding sequence anchor. Same-millisecond prints may precede it.
+    const firstBarStart = Math.floor(this.firstTradeAt / BAR_MS) * BAR_MS + BAR_MS;
+    const lastBarEnd = Math.floor(Math.min(this.tradeAt, now - BAR_LATENESS_MS) / BAR_MS) * BAR_MS;
+    const finalizedSeconds = Math.max(0, (lastBarEnd - firstBarStart) / BAR_MS);
+    const finalized = this.bars.finalBars(BAR_MS).filter(bar =>
+      bar.startMs >= firstBarStart && bar.endMs <= lastBarEnd && bar.trades > 0 && !bar.quality.feedGap &&
       !bar.quality.invalidated && bar.quality.provisionalTrades === 0);
     const bars = finalized.map(bar => {
       const sell = bar.baseVolumeFp - bar.buyBaseFp;
@@ -201,9 +221,14 @@ export class FuturesMarketTruthWindow {
         openFp: bar.openFp!.toString(), closeFp: bar.closeFp!.toString(), highFp: bar.highFp!.toString(), lowFp: bar.lowFp!.toString(), vwapFp: bar.vwapFp!.toString(),
         buyBaseFp: bar.buyBaseFp.toString(), sellBaseFp: sell.toString(), deltaBaseFp: (bar.buyBaseFp - sell).toString() };
     });
+    const sourceDigest = createHash('sha256').update(JSON.stringify([
+      'binance-usdm-public-stream-sample/v1', this.symbol, this.startedAt,
+      this.depthDigest.copy().digest('hex'), this.tradeDigest.copy().digest('hex'),
+    ])).digest('hex');
     const result = observation(this.symbol, this.startedAt, now, 'OBSERVED', null, {
       lastUpdateId: this.lastId!, depthEvents: this.depthEvents, tradeEvents: this.tradeEvents, depthAt: this.depthAt,
-      tradeAt: this.tradeAt, bestBidFp: extrema(this.bids, true).toString(), bestAskFp: extrema(this.asks, false).toString(),
+      tradeAt: this.tradeAt, sourceDigest, finalizedSeconds,
+      bestBidFp: extrema(this.bids, true).toString(), bestAskFp: extrema(this.asks, false).toString(),
       depth: observedDepth(this.bids, this.asks), flow: this.profile.project(finalized), bars,
     });
     // Never extend the source lifetime by freezing or publishing the sample.
