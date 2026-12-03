@@ -216,7 +216,8 @@ The owner also asked to delete the duplicate Vercel `naokiri`/`naokiri-server` p
 required) and the Cloudflare Workers `naokiri` project.
 
 **Domain and wallet handoff, 2026-12-03.** Vercel's Git integration was disconnected from `naokiri` and
-`naokiri-server` after confirming both held only their generated Vercel domains. `miaai` stays connected and
+`naokiri-server` after confirming both held only their generated Vercel domains (evidence: their last Git deployments
+are for `a5202ce` around 09:00 UTC; the later pushes `ea8a2ec` and `a78c027` created none). `miaai` stays connected and
 owns both custom names. The wallet screen restores the compact MIA secure access card from the contemporaneous
 Railway-era source at `a39ddaa`. The existing Privy modal and server session exchange are reused. The same card
 reports unavailable service when the Vercel API gate returns HTTP 503. This UI update does not bypass that gate.

@@ -27,12 +27,14 @@ test('the standalone wallet screen reports backend downtime and retries without 
   let calls = 0;
   await page.route('**/api/auth/state', route => {
     calls += 1;
-    return calls === 1 ? route.fulfill({ status: 503, json: { error: 'runtime_not_certified' } }) :
+    // The exact body the Vercel runtime gate (web/api/runtime-gate.mjs) returns for every /api request.
+    return calls === 1 ? route.fulfill({ status: 503, json: { error: 'MIA is not available on this deployment yet: the trading backend has not been certified here.' } }) :
       route.fulfill({ json: state(null) });
   });
   await page.goto('/app/wallet');
   await expect(page.getByText('MIA · Secure access')).toBeVisible();
-  await expect(page.getByRole('alert')).toContainText('The MIA sign-in service is temporarily unavailable.');
+  await expect(page.getByRole('alert')).toContainText('the trading backend has not been certified here');
+  await expect(page.getByRole('link', { name: 'MIA home' })).toHaveAttribute('href', '/');
   await expect(page.getByRole('button', { name: 'Connect wallet with Privy' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Back to the MIA home page' })).toHaveAttribute('href', '/');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);

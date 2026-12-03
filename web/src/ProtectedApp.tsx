@@ -34,8 +34,11 @@ export default function ProtectedApp() {
       authInfo.mode = raw.mode;
       setAuth(raw as AuthReply); setError(null);
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 503 ? 'The MIA sign-in service is temporarily unavailable.' :
-        e instanceof Error ? e.message : 'Authentication service unavailable');
+      // A 503 carries a human-readable reason (the Vercel runtime gate explains that the backend is not certified on
+      // this deployment). Show it; fall back to a generic outage text only when the server gave no reason.
+      setError(e instanceof ApiError && e.status === 503
+        ? (e.message && e.message !== 'HTTP 503' ? e.message : 'The MIA sign-in service is temporarily unavailable.')
+        : e instanceof Error ? e.message : 'Authentication service unavailable');
       setAuth(null);
     }
   }, []);
