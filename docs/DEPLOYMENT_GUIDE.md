@@ -311,6 +311,22 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
   APPROVAL mode, a changed approval policy and owner audit parity are covered. Remaining F2 gaps: caller-supplied
   reconciliation/decision-evidence admission and gate output, and no two-connection concurrency test yet.
 
+#### F1 increment 4: portfolio marks checkpoint (rehearsal only)
+
+- `portfolio/marksContract.ts` holds the pure valuation (`valueOpenPositions`) and day/week/high-water projection
+  (`projectedMarks`) moved unchanged from `portfolio/ledger.ts`; the SQLite ledger and `PostgresPortfolioMarks`
+  (`portfolio/postgresMarks.ts`) both use it. Not wired to the runtime.
+- The PostgreSQL checkpoint takes the settlement lock order (fence, ledger, audit), values open positions only from a
+  caller-supplied executable mark read after the locks, writes nothing when any position cannot be marked, and checks
+  the fence again before `COMMIT`. A mark that is not a finite, positive price counts as missing (in both stores).
+  PostgreSQL is stricter than SQLite on a ledger row whose amount and exact units diverge (the checkpoint fails).
+  Open positions are read in `opened_at, id` order in both stores so float sums are identical.
+- Legacy-checkpoint funding history is ordered by `ts, amount_units` in both stores (PostgreSQL has no `rowid`): rows
+  sharing a timestamp apply withdrawals first, the conservative reference. This changes SQLite only for same-millisecond
+  deposit/withdrawal ties.
+- `test/portfolio-marks-paired.test.ts`: identical marks for cash only, an open position and a legacy checkpoint with a
+  same-timestamp deposit and withdrawal; nothing written for an incomplete valuation, a skewed clock or a lost lease.
+
 #### R1/R2 implementation increment: isolated shared-financial rehearsal
 
 - The incumbent authenticated PAPER allocation route now locks, validates exact cash units and appends the ledger and audit record in one SQLite transaction. Optional UUID `requestId` supports audited matching-intent replay; conflicting reuse is rejected. Unkeyed legacy requests are still accepted as separate new requests (the existing UI does not persist a retry key). An HTTP retry with an uncertain outcome must reuse the original UUID, never create a new one. These are simulated allocations, not Privy wallet movements.

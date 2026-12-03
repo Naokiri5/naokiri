@@ -40,7 +40,7 @@ interface WriterEntry {
 const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'exec/oms.ts': {
     store: 'sqlite', tables: ['orders', 'fills', 'positions', 'paper_bundle_receipts', 'paper_bundle_legs'], via: ['ledger'], pg: null,
-    gap: 'F6.02/F6.05: exit and post-authorization entry settlement have a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); the risk gate and admission on PostgreSQL state, approvals, recorded rejections, bundles and reservation are unported, and there is no single-writer switch.',
+    gap: 'F6.02/F6.05: exit and post-authorization entry settlement have a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); recorded rejections and the owner approval lifecycle are ported too; the risk gate and admission on PostgreSQL state, bundles and reservation are unported, and there is no single-writer switch.',
   },
   'exec/incidents.ts': {
     store: 'sqlite', tables: ['protection_incidents'], pg: 'exec/postgresIncidents.ts',
@@ -52,7 +52,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   },
   'portfolio/ledger.ts': {
     store: 'sqlite', tables: ['ledger_entries'], pg: 'portfolio/postgresAllocation.ts',
-    gap: 'F6.02: PostgreSQL covers owner allocation only; OMS BUY/SELL/FEE entries and settings-held portfolio marks (checkpointPortfolioMarks) are unported.',
+    gap: 'F6.02: PostgreSQL covers owner allocation, the OMS BUY/SELL/FEE entries (exec/postgresSettlement.ts) and the settings-held portfolio marks (portfolio/postgresMarks.ts, shared portfolio/marksContract.ts) for rehearsal only; no single-writer switch.',
   },
   'portfolio/allocation.ts': {
     store: 'sqlite', tables: [], via: ['appendLedgerEntry'], pg: 'portfolio/postgresAllocation.ts',

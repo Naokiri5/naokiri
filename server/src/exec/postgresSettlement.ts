@@ -25,7 +25,7 @@ import type { PgQuery } from '../ops/postgresMigration.js';
 
 /** A request clock may lag the database by the executable quote-age bound, but never run ahead of it. */
 const FUTURE_SKEW_MS = 5_000;
-const requestClockDenial = (at: number, dbNow: number) =>
+export const requestClockDenial = (at: number, dbNow: number) =>
   !Number.isSafeInteger(at) || at - dbNow > FUTURE_SKEW_MS || dbNow - at > QUALITY_LIMITS.maxExecQuoteAgeMs;
 
 /** Same identity scope the SQLite OMS uses for every active-stop mutation. */
@@ -191,7 +191,7 @@ async function postgresBookings(query: PgQuery, since: number): Promise<Booking[
 }
 
 /** Lock order shared by every financial unit after the fence and session: ledger, then audit. */
-async function lockFinancialTables(query: PgQuery) {
+export async function lockFinancialTables(query: PgQuery) {
   await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
   await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
 }

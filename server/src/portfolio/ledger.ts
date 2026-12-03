@@ -7,6 +7,7 @@ import { toUnits, fromUnits, checkedUnits } from './money.js';
 import { setSetting } from '../core/settings.js';
 
 import { PAPER_ACCOUNT } from './accountIdentity.js';
+import { FUNDING_ORDER, marksKey, openQuantities, projectedMarks, valueOpenPositions, type PerformanceMarks, type StressTerms } from './marksContract.js';
 export { PAPER_ACCOUNT } from './accountIdentity.js';
 export type LedgerKind = 'DEPOSIT' | 'WITHDRAW' | 'BUY' | 'SELL' | 'FEE';
 /** Single money write path. Dual-writes the REAL amount as passed and exact integer units; a bad amount throws (rolls back the caller's tx). */
@@ -29,70 +30,38 @@ export const cashBalance = (account = PAPER_ACCOUNT) => fromUnits(cashBalanceUni
 export const totalDeposits = (account = PAPER_ACCOUNT) => fromUnits(sumUnits(" AND kind IN ('DEPOSIT','WITHDRAW')", account));
 
 export interface PositionRow { id: string; account: string; instrument: string; market: string; direction: string; strategy: string; qty: number; entry_price: number; stop_price: number; initial_stop: number; targets: string; status: string; opened_at: number; closed_at: number | null; exit_price: number | null; realized_pnl: number; fees: number; max_hold_ms: number | null; decision_id: string | null; exit_reason: string | null; planned_risk: number; mfe: number; mae: number }
-export const openPositions = (account = PAPER_ACCOUNT) => all<PositionRow>("SELECT * FROM positions WHERE account=? AND status='OPEN' ORDER BY opened_at", account);
+export const openPositions = (account = PAPER_ACCOUNT) => all<PositionRow>("SELECT * FROM positions WHERE account=? AND status='OPEN' ORDER BY opened_at, id", account);
 
 export interface AccountState {
   account: string; cash: number; positionsValue: number; equity: number; unrealizedPnl: number; deposits: number;
   startOfDayEquity: number; startOfWeekEquity: number; highWaterMark: number; dailyPnlPct: number; weeklyPnlPct: number; drawdownPct: number;
   consecutiveLosses: number; openStressLossUsd?: number; openRiskUsd: number; openRiskPct: number; openCount: number; marksMissing: string[]; stopsCrossed: string[]; realizedToday: number;
 }
-const dayKey = (t: number) => new Date(t).toISOString().slice(0, 10);
-const weekKey = (t: number) => { const d = new Date(t); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); };
 
-type StressTerms = { stopFillBufferPct: number; feeRate: number };
 
 function valuePortfolio(account: string, nowTs: number, stress?: StressTerms) {
   const cash = cashBalance(account), deposits = totalDeposits(account), pos = openPositions(account);
-  const quantities = new Map<string, number>();
-  for (const p of pos) {
-    quantities.set(p.instrument, (quantities.get(p.instrument) ?? 0) + p.qty);
-  }
   const executable = new Map<string, NonNullable<ReturnType<typeof walkBook>>>();
-  for (const [instrument, quantity] of quantities) {
+  for (const [instrument, quantity] of openQuantities(pos)) {
     const deep = market.deep.get(instrument);
     if (deep?.instrument.id !== instrument || !bookFreshForExecution(deep.book, nowTs)) continue;
     const mark = walkBook(deep.book, 'sell', quantity);
     if (mark?.filledFully) executable.set(instrument, mark);
   }
-  let value = 0, unreal = 0, openRisk = 0, openStressLoss = 0;
-  const missing = new Set<string>(), crossed = new Set<string>();
-  for (const p of pos) {
-    const mark = executable.get(p.instrument);
-    if (p.direction !== 'LONG' || ![p.qty, p.entry_price, p.stop_price].every(n => Number.isFinite(n) && n > 0) ||
-        !mark || !Number.isFinite(p.qty * p.entry_price)) {
-      missing.add(p.instrument);
-      const costBasis = p.qty * p.entry_price;
-      if (Number.isFinite(costBasis) && costBasis > 0) value += costBasis;
-      continue;
-    }
-    value += p.qty * mark.avgPrice;
-    unreal += p.qty * (mark.avgPrice - p.entry_price);
-    // A fall toward or below the stop cannot reduce the capital at risk while the position stays open.
-    openRisk += Math.max(0, p.qty * (p.entry_price - Math.min(mark.avgPrice, p.stop_price)));
-    // The marked loss is already in equity. Reserve only additional downside from that mark to
-    // the buffered stop (including the future exit fee), even for a profitable open position.
-    if (stress) {
-      const stopFill = Math.min(mark.avgPrice, p.stop_price * (1 - stress.stopFillBufferPct / 100));
-      openStressLoss += Math.max(0, p.qty * (mark.avgPrice - stopFill * (1 - stress.feeRate)));
-    }
-    if (mark.best <= p.stop_price) crossed.add(p.instrument);
-  }
-  return { cash, deposits, equity: cash + value, value, unreal, openRisk, openStressLoss, openCount: pos.length,
-    marksMissing: [...missing], stopsCrossed: [...crossed] };
+  return valueOpenPositions(cash, deposits, pos, executable, stress);
 }
 
-interface PerformanceMarks {
-  day: string; sodPerf: number; week: string; sowPerf: number; hwmPerf: number;
-  // Fixed positive capital references, independent of subsequent deposits and withdrawals.
-  sodEquity?: number; sowEquity?: number; hwmEquity?: number;
+/**
+ * Running funded total after each DEPOSIT/WITHDRAW in time order (legacy checkpoint migration only). Rows sharing a
+ * timestamp apply withdrawals first: deterministic in both stores (PostgreSQL has no rowid) and the conservative
+ * (lowest) intermediate funding.
+ */
+function fundingHistory(account: string) {
+  let units = 0;
+  return all<{ amount_units: unknown }>(`SELECT amount_units FROM ledger_entries WHERE account=? AND kind IN ('DEPOSIT','WITHDRAW') ORDER BY ${FUNDING_ORDER}`, account)
+    .map(row => { units = checkedUnits(units + checkedUnits(row.amount_units)); return fromUnits(units); });
 }
-const marksKey = (account: string) => `marks2:${account}`;
 
-function canonicalDateKey(value: unknown) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const at = Date.parse(`${value}T00:00:00Z`);
-  return Number.isFinite(at) && dayKey(at) === value;
-}
 
 function readMarks(account: string): PerformanceMarks | null {
   const stored = get<{ value: string }>('SELECT value FROM settings WHERE key=?', marksKey(account));
@@ -100,49 +69,6 @@ function readMarks(account: string): PerformanceMarks | null {
   const marks: unknown = JSON.parse(stored.value);
   if (!marks || typeof marks !== 'object') throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
   return marks as PerformanceMarks;
-}
-
-function projectedMarks(account: string, previous: PerformanceMarks | null, perf: number, deposits: number, nowTs: number): PerformanceMarks {
-  const day = dayKey(nowTs), week = weekKey(nowTs);
-  const equity = perf + deposits;
-  if (!Number.isFinite(perf) || !Number.isFinite(equity) || (previous && (
-    !canonicalDateKey(previous.day) || !canonicalDateKey(previous.week) ||
-    ![previous.sodPerf, previous.sowPerf, previous.hwmPerf].every(Number.isFinite) ||
-    [previous.sodEquity, previous.sowEquity, previous.hwmEquity].some(n => n !== undefined && (!Number.isFinite(n) || n < 0)) ||
-    previous.day > day || previous.week > week
-  ))) throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
-  // A legacy checkpoint has no recorded funding reference. Do not guess a larger budget
-  // after a top-up. Use the smallest positive historical funded baseline as a conservative
-  // migration (also handles the first funding after an unfunded checkpoint).
-  let fundingHistory: number[] | undefined;
-  const reference = (stored: number | undefined, baseline: number) => {
-    if (stored !== undefined && stored > 0) return stored;
-    const current = deposits + baseline;
-    if (!fundingHistory) {
-      let units = 0;
-      fundingHistory = all<{ amount_units: unknown }>("SELECT amount_units FROM ledger_entries WHERE account=? AND kind IN ('DEPOSIT','WITHDRAW') ORDER BY ts,rowid", account)
-        .map(row => { units = checkedUnits(units + checkedUnits(row.amount_units)); return fromUnits(units); });
-    }
-    const minimum = fundingHistory.reduce((floor, funding) => {
-      const candidate = funding + baseline;
-      return candidate > 0 ? Math.min(floor, candidate) : floor;
-    }, current > 0 ? current : Infinity);
-    return Number.isFinite(minimum) ? minimum : 0;
-  };
-  const sameDay = previous?.day === day;
-  const sameWeek = previous?.week === week;
-  const samePeak = !!previous && previous.hwmPerf >= perf;
-  const marks: PerformanceMarks = {
-    day, week,
-    sodPerf: sameDay ? previous.sodPerf : perf,
-    sowPerf: sameWeek ? previous.sowPerf : perf,
-    hwmPerf: samePeak ? previous.hwmPerf : perf,
-    sodEquity: sameDay ? reference(previous.sodEquity, previous.sodPerf) : Math.max(0, equity),
-    sowEquity: sameWeek ? reference(previous.sowEquity, previous.sowPerf) : Math.max(0, equity),
-    hwmEquity: samePeak ? reference(previous.hwmEquity, previous.hwmPerf) : Math.max(0, equity),
-  };
-  if (previous && Object.keys(marks).every(key => marks[key as keyof PerformanceMarks] === previous[key as keyof PerformanceMarks])) return previous;
-  return marks;
 }
 
 /** Record complete PAPER valuations through the protective lane under the active engine lease. */
@@ -153,7 +79,7 @@ export function checkpointPortfolioMarks(fence: LeaseFence, clock = Date.now) {
     const valuation = valuePortfolio(PAPER_ACCOUNT, nowTs);
     if (valuation.marksMissing.length) return null;
     const previous = readMarks(PAPER_ACCOUNT);
-    const marks = projectedMarks(PAPER_ACCOUNT, previous, valuation.equity - valuation.deposits, valuation.deposits, nowTs);
+    const marks = projectedMarks(previous, valuation.equity - valuation.deposits, valuation.deposits, nowTs, () => fundingHistory(PAPER_ACCOUNT));
     return marks === previous ? null : marks;
   };
   // Avoid taking the write lock on ordinary ticks that have nothing to persist. Recompute under the lock when needed.
@@ -171,7 +97,7 @@ export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now(), stress
   return readSnapshot(() => {
     const { cash, deposits, equity, value, unreal, openRisk, openStressLoss, openCount, marksMissing, stopsCrossed } = valuePortfolio(account, nowTs, stress);
     const perf = equity - deposits;
-    const marks = projectedMarks(account, readMarks(account), perf, deposits, nowTs);
+    const marks = projectedMarks(readMarks(account), perf, deposits, nowTs, () => fundingHistory(account));
     const sod = marks.sodEquity!, sow = marks.sowEquity!, hwm = marks.hwmEquity!;
     const closed = all<{ realized_pnl: number }>("SELECT realized_pnl FROM positions WHERE account=? AND status='CLOSED' ORDER BY closed_at DESC LIMIT 20", account);
     let streak = 0; for (const c of closed) { if (c.realized_pnl < 0) streak++; else break; }
