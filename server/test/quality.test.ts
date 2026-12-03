@@ -132,14 +132,15 @@ describe('book truth failures', () => {
 describe('RSS parsing', () => {
   it('parses Google News RSS items', () => {
     const xml = `<?xml version="1.0"?><rss><channel><item><title>BTC rallies - Reuters</title><link>https://x</link><guid isPermaLink="false">abc</guid><pubDate>Mon, 16 Nov 2026 10:00:00 GMT</pubDate><source url="https://reuters.com">Reuters</source></item></channel></rss>`;
-    const r = parseRss(xml); expect(r).toHaveLength(1); expect(r[0].source).toBe('Reuters'); expect(r[0].guid).toBe('abc');
+    const r = parseRss(xml, Date.UTC(2026, 10, 16, 11)); expect(r).toHaveLength(1); expect(r[0].source).toBe('Reuters'); expect(r[0].guid).toBe('abc');
+    expect(r[0].sourceDomain).toBe('reuters.com');
   });
 });
 
 describe('raw candle batch integrity and recovery', () => {
   const T = 1_800_000_000_000;
   beforeEach(() => seed(T));
-  it.each(['duplicate', 'unordered', 'gap', 'badOHLCV', 'future'] as const)('blocks %s before ingestion can mask it', fault => {
+  it.each(['duplicate', 'unordered', 'gap', 'badOHLCV', 'future', 'prematureCloseTime'] as const)('blocks %s before ingestion can mask it', fault => {
     const d = market.deep.get(inst.id)!;
     const before = structuredClone(d.engines['1h'].candles);
     const cs = synthCandles(4, { t0: T - 4 * 3_600_000 });
@@ -148,6 +149,7 @@ describe('raw candle batch integrity and recovery', () => {
     if (fault === 'gap') cs.splice(1, 1);
     if (fault === 'badOHLCV') cs[1].h = -1;
     if (fault === 'future') cs[3].t = T + 3_600_000;
+    if (fault === 'prematureCloseTime') cs[1].closeTime = cs[1].t + 3_600_000 - 2;
     expect(ingestCandleBatch(d, '1h', cs, T)).toBe(0);
     expect(d.engines['1h'].candles).toEqual(before);
     expect(d.integrityIssues?.['1h']?.length).toBeGreaterThan(0);

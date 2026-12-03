@@ -656,3 +656,70 @@ bounded HOT/WARM execution -> signed policy/task/context identities -> existing 
 REFLEX continues through the existing independent timer and financial transaction,
 never waiting for QCI. Exact revision engineering evidence is not trading qualification;
 latency goals (80ms FAST / 25ms protection) are targets, not measured guarantees.
+
+## SENTINEL (Phase 13) / EVOLUTION (Phase 14) — causal evidence and V1 review increment
+
+Source baseline: PR #140 branch `naokiri/jolly-wozniak-8q7ial` initially inspected at
+`b00cd46ed318b5dc05f2f0eb297b9a15a20c1191`, refreshed at
+`1318d61e23970d5eea5393de3d2a0e1e0066eed8` (F1 marks rehearsal increment). The 17 PDF briefs and companion
+interactive architectural illustration were extracted and mapped to existing owners.
+This is a dependent draft review, **not** acceptance of Phase 13/14 as a whole.
+The executable scope remains the current supported PAPER spot lane; no futures
+execution, TESTNET adapter, LIVE unlock, new authority, production deployment,
+provider subscription or financial migration is introduced here.
+
+| Supplied specification | Canonical owner / disposition |
+|---|---|
+| BrainOS V2 — FAST & DEEP Upgrade Roadmap (1) | Existing `docs/BRAINOS_V2_COMPONENT_INVENTORY.md`, PROJECT ONE handoff, NEXUS register; preserve FAST/DEEP public research and existing paper spot. No bulk upstream repo/engine import, additional independent financial ledger or claimed 100 autonomous model processes. |
+| MIA BrainOS — Phase 13 LIVE Authorization, API Integration | S1301–S1340 mapped below; exact-commit CI and four trust layers preserved. |
+| MIA BrainOS — Phase 14 Adaptive Market Intelligence | 4D regime and calibration design reviewed; causal closed-bar and scenario evidence subset only. |
+| Draft concrete TypeScript interfaces and single-writer pipeline (14A) | Extend `features/indicators.ts` / `chart/analysis.ts`; share canonical Wilder ATR/true-range math. Latest finalized candle expansion uses **prior-only** ATR seeded from supplied contiguous prefix, with no manufactured baseline. Existing tradeBars/fabric retain finalization and quality ownership; no second pipeline or replay journal. |
+| Draft TypeScript design 14B | `regime/regime.ts`, `qci/coordinator.ts`; fix existing stale-candle adjudication, no new uncertainty governor, regime state machine, intrabar alerts or trade authority. |
+| Draft TypeScript design 14C/14D | `chart/scenarios.ts`, `ditas/directionForecast.ts` and calibration; reject mismatched instrument/interval/time and expired/future detections. Existing empirical direction forecast unchanged; hierarchical challenger, liquidity and transition axes and calibration remain unqualified. |
+| Draft TypeScript design 14E | `decision/think-router.ts`, strategy lab, existing REFLEX and risk/OMS; defer strategy family routing or automatic intent until foundation and validated strategy evidence qualify. |
+| Draft TypeScript design 14F | Existing futures public research; defer isolated-margin/funding/liquidation/reduce-only accounting and TESTNET qualification, no spot shorting or LIVE signer. |
+| Draft TypeScript design 14G | Existing `chart/replay.ts`, `lab/eventReplay.ts`, DITAS calibration and review; assert prefix invariance, no new journal or automatic model promotion/rollback without independent evidence. |
+| yes (8)(3): Wave 1 DDL and prompts | F1/F2/R1/R2 Claude-owned. V1 adds adversarial paired entry-settlement tests; no migration prefix claimed. |
+| yes (9)(2): Wave 1 ownership, signer & G14 API | Existing owner register honored. Isolated signer and durable G14 authorization blocked; no credentials or consent bypass. |
+| yes (10)(2): shared contracts, routes, typed client | Existing Fastify auth/CSRF API and `web/src/api.ts`; new authorization DTOs, session consent/revocation parity and resumable stream deferred until durable authority exists. |
+| yes (11)(2): Wave 2 and news security | Extend `providers/googlenews.ts` / `news/news.ts` in place: publication/receipt clocks, publisher metadata checks, bounded parser and untrusted links/text. Provider rights, new social feeds and global event fabric deferred. |
+| yes (12)(2): Wave 3 and Wave 4 prompts | Existing risk/OMS, gate verifier, watchdog and research/news owners; signer, sandbox venue, kill drills, prospective receipts and source entitlements not complete. |
+| yes (13)(2): traceability/checklist | This section and §7a of PROJECT ONE are the existing single register; no second readiness authority or self-certified gate. |
+| yes (14)(2): market-scope profile and exact-HEAD workflow | Existing worker scope, `qa/gates.ts` G03 pending (94/100 CEX test coverage), `.github/workflows/ci.yml` already tests exact merge commit; don't waive six blocked roles, duplicate CI or register proposed scope as active. |
+| yes (15)(2): baseline diagnostic commands | Actual repo branch, exact baseline SHA, existing migration owners and npm/CI scripts inspected. |
+| interactive_visual_im_24c4581c56a65916.html | Static architectural concept only: its sample `GATE: OPEN` / qualified continuation is not a real gate or eligibility receipt. No executable UI import or Atelier V29 replacement. |
+
+### Shared delivery gates and dependencies
+
+| Packages | Current status / proper next owner |
+|---|---|
+| S1301, S1340 | Baseline and work register extended; existing CI, not a duplicated workflow. Exact source and tested-merge head must pass before integration. |
+| S1302 (F1/F2), S1303 (R1/R2) | Foundation first: PostgreSQL transactional writer admission/bundles/policy (marks rehearsal now ported on parent); replay parity and durable single writer; restart identity and durable independent protection dispatch. Claude owns them, not this branch. |
+| S1304 (V1) | Targeted PGlite paired rollback, lost COMMIT acknowledgment and invalid approval evidence verification; this is rehearsal, not genuine independent PG16/hosted or prospective qualification. |
+| S1305–S1312 | TESTNET, signer, firewall, reconciliation drills, genuine G10 30-day/50 closed trades, release evidence: not qualified. |
+| S1313–S1324, S1339 | Privy step-up, scoped durable mandate, typed mutation/stream contracts, UI, and deployment; current shared interfaces preserved, authentic V29 v44 source and provider/host owner decisions remain blockers. |
+| S1325–S1338 | Existing RSS parser/news context tightened; rights, bounded transport, broader provider registry/entitlements, social integrations and corroboration remain open. Not authenticated editorial provenance. |
+| 14A–14C | Narrow research-only candle motion / identity plus existing QCI freshness omission addressed; full finalized-bar contracts, continuous intrabar overlay and causal 4D regime/MTF transition certification remain open. |
+| 14D–14G | Hierarchical probabilistic challenger, purged walk-forward, qualified router, separate futures risk accounting and verified rollback remain deferred until foundation/qualification gates. |
+
+Current data flow (no new service or writer):
+
+```text
+Venue closed OHLCV -> market/fabric + quality -> canonical FeatureEngine
+    -> chart/analysis (prior-only motion, no order authority)
+    -> chart/scenarios (same instrument/frame/as-of, non-expired detections)
+    -> existing DEEP research result / API / chart terminal
+    -> DITAS empirical forecast and outcome review (no automatic promotion)
+Existing Google RSS -> parser -> existing news table/context (publication + receipt clocks)
+Existing frozen worker context -> QCI (quote/book + closed-bar lifetime check)
+    -> existing decision -> risk -> fenced PAPER OMS -> SQLite ledger
+Independent REFLEX remains on the current protection lane.
+```
+
+No prospective feed latency, prediction accuracy, performance/profitability, PostgreSQL
+single-writer cutover, watchdog deployment or LIVE authorization is claimed.
+`core/mode.ts` and `qa/gates.ts` are unchanged. G01 browser certification, G03
+full specialist coverage, G04 factuality, G07 isolated signing, G08 review, G10
+prospective PAPER, G12 venue/firewall, G13 independent sign-off and G14 explicit owner
+authorization remain gated; other gate checks must be evaluated from real current
+evidence, not assumed passing by this increment.

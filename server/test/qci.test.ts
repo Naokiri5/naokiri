@@ -8,6 +8,7 @@ import { WorkerLaneScheduler } from '../src/workers/laneScheduler.js';
 import { EvidencePacket } from '../src/qci/schemas.js';
 import { sign } from '../src/core/signing.js';
 import { market } from '../src/market/store.js';
+import { INTERVAL_MS } from '../src/market/types.js';
 import { get, getDb } from '../src/db/db.js';
 import { commitConsensus, committedConsensus } from '../src/qci/committedEvidence.js';
 import { decide } from '../src/decision/engine.js';
@@ -235,6 +236,81 @@ describe('QCI (Part 29)', () => {
     const packets: EvidencePacket[] = JSON.parse(stored.record).packets;
     expect(packets.length).toBeGreaterThan(0);
     expect(packets.every(p => p.source_freshness_ms !== null && p.source_freshness_ms >= 61_000)).toBe(true);
+  });
+
+  it('expires primary closed-candle evidence at its timeframe limit including elapsed analysis time', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const limit = 2 * INTERVAL_MS['1h'];
+    const issue = 'snapshot 1h candles unavailable or expired before consensus';
+    for (const [age, expired] of [[limit - 50, false], [limit - 49, true]] as const) {
+      const ctx = buildContext(candidate(inst.id, last));
+      ctx.quality.candleAgeMs = age;
+      // Freeze the completion clock to exercise the exact inclusive boundary.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(ctx.candidate.createdAt + 50);
+      try {
+        const rec = await runConsensus(ctx);
+        expect(rec.missing_inputs.includes(issue)).toBe(expired);
+        expect(rec.missing_inputs).not.toContain('snapshot quote or book expired before consensus');
+        if (expired) expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+      } finally { clock.mockRestore(); }
+    }
+  });
+
+  it.each([null, -1, NaN, Infinity, -Infinity])('fails closed for missing or invalid primary candle age %s', async (age) => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    ctx.quality.candleAgeMs = age;
+    const rec = await runConsensus(ctx);
+    expect(rec.missing_inputs).toContain('snapshot 1h candles unavailable or expired before consensus');
+    expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+  });
+
+  it('never accepts captured candle ages against a future candidate clock', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    ctx.candidate.createdAt += 10_000;
+    const rec = await runConsensus(ctx);
+    expect(rec.missing_inputs).toContain('snapshot 1h candles unavailable or expired before consensus');
+    expect(rec.missing_inputs).toContain('snapshot quote or book expired before consensus');
+    expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+  });
+
+  it('checks visible secondary-frame candles against their own limits without requiring absent optional frames', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    expect(ctx.f['15m']).not.toBeNull();
+    ctx.frameQuality!['15m'].candleAgeMs = 2 * INTERVAL_MS['15m'];
+    ctx.frameQuality!['4h'].candleAgeMs = null;
+    ctx.f['4h'] = null;
+    ctx.btc1h = ctx.btc4h = null;
+    ctx.candidate.createdAt -= 100;
+    const rec = await runConsensus(ctx);
+    expect(rec.missing_inputs).toContain('snapshot 15m candles unavailable or expired before consensus');
+    expect(rec.missing_inputs).not.toContain('snapshot 4h candles unavailable or expired before consensus');
+    expect(rec.missing_inputs).not.toContain('snapshot 1h candles unavailable or expired before consensus');
+    expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+  });
+
+  it.each(['omitted', 'partial'])('fails closed for visible secondary frames with %s frame-quality metadata', async (metadata) => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    expect([ctx.f['15m'], ctx.f['4h'], ctx.btc1h, ctx.btc4h].every(Boolean)).toBe(true);
+    if (metadata === 'omitted') delete ctx.frameQuality;
+    else for (const frame of ['15m', '4h', 'btc1h', 'btc4h']) delete ctx.frameQuality![frame];
+    const rec = await runConsensus(ctx);
+    for (const frame of ['15m', '4h', 'btc1h', 'btc4h'])
+      expect(rec.missing_inputs).toContain(`snapshot ${frame} candles unavailable or expired before consensus`);
+    expect(rec.missing_inputs).not.toContain('snapshot 1h candles unavailable or expired before consensus');
+    expect(['NO_QUORUM', 'VETOED']).toContain(rec.state);
+  });
+
+  it('allows only the primary candle-age fallback in legacy primary-only contexts', async () => {
+    const { inst, last } = seedInstrument('ETHUSDT', { seed: 11 });
+    const ctx = buildContext(candidate(inst.id, last));
+    delete ctx.frameQuality;
+    ctx.f['15m'] = ctx.f['4h'] = ctx.btc1h = ctx.btc4h = null;
+    const rec = await runConsensus(ctx);
+    expect(rec.missing_inputs.some(issue => issue.includes('candles unavailable or expired before consensus'))).toBe(false);
   });
 
   it('discards a synchronous mandatory evaluator result that completes after its compute budget', async () => {

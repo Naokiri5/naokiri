@@ -40,6 +40,23 @@ describe('DEEP point-in-time scenario and DITAS multiclass calibration', () => {
       '1h': chart('1h','BULLISH'), '4h': chart('4h','BULLISH') })).toBeNull();
   });
 
+  it('rejects cross-instrument, mis-keyed timeframe and expired/future detections', () => {
+    const h1 = chart('1h', 'BULLISH'), h4 = chart('4h', 'BULLISH'), m15 = chart('15m', 'BULLISH');
+    const base = { '15m': m15, '1h': h1, '4h': h4 };
+    expect(analyzeDeepScenarios({ ...base, '1h': { ...h1, instrument: 'crypto:binance:ETHUSDT' } })).toBeNull();
+    expect(analyzeDeepScenarios({ ...base, '1h': { ...h1, timeframe: '4h' } })).toBeNull();
+    const detection: ChartReport['detections'][number] = {
+      instrument: m15.instrument, timeframe: '15m', kind: 'BREAKOUT_UP', detectedAt: NOW,
+      expiresAt: NOW + 900_000, boundaries: { low: 100, high: 105 }, confidence: 0.6,
+      method: 'fixture', evidence: [], invalidation: 'fixture', calibration: 'NOT_CALIBRATED',
+    };
+    expect(analyzeDeepScenarios({ ...base, '15m': { ...m15, detections: [detection] } })).not.toBeNull();
+    for (const invalid of [{ ...detection, expiresAt: NOW }, { ...detection, detectedAt: NOW + 1 },
+      { ...detection, instrument: 'crypto:binance:ETHUSDT' }, { ...detection, timeframe: '4h' as const }]) {
+      expect(analyzeDeepScenarios({ ...base, '15m': { ...m15, detections: [invalid] } })).toBeNull();
+    }
+  });
+
   it('computes proper Brier and log loss, rejecting fake probabilities', () => {
     const good = scoreMulticlassForecast(
       { BULLISH: 0.7, SIDEWAYS: 0.2, BEARISH: 0.1 }, 'BULLISH',

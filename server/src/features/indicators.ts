@@ -27,6 +27,46 @@ class Ema { v = NaN; private k: number; private seed: number[] = []; constructor
 class Wilder { v = NaN; private seed: number[] = []; constructor(private p: number) {}
   update(x: number) { if (!Number.isFinite(x)) return this.v; if (Number.isNaN(this.v)) { this.seed.push(x); if (this.seed.length === this.p) { this.v = this.seed.reduce((a, b) => a + b, 0) / this.p; this.seed = []; } } else this.v = (this.v * (this.p - 1) + x) / this.p; return this.v; } }
 
+/** True range shared by Wilder ATR and closed-bar motion evidence. */
+function trueRange(c: Candle, priorClose: number): number {
+  return Math.max(c.h - c.l, Math.abs(c.h - priorClose), Math.abs(c.l - priorClose));
+}
+
+export interface ClosedCandleMotion {
+  readonly direction: 'UP' | 'DOWN' | 'FLAT';
+  readonly bodyFraction: number;
+  readonly trueRange: number;
+  readonly priorAtr14: number | null;
+  readonly rangeToPriorAtr: number | null;
+}
+
+/**
+ * Describe only the latest bar from an already validated, contiguous closed prefix.
+ * Use the same Wilder implementation as FeatureEngine, seeded by the supplied prefix.
+ * The signal bar is excluded from the denominator; no epsilon or fabricated warmup.
+ * This research calculation does not read or change live feature/worker state.
+ */
+export function closedCandleMotion(candles: readonly Candle[]): ClosedCandleMotion | null {
+  const last = candles.at(-1), prev = candles.at(-2);
+  if (!last || !prev) return null;
+  const atr = new Wilder(14);
+  for (let i = 1; i < candles.length - 1; i++) {
+    atr.update(trueRange(candles[i], candles[i - 1].c));
+  }
+  const range = last.h - last.l;
+  const tr = trueRange(last, prev.c);
+  const priorAtr14 = Number.isFinite(atr.v) && atr.v > 0 ? atr.v : null;
+  const relative = priorAtr14 === null ? NaN : tr / priorAtr14;
+  if (!Number.isFinite(tr)) return null;
+  return Object.freeze({
+    direction: last.c > last.o ? 'UP' : last.c < last.o ? 'DOWN' : 'FLAT',
+    bodyFraction: range > 0 ? Math.abs(last.c - last.o) / range : 0,
+    trueRange: tr,
+    priorAtr14,
+    rangeToPriorAtr: Number.isFinite(relative) ? relative : null,
+  });
+}
+
 export class FeatureEngine {
   readonly candles: Candle[] = [];
   private maxKeep = 400;
@@ -63,7 +103,7 @@ export class FeatureEngine {
     if (prev) {
       const d = c.c - prev.c;
       this.gain.update(Math.max(d, 0)); this.loss.update(Math.max(-d, 0));
-      const tr = Math.max(c.h - c.l, Math.abs(c.h - prev.c), Math.abs(c.l - prev.c));
+      const tr = trueRange(c, prev.c);
       this.atr.update(tr);
       const up = c.h - prev.h, dn = prev.l - c.l;
       this.pdm.update(up > dn && up > 0 ? up : 0); this.mdm.update(dn > up && dn > 0 ? dn : 0);

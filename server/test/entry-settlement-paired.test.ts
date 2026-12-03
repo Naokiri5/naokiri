@@ -438,6 +438,96 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(verifyAuditChain(await pgAudit(query))).toMatchObject({ ok: true });
   });
 
+  // Codex V1: independently challenge the F1 owner-approval path at its actual SQL write boundaries.
+  async function approvalFinancialSnapshot() {
+    return {
+      orders: await query('SELECT * FROM orders ORDER BY id'), fills: await query('SELECT * FROM fills ORDER BY id'),
+      positions: await query('SELECT * FROM positions ORDER BY id'), ledger: await query('SELECT * FROM ledger_entries ORDER BY id'),
+      audit: await pgAudit(query), cash: await pgCash(query),
+    };
+  }
+
+  it('rolls back the entire approved entry after its final audit insert fails, then settles it exactly once', async () => {
+    const report = entryReport(instrument, last, Date.now(), 'APPROVED_FOR_USER_CONFIRMATION');
+    await importSnapshot();
+    const at = Date.now(), owner = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }, { actor: 'owner' });
+    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) });
+    if (!queued.ok) throw new Error(queued.reason);
+    const before = await approvalFinancialSnapshot();
+    // Throw after the fill event itself has been inserted, i.e. every financial write AND both audits exist
+    // inside the transaction. A rollback must restore the exact original pending order and the audit chain.
+    const failAfterFillAudit: PgQuery = async (sql, params) => {
+      const rows = await query(sql, params);
+      if (/^INSERT INTO audit_log/.test(sql) && params?.[2] === 'fill.recorded.v1') throw new Error('injected failure after fill audit');
+      return rows;
+    };
+    await expect(settle(failAfterFillAudit, owner)).rejects.toThrow('injected failure after fill audit');
+    expect(await approvalFinancialSnapshot()).toEqual(before);
+    expect(verifyAuditChain(await pgAudit(query))).toMatchObject({ ok: true });
+
+    const settled = await settle(query, { ...owner, at: Date.now() });
+    expect(settled).toMatchObject({ ok: true, orderId: queued.orderId });
+    const committed = await approvalFinancialSnapshot();
+    expect(committed.orders).toHaveLength(before.orders.length + 1); // only a protective stop is new
+    expect(committed.positions).toHaveLength(before.positions.length + 1);
+    expect(committed.fills).toHaveLength(before.fills.length + 1);
+    expect(committed.ledger).toHaveLength(before.ledger.length + 2);
+    expect((committed.audit as Row[]).slice(before.audit.length).map(r => r.action)).toEqual(['order.approve', 'fill.recorded.v1']);
+    expect(await settle(query, { ...owner, at: Date.now() })).toEqual({ ok: false, reason: `DUPLICATE: order ${queued.orderId} already FILLED` });
+    expect(await approvalFinancialSnapshot()).toEqual(committed);
+    expect(verifyAuditChain(committed.audit)).toMatchObject({ ok: true });
+  });
+
+  it('poisons an approval session after a lost commit acknowledgement without replaying its financial writes', async () => {
+    const report = entryReport(instrument, last, Date.now(), 'APPROVED_FOR_USER_CONFIRMATION');
+    await importSnapshot();
+    const at = Date.now(), owner = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }, { actor: 'owner' });
+    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) });
+    if (!queued.ok) throw new Error(queued.reason);
+    const before = await approvalFinancialSnapshot();
+    let commits = 0;
+    const lostAck: PgQuery = async (sql, params) => {
+      const rows = await query(sql, params);
+      if (sql === 'COMMIT') { commits++; throw new Error('injected lost acknowledgement after approval commit'); }
+      return rows;
+    };
+    await expect(settle(lostAck, owner)).rejects.toThrow(/transaction outcome unconfirmed/);
+    // A second adapter using the same query function must share its poisoned connection guard.
+    await expect(settle(lostAck, owner)).rejects.toThrow(/session outcome unconfirmed/);
+    await expect(approvals(lostAck).ownerReject(queued.orderId)).rejects.toThrow(/session outcome unconfirmed/);
+    expect(commits).toBe(1);
+
+    // PGlite is an embedded test database: the original query observes the committed state directly.
+    // This models acknowledgement loss, not a real network disconnect/reconnect.
+    const committed = await approvalFinancialSnapshot();
+    expect(committed.orders).toHaveLength(before.orders.length + 1);
+    expect(committed.orders.find(r => r.id === queued.orderId)).toMatchObject({ status: 'FILLED' });
+    expect(committed.positions).toHaveLength(before.positions.length + 1);
+    expect(committed.fills).toHaveLength(before.fills.length + 1);
+    expect(committed.ledger).toHaveLength(before.ledger.length + 2);
+    expect(committed.cash).toBeLessThan(before.cash);
+    expect((committed.audit as Row[]).slice(before.audit.length).map(r => r.action)).toEqual(['order.approve', 'fill.recorded.v1']);
+    expect(await settle(query, { ...owner, at: Date.now() })).toEqual({ ok: false, reason: `DUPLICATE: order ${queued.orderId} already FILLED` });
+    expect(await approvalFinancialSnapshot()).toEqual(committed);
+    expect(verifyAuditChain(committed.audit)).toMatchObject({ ok: true });
+  });
+
+  it('fails closed when an apparently unfilled pending approval already has an execution fill', async () => {
+    const report = entryReport(instrument, last, Date.now(), 'APPROVED_FOR_USER_CONFIRMATION');
+    await importSnapshot();
+    const at = Date.now(), owner = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }, { actor: 'owner' });
+    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) });
+    if (!queued.ok) throw new Error(queued.reason);
+    // Individual order summary columns still look unfilled; only the fill table carries execution evidence.
+    await query(`INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES($1,$2,$3,$4,$5,'TAKER',$6)`,
+      ['fil_existing_approval', queued.orderId, 0.001, last, last * 0.001 * 0.001, at]);
+    const before = await approvalFinancialSnapshot();
+    expect(before.orders.find(r => r.id === queued.orderId)).toMatchObject({ status: 'PENDING_APPROVAL', filled_qty: 0, position_id: null });
+    await expect(settle(query, { ...owner, at: Date.now() })).rejects.toThrow(/ORDER_STATE_CHANGED/);
+    expect(await approvalFinancialSnapshot()).toEqual(before);
+    expect(verifyAuditChain(before.audit)).toMatchObject({ ok: true });
+  });
+
   it('refuses decision evidence created after the execution time, as the SQLite session admission does', async () => {
     await importSnapshot();
     const at = Date.now();
