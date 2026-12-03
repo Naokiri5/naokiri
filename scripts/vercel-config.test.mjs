@@ -1,7 +1,7 @@
 // ADR-INFRA-001: the canonical Vercel project builds the existing workspaces, serves the static interface and
 // answers every /api request with a fail-closed 503. Offline checks only; no network or deployment.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import handler, { RUNTIME_GATE_STATUS, runtimeGateBody } from '../web/api/runtime-gate.mjs';
 
@@ -21,7 +21,18 @@ test('builds both workspaces from the monorepo root and serves the Vite output',
 });
 
 test('no repository-root config that the web-rooted project would silently ignore', () => {
-  for (const path of ['vercel.json', 'api/runtime-gate.mjs']) assert.throws(() => read(path), /ENOENT/, path);
+  assert.throws(() => read('vercel.json'), /ENOENT/);
+  // A root-level BFF can look complete in a diff yet never deploy from the web-rooted project.
+  assert.throws(() => readdirSync(new URL('api/', root)), /ENOENT/);
+});
+
+test('the inert deployment exposes exactly one API function until the runtime gate is deliberately replaced', () => {
+  // A second filesystem function may receive requests independently of rewrites. Do not
+  // introduce BFF/command endpoints into this preview before the runtime is qualified.
+  const files = readdirSync(new URL('web/api/', root), { withFileTypes: true });
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'runtime-gate.mjs');
+  assert.ok(files[0].isFile());
 });
 
 test('ignored builds use only the verified documentation-only preview helper', () => {
@@ -56,14 +67,14 @@ test('grants no runtime authority: no schedules, functions into server/, env or 
   assert.doesNotMatch(read('web/vercel.json') + gate, /MIA_PRIVY|MIA_BACKUP_KEY|MIA_EVIDENCE_KEY|[A-Z_]*(?:SECRET|TOKEN|PRIVATE_KEY)[A-Z_]*/);
 });
 
-function invoke(method) {
+function invoke(method, url = '/api/anything') {
   const headers = {};
   const res = {
     statusCode: 0, body: '',
     setHeader(name, value) { headers[name.toLowerCase()] = value; },
     end(chunk) { this.body = chunk; },
   };
-  handler({ method, url: '/api/anything', headers: { cookie: 'mia_session=private' } }, res);
+  handler({ method, url, headers: { cookie: 'mia_session=private' } }, res);
   return { status: res.statusCode, headers, body: JSON.parse(res.body), raw: res.body };
 }
 
@@ -82,6 +93,25 @@ test('the gate answers every method with an uncacheable 503 that echoes nothing'
     assert.equal(out.body.liveLocked, true);
     assert.match(out.body.error, /not available/);
     assert.doesNotMatch(out.raw, /private|cookie/i);
+  }
+});
+
+test('proposed TITAN BFF command and projection paths remain inert, including direct mutations', () => {
+  for (const [method, path] of [
+    ['POST', '/api/v1/command/dispatch'],
+    ['GET', '/api/v1/command/status/synthetic-command'],
+    ['GET', '/api/v1/command/overview'],
+    ['GET', '/api/v1/command/execution'],
+    ['GET', '/api/v1/command/reflex'],
+    ['POST', '/api/session/paper-spot/run'],
+    ['POST', '/api/session/paper-spot/close'],
+  ]) {
+    const out = invoke(method, path);
+    assert.equal(out.status, 503, path);
+    assert.equal(out.body.gateState, 'INERT_503', path);
+    assert.equal(out.body.liveLocked, true, path);
+    assert.match(out.headers['cache-control'], /no-store/, path);
+    assert.doesNotMatch(out.raw, /synthetic-command|mia_session/);
   }
 });
 

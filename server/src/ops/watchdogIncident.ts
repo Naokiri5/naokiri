@@ -1,9 +1,13 @@
-import { pollWatchdog, type WatchdogObservation } from './watchdogProtocol.js';
+import { pollWatchdog, watchdogQualificationBreaches, WATCHDOG_MAX_AGE_MS, type WatchdogObservation } from './watchdogProtocol.js';
 
 /** External monitoring state only. This store is never a financial ledger,
  * a readiness authority, an OMS, or a source of execution permission. */
 export const WATCHDOG_INCIDENT_KEY = 'mia.watchdog.incident.v1';
 const MAX_SCHEDULE_DELAY_MS = 120_000;
+// The external observer should sample every minute. Missing more than two
+// minutes of observations is a monitoring-continuity failure, even if the
+// next signed runtime sample looks healthy. This is NOT an OMS readiness rule.
+const MAX_OBSERVATION_GAP_MS = 120_000;
 const validClock = (n: number) => Number.isSafeInteger(n) && n > 0;
 
 interface Incident {
@@ -37,21 +41,32 @@ export async function recordWatchdogIncident(store: WatchdogIncidentStore, slot:
   observation: WatchdogObservation): Promise<WatchdogIncidentState> {
   if (!validClock(slot) || !validClock(at) || slot > at || at - slot > MAX_SCHEDULE_DELAY_MS)
     throw new Error('Invalid watchdog schedule clock');
+  // The probe verifies receipt freshness before durable storage is updated.
+  // A delayed invocation must not use an already expired signed sample to
+  // certify health or close an incident.
+  const sample: WatchdogObservation = observation.status !== 'UNKNOWN' && (!validClock(observation.health.generatedAt) ||
+      observation.health.generatedAt > at || at - observation.health.generatedAt > WATCHDOG_MAX_AGE_MS)
+    ? { status: 'UNKNOWN', reason: 'UNVERIFIED_RESPONSE', tradingAuthority: false } : observation;
   return store.transaction(async tx => {
     const previous = await tx.get<WatchdogIncidentState>(WATCHDOG_INCIDENT_KEY);
     if (previous && (previous.schema !== WATCHDOG_INCIDENT_KEY || !validClock(previous.lastSlot) ||
-        !validClock(previous.observedAt) || previous.tradingAuthority !== false))
+        !validClock(previous.observedAt) || previous.lastSlot > previous.observedAt ||
+        previous.observedAt - previous.lastSlot > MAX_SCHEDULE_DELAY_MS || previous.tradingAuthority !== false))
       throw new Error('Invalid persisted watchdog incident state');
     if (previous && slot <= previous.lastSlot) return previous;
     if (previous && at < previous.observedAt) throw new Error('Regressing watchdog observation clock');
 
+    const observationGap = !!previous && (at - previous.observedAt > MAX_OBSERVATION_GAP_MS ||
+      slot - previous.lastSlot > MAX_OBSERVATION_GAP_MS);
     const next: WatchdogIncidentState = {
       schema: WATCHDOG_INCIDENT_KEY, lastSlot: slot, observedAt: at,
-      status: observation.status, active: previous?.active ?? null,
+      status: sample.status, active: previous?.active ?? null,
       lastResolved: previous?.lastResolved ?? null, tradingAuthority: false,
     };
-    const reasons = observation.status === 'UNKNOWN' ? [observation.reason] :
-      [...(observation.status === 'UNHEALTHY' ? ['RUNTIME_NOT_READY'] : []), ...observation.qualificationBreaches];
+    const reasons = sample.status === 'UNKNOWN' ? [sample.reason] :
+      [...(sample.status === 'UNHEALTHY' ? ['RUNTIME_NOT_READY'] : []), ...sample.qualificationBreaches,
+        ...watchdogQualificationBreaches(sample.health, at)];
+    if (observationGap) reasons.push('WATCHDOG_OBSERVATION_GAP');
     if (reasons.length) {
       const prior = next.active;
       next.active = {
@@ -59,14 +74,14 @@ export async function recordWatchdogIncident(store: WatchdogIncidentStore, slot:
         lastFailureAt: at, failures: (prior?.failures ?? 0) + 1,
         reasons: [...new Set(reasons)].sort(), recovery: null,
       };
-      next.status = observation.status === 'UNKNOWN' ? 'UNKNOWN' : 'UNHEALTHY';
+      next.status = sample.status === 'UNKNOWN' ? 'UNKNOWN' : 'UNHEALTHY';
     } else if (next.active) {
       // An authenticated ready response alone is insufficient to prove recovery.
       // Both independent checkpoints must advance after the last failure and
       // again on a later schedule slot. A stale-but-signed response cannot close it.
       next.status = 'RECOVERING';
-      if (observation.status === 'HEALTHY') {
-        const { protectionAt, integrityAt } = observation.health;
+      if (sample.status === 'HEALTHY') {
+        const { protectionAt, integrityAt } = sample.health;
         const incident = next.active;
         if (protectionAt !== null && integrityAt !== null &&
             protectionAt > incident.lastFailureAt && integrityAt > incident.lastFailureAt &&

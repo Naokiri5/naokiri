@@ -26,6 +26,10 @@ export function verifyEngineeringEvidence(
       'deployed revision and hosted runtime', 'prospective PAPER soak',
       'independent watchdog delivery and recovery', 'external venue parity and settlement',
       'strategy qualification and LIVE authorization',
+      'authoritative PostgreSQL writer cutover and full financial replay parity (F2)',
+      'physical PostgreSQL point-in-time recovery (T10)',
+      'restart-safe hosted runtime and durable tick dispatch (R1/R2)',
+      'complete TITAN Gate 2 fault-injection and independent REFLEX qualification (T40/T66)',
     ] as const,
   };
 }

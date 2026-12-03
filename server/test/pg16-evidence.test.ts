@@ -28,6 +28,18 @@ describe('dedicated PostgreSQL 16 test evidence', () => {
     extra.testResults[0].assertionResults.push({fullName:'unexpected passing assertion',status:'passed'});
     extra.numTotalTests++; extra.numPassedTests++;
     expect(verifyPg16Evidence(extra).ok).toBe(false);
+    // A prior rehearsal report, even with consistent totals and a new digest,
+    // cannot satisfy the TITAN exit-writer fault regression.
+    const prior = sample();
+    const title = 'rolls back a killed exit writer and reconciles a committed partial exit across independent connections';
+    const index = prior.testResults[0].assertionResults.findIndex(assertion => assertion.fullName.endsWith(' ' + title));
+    expect(index).toBeGreaterThanOrEqual(0);
+    prior.testResults[0].assertionResults.splice(index, 1);
+    prior.numTotalTests--; prior.numPassedTests--;
+    const raw = Buffer.from(JSON.stringify(prior));
+    expect(verifyPg16Manifest(REVISION, makePg16Manifest(REVISION, raw), raw)).toMatchObject({
+      ok: false, reason: expect.stringContaining(title + ': assertion missing'),
+    });
   });
 
   it('requires passing suites and exact assertion identities even when report counters match', () => {
