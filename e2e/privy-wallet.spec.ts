@@ -34,7 +34,7 @@ test('the standalone wallet screen reports backend downtime and retries without 
   await page.goto('/app/wallet');
   await expect(page.getByText('MIA · Secure access')).toBeVisible();
   await expect(page.getByRole('alert')).toContainText('the trading backend has not been certified here');
-  await expect(page.getByRole('link', { name: 'MIA home' })).toHaveAttribute('href', '/');
+  await expect(page.getByRole('link', { name: 'MIA home', exact: true })).toHaveAttribute('href', '/');
   await expect(page.getByRole('button', { name: 'Connect wallet with Privy' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Back to the MIA home page' })).toHaveAttribute('href', '/');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
