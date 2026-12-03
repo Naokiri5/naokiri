@@ -5,6 +5,7 @@ import { dispatch, flushWorkerStats, isApplicable } from '../workers/runtime.js'
 import { workerTaskKey, workerTaskBinding } from '../workers/taskPolicy.js';
 import { freezeWorkerContext, workerContextHash } from '../market/workerContext.js';
 import { QUALITY_LIMITS } from '../market/quality.js';
+import { INTERVAL_MS, type Interval } from '../market/types.js';
 import { challengePanel } from './challenge.js';
 import { discountSupport, storedSupportDiscounts } from './supportDiscount.js';
 import type { WorkerContext } from '../workers/types.js';
@@ -23,7 +24,7 @@ import { commitConsensus } from './committedEvidence.js';
 export const QCI_POLICY = Object.freeze({ supportThreshold: 0.5, maxOpposition: 0.25, minResponseRatio: 0.6, validityMs: CONSENSUS_VALIDITY_MS, minPredictiveGroups: 2, minPredictiveDomains: 2 });
 export const OPPOSITION_DOMAIN_WEIGHTS: Readonly<Record<string, number>> = Object.freeze({ trend: 0.16, momentum: 0.1, volatility: 0.08, flow: 0.1, liquidity: 0.12, structure: 0.1, regime: 0.1, news: 0.06, onchain: 0.04, risk: 0.08, execution: 0.06 });
 export const DOMAIN_WEIGHTS: Readonly<Record<string, number>> = Object.freeze({ ...OPPOSITION_DOMAIN_WEIGHTS, risk: 0, execution: 0 });
-const COORDINATOR_VERSION = 'qci-coordinator@1.5.0';
+const COORDINATOR_VERSION = 'qci-coordinator@1.5.1';
 const workerById = new Map(WORKERS.map(w => [w.id, w]));
 const predictiveDomain = (domain: string) => domain !== 'risk' && domain !== 'execution';
 const seen = new Set<string>(); // replay protection
@@ -148,12 +149,31 @@ export async function runConsensus(input: WorkerContext): Promise<ConsensusRecor
   const lacksIndependentSupport = agg.predictiveGroups < QCI_POLICY.minPredictiveGroups ||
     agg.predictiveDomains < QCI_POLICY.minPredictiveDomains;
   const elapsed = created - ctx.candidate.createdAt;
-  const freshAtConsensus = (age: number | null, max: number) =>
-    age !== null && Number.isFinite(age) && age >= 0 && Number.isSafeInteger(elapsed) &&
+  const freshAtConsensus = (age: number | null | undefined, max: number) =>
+    age != null && Number.isFinite(age) && age >= 0 && Number.isSafeInteger(elapsed) &&
     elapsed >= 0 && age + elapsed <= max;
-  const staleContext = !freshAtConsensus(ctx.quality.quoteAgeMs, QUALITY_LIMITS.maxQuoteAgeMs) ||
+  const staleQuoteBook = !freshAtConsensus(ctx.quality.quoteAgeMs, QUALITY_LIMITS.maxQuoteAgeMs) ||
     !freshAtConsensus(ctx.quality.bookAgeMs, QUALITY_LIMITS.maxBookAgeMs);
-  const missing = [...(staleContext ? ['snapshot quote or book expired before consensus'] : []), ...missingMandatory, ...mandatoryOpposition, ...missingRequired.map((d) => `required domain without evidence: ${d}`), ...agg.domains.filter((d) => !d.required && d.score == null).map((d) => `no evidence: ${d.domain}`)];
+  // The scanner's primary quality assessment is always 1h. Use the same closed-bar
+  // freshness limit as validateCandles (two interval durations), not quote freshness.
+  const staleCandles = new Set<string>();
+  const checkCandles = (frame: string, interval: Interval, age: number | null | undefined) => {
+    if (!freshAtConsensus(age, 2 * INTERVAL_MS[interval])) staleCandles.add(frame);
+  };
+  checkCandles('1h', '1h', ctx.quality.candleAgeMs);
+  // Additional frames that were actually supplied to workers must remain fresh too.
+  // Missing optional frames are already withheld by the scanner; don't require them.
+  // Legacy primary-only contexts can rely on quality; a supplied secondary frame
+  // without its own capture-age attestation must fail closed even if the whole map is absent.
+  for (const interval of ['15m', '1h', '4h'] as const) {
+    if ((ctx.frameQuality || interval !== '1h') && (ctx.f[interval] || interval === ctx.candidate.interval))
+      checkCandles(interval, interval, ctx.frameQuality?.[interval]?.candleAgeMs);
+  }
+  if (ctx.btc1h) checkCandles('btc1h', '1h', ctx.frameQuality?.btc1h?.candleAgeMs);
+  if (ctx.btc4h) checkCandles('btc4h', '4h', ctx.frameQuality?.btc4h?.candleAgeMs);
+  const freshnessIssues = [...(staleQuoteBook ? ['snapshot quote or book expired before consensus'] : []),
+    ...[...staleCandles].map(frame => `snapshot ${frame} candles unavailable or expired before consensus`)];
+  const missing = [...freshnessIssues, ...missingMandatory, ...mandatoryOpposition, ...missingRequired.map((d) => `required domain without evidence: ${d}`), ...agg.domains.filter((d) => !d.required && d.score == null).map((d) => `no evidence: ${d.domain}`)];
   const reasons: string[] = [];
   let state: ConsensusState;
   const criticalChallenges = challenge.filter((c) => c.critical);
@@ -165,12 +185,12 @@ export async function runConsensus(input: WorkerContext): Promise<ConsensusRecor
     state = 'VETOED';
     vetoes.forEach((v) => reasons.push(`VETO ${v.worker_id}: ${v.reasons.join('; ')}`));
     criticalChallenges.forEach((c) => reasons.push(`CRITICAL ${c.reviewer}: ${c.findings.join('; ')}`));
-  } else if (respRatio < QCI_POLICY.minResponseRatio || missingRequired.length || missingMandatory.length || mandatoryOpposition.length || lacksIndependentSupport || staleContext) {
+  } else if (respRatio < QCI_POLICY.minResponseRatio || missingRequired.length || missingMandatory.length || mandatoryOpposition.length || lacksIndependentSupport || freshnessIssues.length) {
     state = 'NO_QUORUM';
     if (respRatio < QCI_POLICY.minResponseRatio) reasons.push(`response ratio ${(respRatio * 100).toFixed(0)}% < ${QCI_POLICY.minResponseRatio * 100}%`);
     reasons.push(...missingMandatory, ...mandatoryOpposition);
     if (lacksIndependentSupport) reasons.push('insufficient independent predictive support');
-    if (staleContext) reasons.push('snapshot quote or book expired before consensus');
+    reasons.push(...freshnessIssues);
     missingRequired.forEach((d) => reasons.push(`required domain ${d} has no non-abstaining evidence`));
   } else if (agg.weightedSupport >= QCI_POLICY.supportThreshold && agg.weightedOpposition <= QCI_POLICY.maxOpposition) {
     state = 'STRONG_CONSENSUS';

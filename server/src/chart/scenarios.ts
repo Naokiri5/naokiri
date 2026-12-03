@@ -20,10 +20,15 @@ export interface DeepScenarioAnalysis {
 export function analyzeDeepScenarios(
   charts: Record<'15m' | '1h' | '4h', ChartReport>,
 ): DeepScenarioAnalysis | null {
-  const items = [charts['15m'], charts['1h'], charts['4h']];
+  const frames = ['15m', '1h', '4h'] as const;
+  const items = frames.map(frame => charts[frame]);
   if (items.some(x => x.status !== 'VALID')
       || items.some(x => !Number.isSafeInteger(x.asOf) || x.asOf <= 0)
-      || items.some(x => x.asOf !== items[0].asOf)) return null;
+      || items.some((x, i) => x.timeframe !== frames[i] || !x.instrument.trim()
+        || x.instrument !== items[0].instrument || x.asOf !== items[0].asOf
+        || x.detections.some(d => d.instrument !== x.instrument || d.timeframe !== x.timeframe
+          || !Number.isSafeInteger(d.detectedAt) || d.detectedAt < 0 || d.detectedAt > x.asOf
+          || !Number.isSafeInteger(d.expiresAt) || d.expiresAt <= x.asOf))) return null;
   const trends = items.map(x => x.trend);
   const bullish = trends.filter(x => x === 'BULLISH').length;
   const bearish = trends.filter(x => x === 'BEARISH').length;

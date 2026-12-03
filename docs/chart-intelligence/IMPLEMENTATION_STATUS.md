@@ -32,6 +32,17 @@ This is the first reviewed increment of the owner's phased specification, not de
 - `web/src/pages/Markets.tsx`: terminal chart intelligence panel.
 - `server/test/chart.test.ts`, `server/test/api.test.ts`: deterministic, no-look-ahead, validation and API boundary coverage.
 
+Phase 14A/C evidence increment (stacked on PR #140): chart reports now flag a finalized latest
+candle whose true range is at least 2.5 × ATR14 computed strictly on earlier bars, using the
+same Wilder/true-range implementation as FeatureEngine. A zero/unwarmed prior ATR yields no
+expansion flag. This threshold is a heuristic, not calibrated probability, a regime change,
+or an entry/protection trigger. The supplied-prefix baseline can differ from a running ATR
+with more retained history; blind replay and chart analysis use the same supplied-prefix
+calculation. Shared closed-bar validation rejects inconsistent inclusive close timestamps
+and noninteger clocks; MTF scenarios reject mixed instrument/frame identity and invalid
+detection lifetimes. No new trade authority, intrabar trigger, or automatic adaptation
+of strategy/risk parameters.
+
 Supported intervals remain 15m, 1h and 4h. Research replay does not infer market support or authenticate uploaded provenance. The API owner already supplies the full historical array; blindness means the analyzer sees only the selected prefix, not that the owner cannot inspect their own data. API schema validation validates shape for the full request; analytical validation uses the visible prefix only.
 
 ## Next concrete Claude task

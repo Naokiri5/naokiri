@@ -116,7 +116,7 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
 | F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) and portfolio marks (increment 4) done; risk gate/admission on PG state, bundles, policy open |
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
-| V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | OPEN |
+| V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
@@ -127,8 +127,16 @@ W1/W2 pass. Before claiming any N-ID, verify it against current code (W0: reuse 
 
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
 order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
-consensus freshness omits candle age; a persistently late protection pass keeps entries blocked; transient
+a persistently late protection pass keeps entries blocked; transient
 DEADLINE still counts toward quarantine.
+
+**SENTINEL / EVOLUTION (Phase 13/14) import at `b00cd46`, Codex stacked draft:** see
+[`BRAINOS_SPEC_TRACEABILITY.md`](BRAINOS_SPEC_TRACEABILITY.md#sentinel-phase-13--evolution-phase-14--causal-evidence-and-v1-review-increment).
+Owner-requested narrow non-authorizing research evidence and existing defect repairs: prior-only closed candle
+motion in canonical chart/indicator code; same-scope/timeframe scenario integrity; existing QCI LOW candle
+age omission repaired; existing news provenance/receipt-clock and parser integrity. No N-ID execution
+package claimed or W1/W2 bypass. No F1/F2/R1/R2 production files, migrations or LIVE gates modified.
+Integrate only after independent review and exact merged-head full gate, not on the strength of these designs.
 
 **Interface baseline (owner, 2026-12-02):** Atelier V29 "Adaptive Motion", website version 44 (MIA AI V4.0 bear emblem, original wordmark, Horizon City artwork, Overview/Insights/Evidence modes, V29 motion system), with Antigravity as the final design direction. The repository currently holds Atelier V22 + Brand V4 (#142). Version 44 lives in the owner's ChatGPT workspace and is not in this repository; UI work against it is blocked until its source or export is supplied. Do not reconstruct or redesign it from descriptions.
 
