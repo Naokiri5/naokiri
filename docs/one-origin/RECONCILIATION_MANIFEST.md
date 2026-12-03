@@ -25,7 +25,9 @@ Reference points:
 | Cloudflare Worker `naokiri` Git builds | Owner disconnected it in the dashboard on 2026-12-03; no push since to confirm | PARTIAL |
 | Cloudflare Pages project `naokiri` | Check succeeds on every push | VERIFIED; out of scope until Phase L |
 | Cloudflare zone records, rules, Workers | Account `8867ccd07fb7f14ef0a32c83f5dc48b1`, zone `2712f70e9939f17269c107679862cc6e` (`miaai.trade`). Zone, DNS-record, DNS-export and SSL-setting reads all return HTTP 403: the connector lacks Zone Read and DNS Read. | BLOCKED |
-| Old host's `/data` volume | Described in `docs/DEPLOYMENT_GUIDE.md`; backup never verified | UNVERIFIED |
+| Old host project `mia-privy-preview` | Service `mia-web-api` still owns custom domain `www.miaai.trade` (port 8787). Latest deployment FAILED (2026-11-22), so nothing serves the data. A staged, unapplied, destructive patch (2026-12-03 14:45 UTC) deletes the service and unmounts `/data`. | VERIFIED |
+| Volume `mia-persistent-data` (500 MB, iad) | Zero backups, zero schedules. A manual backup was refused: the workspace is not on the Pro plan. No export exists anywhere. | BLOCKED: do not apply the staged delete until the data is exported |
+| Project `mia-guardian-paper-staging` | No services; unmounted volume `guardian-paper-data` (128 MB), no backups | VERIFIED |
 | Privy production app and allowed origins | No access from this session | UNVERIFIED |
 | Public HTTPS check of `www.miaai.trade` | The session's network blocks the host | BLOCKED |
 
