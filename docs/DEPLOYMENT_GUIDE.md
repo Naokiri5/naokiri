@@ -412,8 +412,14 @@ served `no-cache`.
 takes precedence over the dashboard setting, which (2026-12-02) cancelled every `miaai` deployment,
 including code changes. With this file, code changes build; only verified documentation-only previews
 skip. A successful preview build is not cutover: DNS, production promotion, Privy origin changes and
-Railway retirement still need separate owner approval. The duplicate `naokiri` and `naokiri-server`
-projects are unchanged and stay inert until approved retirement.
+Railway retirement still need separate owner approval.
+
+**One Vercel project (owner directive, 2026-12-03).** `miaai` is the only project that builds this repository.
+The duplicate `naokiri` (frontend) and `naokiri-server` (backend) projects held no environment variables and no
+custom domains; both now skip every build in two independent ways: their dashboard Ignored Build Step is `exit 0`,
+and `scripts/vercel-ignore-build.sh` (which `web/vercel.json` makes take precedence) skips any build whose
+`VERCEL_PROJECT_ID` is not `miaai`'s, production included. Nothing was deleted; reverting either setting restores
+the previous behavior. Deleting the two projects is irreversible and is left for explicit owner approval.
 
 ### Preview-only ignored build helper
 

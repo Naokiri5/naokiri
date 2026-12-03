@@ -84,3 +84,17 @@ test('the exact Vercel ignoreCommand resolves the checkout independently of pack
   t.after(() => rmSync(notRepo, { recursive: true, force: true }));
   assert.equal(f.check(changed, {}, notRepo, true), 1);
 });
+
+test('only the canonical miaai project builds; duplicate projects skip every build', t => {
+  const f = fixture(t);
+  f.write('server/src/index.ts', 'changed'); f.commit('runtime');
+  for (const env of ['production', 'preview']) {
+    assert.equal(f.check(f.base, { VERCEL_ENV: env, VERCEL_PROJECT_ID: 'prj_qwfRLmX6kaPUKT3A8oo7LpSqVdo5' }), 0);
+    assert.equal(f.check(f.base, { VERCEL_ENV: env, VERCEL_PROJECT_ID: 'prj_eVe9FgJAm0pkZXagkoNJGxo06gGA' }), 0);
+    assert.equal(f.check(f.base, { VERCEL_ENV: env, VERCEL_PROJECT_ID: 'prj_YnPVepdFnnHUolsD53vIxx0NjoKa' }), 1);
+    assert.equal(f.check(f.base, { VERCEL_ENV: env, VERCEL_PROJECT_ID: '' }), 1);
+  }
+  // Also through the exact command Vercel runs from web/vercel.json.
+  assert.equal(f.check(f.base, { VERCEL_PROJECT_ID: 'prj_qwfRLmX6kaPUKT3A8oo7LpSqVdo5' }, f.cwd, true), 0);
+  assert.equal(f.check(f.base, { VERCEL_PROJECT_ID: 'prj_YnPVepdFnnHUolsD53vIxx0NjoKa' }, f.cwd, true), 1);
+});

@@ -17,7 +17,7 @@ records the remaining gates. LIVE remains LOCKED. PAPER remains the default.
 | Resource | Observed state |
 |---|---|
 | Vercel `miaai` (canonical) | Root Directory `web`, Node 26.x, no environment variables. Owns `www.miaai.trade` (verified) and `miaai.trade` (307 to www). Every deployment up to `63a1923` was CANCELED by the Ignored Build Step. SSO protection on non-custom-domain deployments. |
-| Vercel `naokiri`, `naokiri-server` | Duplicate frontend/backend projects, still Git-linked. `naokiri` reports "Deployment was blocked"; `naokiri-server` is ignored. Untouched. |
+| Vercel `naokiri`, `naokiri-server` | Duplicate frontend/backend projects (no env vars, no custom domains). Since 2026-12-03 both skip every build (dashboard `exit 0` plus the repo guard on `VERCEL_PROJECT_ID`); `miaai` is the only deploying project. Not deleted. |
 | Railway project `mia-privy-preview` / service `mia-web-api` | Live, runs a maintenance health server only (no BrainOS). Volume `mia-persistent-data` (500 MB) mounted at `/data`, preserved. Holds the custom domain `www.miaai.trade`. Variable names present: MIA_AUTH_MODE, MIA_DATA_DIR, MIA_HOST, MIA_PORT, MIA_PRIVY_APP_ID, MIA_PRIVY_OWNER_ID, MIA_SECURE_COOKIE, NODE_ENV, PORT (values not read). |
 | Railway project `mia-guardian-paper-staging` | Present, not inspected further; preserved. |
 | Cloudflare DNS | `www.miaai.trade` still targets Railway (per deployment guide; direct DNS resolution was not reachable from this environment). Unchanged. |

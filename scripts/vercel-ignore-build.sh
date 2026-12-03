@@ -4,6 +4,14 @@
 set -eu
 
 build() { printf '[ignore-build] %s; BUILD\n' "$1"; exit 1; }
+# ADR-INFRA-001: exactly one Vercel project (`miaai`) deploys this repository. Any other project linked to it
+# (the duplicate `naokiri` and `naokiri-server` projects) skips every build, production included. Unset outside
+# Vercel, where the checks below apply unchanged.
+CANONICAL_VERCEL_PROJECT_ID=prj_YnPVepdFnnHUolsD53vIxx0NjoKa
+if [ -n "${VERCEL_PROJECT_ID:-}" ] && [ "$VERCEL_PROJECT_ID" != "$CANONICAL_VERCEL_PROJECT_ID" ]; then
+  printf '[ignore-build] non-canonical Vercel project %s; SKIP\n' "$VERCEL_PROJECT_ID"
+  exit 0
+fi
 [ "${VERCEL_ENV:-}" = preview ] || build 'not an explicit preview'
 [ "${FORCE_VERCEL_BUILD:-0}" != 1 ] || build 'forced build'
 case "${VERCEL_GIT_COMMIT_MESSAGE:-}" in *'[force-build]'*) build 'forced build';; esac
