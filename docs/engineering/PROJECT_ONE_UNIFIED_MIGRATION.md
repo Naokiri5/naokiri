@@ -128,9 +128,11 @@ earlier binding. The rehearsal has no endpoint to change the owner or the Privy 
 The real source backup has schema 6 and needs a verified mapping before hosted use. Approved durable rate limiting,
 least-privilege grants, exact-origin Privy verification and actual owner sign-in remain release work. The rehearsal
 uses synthetic identities and leaves the production API gate in place.
-Vercel Marketplace provisioned the owner-approved Neon Free database `miaai-auth-rehearsal`. It is isolated from
-production and preview. `miaai-mocha.vercel.app` serves the static wallet interface directly while Cloudflare DNS
-cutover is pending.
+Vercel Marketplace provisioned the owner-approved Neon Free database `miaai-auth-rehearsal`. On `98d3ba5`, a
+synthetic PostgreSQL 18 rehearsal verified sign-in, session lookup and logout across two independent connections,
+non-owner and legacy-cookie refusal, and the audit chain. The synthetic schema, temporary development connection and
+local credential file were removed. Local PostgreSQL 16 verification passed all 12 cases on that revision.
+`miaai-mocha.vercel.app` serves the static wallet interface directly while Cloudflare DNS cutover is pending.
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
