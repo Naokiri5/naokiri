@@ -120,6 +120,12 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry and logout against canonical PostgreSQL rehearsal settings and sessions. | Rehearsal only. Vercel serves the wallet interface and its API remains gated. |
 
+**Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
+make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit
+record format and PostgreSQL append helper from `core/audit.ts` and `exec/postgresUnit.ts`. Preserve both exports,
+the audit hash bytes, transaction ownership and lock ordering. Claude retains F1/F2, R1/R2 and integration review.
+Qualify the protected auth candidate and record owner cutover approval before changing Cloudflare DNS.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
