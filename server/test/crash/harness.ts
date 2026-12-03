@@ -1,4 +1,4 @@
-import { seedFixtureEntryEvidence } from '../entryFixtures.js';
+import { seedFixtureApprovalEvidence, seedFixtureEntryEvidence } from '../entryFixtures.js';
 /**
  * Parent-side harness for the paper-OMS crash suite: file-backed DB stages, child spawning, snapshots.
  * The parent opens the DB only between children (open → read/write → close), so it never holds a connection while
@@ -68,7 +68,8 @@ export function buildStage(stage: Stage) {
     seedStrategies(); promoteStrategiesWithEvidence();
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: stage === 'pending' ? 'APPROVAL' : 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', DEPOSIT);
     run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?)', rep.id, rep.candidateId, inst.id, 'crypto', 'LONG', 'trend_pullback', rep.decision, 70, Date.now(), J(rep));
-    seedFixtureEntryEvidence(rep);
+    if (stage === 'pending') seedFixtureApprovalEvidence(rep);
+    else seedFixtureEntryEvidence(rep);
     writeFileSync(join(dir, 'report.json'), J(rep));
     if (stage === 'pending' && !queueForApproval(rep)) throw new Error('approval was not queued');
     if (stage === 'open' || stage === 'aged') { const r = submitEntry(rep, 'bot'); if (!r.ok) throw new Error(`stage entry failed: ${r.reason}`); }

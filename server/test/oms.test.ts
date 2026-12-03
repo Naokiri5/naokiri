@@ -7,6 +7,8 @@ import { strategyConfigVersion } from '../src/ops/tradingMandate.js';
 import { updateControl, getControl } from '../src/core/mode.js';
 import { setSetting } from '../src/core/settings.js';
 import { ledger, PAPER_ACCOUNT, accountState, checkpointPortfolioMarks, openPositions } from '../src/portfolio/ledger.js';
+import { changePaperAllocation } from '../src/portfolio/allocation.js';
+import { fromUnits, toUnits } from '../src/portfolio/money.js';
 import { monitorPositions, emergencyStop, cancelPendingEntries, closeAllPositions, closePosition, executeExit, protectPositions, decideApproval, expireApprovals, listOrders } from '../src/exec/oms.js';
 import { setCrashHook } from '../src/exec/crashpoint.js';
 import * as lifecycle from '../src/ops/shutdown.js';
@@ -471,6 +473,44 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     const oid = queueFixtureApproval(rep)!; expect(oid).toBeTruthy();
     const res = decideApproval(oid, true); expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
   });
+  it('does not increase an approved quantity after an owner top-up', () => {
+    updateControl('owner', { mode: 'APPROVAL' });
+    const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
+    const orderId = queueFixtureApproval(pending)!;
+    expect(get('SELECT qty FROM orders WHERE id=?', orderId)).toEqual({ qty: pending.risk?.sizing?.qty });
+
+    changePaperAllocation({ amount: 10_000, direction: 'DEPOSIT' });
+    expect(decideApproval(orderId, true)).toMatchObject({ ok: false, reason: 'APPROVAL_QTY_EXCEEDED: re-evaluate before approving a larger entry' });
+    expect(all('SELECT id FROM fills')).toHaveLength(0);
+    expect(openPositions()).toHaveLength(0);
+    expect(accountState().cash).toBe(20_000);
+  });
+  it('rejects a higher executable price even if a fresh gate reduces the quantity', () => {
+    updateControl('owner', { mode: 'APPROVAL' });
+    const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
+    const orderId = queueFixtureApproval(pending)!;
+    expect(orderId).toBeTruthy();
+    setBook(id, last * 1.003);
+    expect(decideApproval(orderId, true)).toMatchObject({ ok: false, reason: expect.stringMatching(/^APPROVAL_PRICE_EXCEEDED/) });
+    expect(all('SELECT id FROM fills')).toHaveLength(0);
+    expect(accountState().cash).toBe(10_000);
+  });
+  it('refuses a fee-inclusive debit one cash unit over the committed ceiling', () => {
+    updateControl('owner', { mode: 'APPROVAL' });
+    const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
+    pending.risk = evaluateRisk({ instrumentId: id, strategyId: pending.strategy.id, strategyVersion: pending.strategy.version,
+      side: 'buy', entryPrice: pending.entryRef, stopPrice: pending.stopLoss,
+      idempotencyKey: `entry-${pending.candidateId}`, traceId: pending.traceId });
+    const sizing = pending.risk.sizing!;
+    const notional = sizing.qty * market.price(id)!.ask;
+    const fee = notional * DEFAULT_POLICY.feeRate;
+    sizing.maxCost = fromUnits(toUnits(notional) + toUnits(fee) - 1);
+    const orderId = queueFixtureApproval(pending)!;
+    expect(orderId).toBeTruthy();
+    expect(decideApproval(orderId, true)).toMatchObject({ ok: false, reason: expect.stringMatching(/^APPROVAL_COST_EXCEEDED/) });
+    expect(all('SELECT id FROM fills')).toHaveLength(0);
+    expect(accountState().cash).toBe(10_000);
+  });
   it('requires an authorized session for online entries while continuing to protect existing positions', () => {
     expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const other = seedInstrument('SOLUSDT', { seed: 5 });
@@ -515,6 +555,16 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(acceptPolicy('owner', { ...DEFAULT_POLICY, riskPerTradePct: DEFAULT_POLICY.riskPerTradePct / 2 }).version).toBe(2);
     expect(decideApproval(pendingId, true)).toEqual({ ok: false, reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy' });
     expect(openPositions()).toHaveLength(0);
+    expect(accountState().cash).toBe(10_000);
+  });
+  it('requires an updated approval after the registered strategy version changes', () => {
+    updateControl('owner', { mode: 'APPROVAL' });
+    const pending = report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' });
+    const orderId = queueFixtureApproval(pending)!;
+    expect(orderId).toBeTruthy();
+    run('UPDATE strategies SET version=? WHERE id=?', '99.0.0', pending.strategy.id);
+    expect(decideApproval(orderId, true)).toMatchObject({ ok: false, reason: expect.stringContaining('STRATEGY_VERSION_MISMATCH') });
+    expect(all('SELECT id FROM fills')).toHaveLength(0);
     expect(accountState().cash).toBe(10_000);
   });
   it('honors session close at the OMS write boundary and continues paper protection', () => {
@@ -580,13 +630,15 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
   });
   it('expires an approval with missing evidence and preserves a different unknown execution', () => {
     const missing = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
-    const unknown = queueFixtureApproval(report(id, last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    const second = seedInstrument('SOLUSDT', { seed: 5 });
+    const unknown = queueFixtureApproval(report(second.inst.id, second.last, { decision: 'APPROVED_FOR_USER_CONFIRMATION' }))!;
+    expect(unknown).toBeTruthy();
     run("UPDATE orders SET status='NEW' WHERE id=?", unknown);
     run('DELETE FROM decisions WHERE id=(SELECT decision_id FROM orders WHERE id=?)', missing);
     expireApprovals();
     cancelPendingEntries('owner');
     expect(get('SELECT status FROM orders WHERE id=?', missing)).toEqual({ status: 'EXPIRED' });
-    const other = seedInstrument('SOLUSDT', { seed: 5 });
+    const other = seedInstrument('XRPUSDT', { seed: 7 });
     expect(submitFixtureEntry(report(other.inst.id, other.last), 'bot')).toMatchObject({
       ok: false, reason: expect.stringContaining('UNRECONCILED_PAPER_ORDERS'),
     });

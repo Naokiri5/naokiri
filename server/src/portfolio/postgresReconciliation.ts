@@ -37,7 +37,8 @@ export class PostgresPaperReconciliation {
         mismatchedClosedPositions: count(mismatched.n), orphanPrincipalEntries: count(orphans.n),
       });
       const positions = (await query(`SELECT n::text FROM (${sql.positionEvidence}) t`, [PAPER_ACCOUNT, PAPER_ACCOUNT]))[0];
-      const fillEvidenceMismatches = count(fillEvidence.n) + count(positions.n);
+      const unassigned = (await query(`SELECT n::text FROM (${sql.orphanFill}) t`))[0];
+      const fillEvidenceMismatches = count(fillEvidence.n) + count(positions.n) + count(unassigned.n);
       const args = [PAPER_ACCOUNT, VENUE, PAPER_STOP_TYPE];
       const unresolvedOrders = count((await query(`SELECT count::text FROM (${recovery.unresolved}) q`, args))[0].count);
       const missingProtection = count((await query(`SELECT count::text FROM (${recovery.missingStops}) q`, args))[0].count);

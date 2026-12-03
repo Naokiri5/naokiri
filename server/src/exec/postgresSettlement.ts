@@ -10,7 +10,7 @@ import { toUnits } from '../portfolio/money.js';
 import { QUALITY_LIMITS } from '../market/quality.js';
 import { DEFAULT_POLICY } from '../risk/policy.js';
 import { buildPaperFillEvent, PAPER_FILL_TOPIC, paperFillSnapshotId } from './fillEvents.js';
-import { matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
+import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity,
   type EntrySizing, type EntryTarget, type ExitFillInput, type ExitPositionInput } from './settlementContract.js';
 import { readLocked } from '../ops/postgresDurableSession.js';
@@ -200,7 +200,8 @@ export async function lockFinancialTables(query: PgQuery) {
 const approvalRow = (r: Record<string, unknown>): ApprovalOrder => ({
   id: String(r.id), status: String(r.status), client_order_id: String(r.client_order_id), account: String(r.account),
   venue: String(r.venue), side: String(r.side), purpose: String(r.purpose), decision_id: r.decision_id == null ? null : String(r.decision_id),
-  instrument: String(r.instrument), created_at: Number(r.created_at),
+  instrument: String(r.instrument), qty: Number(r.qty), limit_price: r.limit_price == null ? null : Number(r.limit_price),
+  stop_price: r.stop_price == null ? null : Number(r.stop_price), created_at: Number(r.created_at),
 });
 
 /** Same evidence time the SQLite OMS checks: the decision and its approval request, both no later than now. */
@@ -321,9 +322,13 @@ export class PostgresEntrySettlement {
       if (policyVersion === null || mandate.risk_policy_version !== policyVersion) return { ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' };
       const expiresAt = Date.parse(report.consensus?.expiresAt);
       if (!Number.isFinite(expiresAt) || expiresAt <= judgedAt) return await reject('CONSENSUS_EXPIRED: re-evaluate from fresh data');
+      // The pending approval's execution ceilings, recovered from its verified decision (oms.approvalBounds).
+      const bounds = pending ? approvalBounds(report, judgedAt) : null;
+      if (pending && (!bounds || pending.qty !== bounds.qty || pending.stop_price !== report.stopLoss ||
+          (pending.limit_price !== null && pending.limit_price !== bounds.limitPrice)))
+        return { ok: false, reason: 'APPROVAL_BOUNDS_UNVERIFIED: re-evaluate before approving this entry' };
       // The owner approved under one policy; a different one at execution needs a fresh evaluation (as SQLite).
-      const approvedPolicy = report.risk?.policyVersion;
-      if (actor === 'owner' && approvedPolicy != null && approvedPolicy !== policyVersion)
+      if (bounds && bounds.policyVersion !== policyVersion)
         return await reject('APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy');
       if (policyVersion !== auth.policyVersion) return await reject(`POLICY_VERSION_MISMATCH: authorized v${auth.policyVersion}, current v${policyVersion}`);
       let stored: unknown;
@@ -333,10 +338,12 @@ export class PostgresEntrySettlement {
       const pol = parsed.data;
 
       const qty = auth.qty;
+      if (bounds && qty > bounds.qty) return await reject('APPROVAL_QTY_EXCEEDED: re-evaluate before approving a larger entry');
       const priced = request.priceEntry(qty, dbNow);
       if ('reason' in priced) return await reject(priced.reason);
       // Never book an entry from a ticker fallback or a partial walk (invariant #4).
       if (priced.basis !== 'BOOK') return await reject('ENTRY_FILL_NOT_EXECUTABLE_BOOK');
+      if (bounds && priced.price > bounds.limitPrice) return await reject('APPROVAL_PRICE_EXCEEDED: re-evaluate before approving a higher entry price');
       const checked = entryFillDenial({ fill: priced, qty, stopLoss: report.stopLoss, takeProfit: report.takeProfit as EntryTarget[],
         maxSlippageBps: pol.maxSlippageBps, feeRate: pol.feeRate, sizing: auth.sizing });
       if ('reason' in checked) return await reject(checked.reason);
@@ -350,6 +357,7 @@ export class PostgresEntrySettlement {
         if (!balance || postgresInteger(balance.missing) !== 0 || postgresInteger(balance.diverged) !== 0) throw new Error('CASH_UNITS_UNVERIFIED');
         availableUnits = postgresInteger(balance.s);
       } catch { return await reject('CASH_UNITS_UNVERIFIED'); }
+      if (bounds && costUnits > bounds.maxCostUnits) return await reject('APPROVAL_COST_EXCEEDED: re-evaluate before approving a higher entry cost');
       if (costUnits <= 0 || availableUnits < costUnits) return await reject('INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units');
       let bookings: Booking[] | null = null;
       try { bookings = await postgresBookings(query, mandate.authorized_at); } catch { bookings = null; }
@@ -430,13 +438,18 @@ export class PostgresApprovals {
       const admitted = await entryAdmission(query, locked, { report, fence: request.fence, admission: request.admission, at,
         judgedAt: Math.max(at, dbNow), entryCreatedAt: entryEvidenceAt(report, at), approvalMode: true });
       if ('reason' in admitted) return { ok: false, reason: admitted.reason };
+      // The queued order records the approval's quantity and limit price, bound to the current policy (oms.queueForApproval).
+      const bounds = approvalBounds(report, at);
+      const current = (await query('SELECT version::text AS version FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
+      if (!bounds || !current || bounds.policyVersion !== postgresInteger(current.version))
+        return { ok: false, reason: 'APPROVAL_BOUNDS_UNVERIFIED: re-evaluate before approving this entry' };
       const coid = `entry-${report.candidateId}`;
       const existing = (await query('SELECT id, status FROM orders WHERE client_order_id=$1', [coid]))[0];
       if (existing) return { ok: false, reason: `DUPLICATE: order ${existing.id} already ${existing.status}` };
       const orderId = uid('ord');
       await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
-        position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',$6,NULL,$7,'PENDING_APPROVAL','ENTRY',NULL,$8,NULL,$9,$9)`,
-      [orderId, coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.positionSize?.qty ?? 0, report.stopLoss, report.id, at]);
+        position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',$6,$7,$8,'PENDING_APPROVAL','ENTRY',NULL,$9,NULL,$10,$10)`,
+      [orderId, coid, PAPER_ACCOUNT, VENUE, report.instrumentId, bounds.qty, bounds.limitPrice, report.stopLoss, report.id, at]);
       await lockPostgresFence(query, request.fence);
       return { ok: true, orderId };
     });

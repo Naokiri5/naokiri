@@ -87,6 +87,11 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   ].map(title => ({ file: 'server/test/post-deploy-evidence.test.ts', fullName: `non-authorizing post-deploy diagnostic ${title}` })),
   { file: 'server/test/post-deploy-evidence.test.ts', fullName: 'post-deploy diagnostic against canonical Fastify routes observes real protected route denials and signed unhealthy state without mutating an offline fixture' },
   ...[
+    'observes exact declared SHA and nine uncacheable 503 responses without authenticating or certifying runtime',
+    'rejects a missing/mismatched SHA, stale/cached, contradictory, successful, or non-JSON response',
+    'rejects malformed configuration before sending requests',
+  ].map(title => ({ file: 'server/test/post-deploy-evidence.test.ts', fullName: `credential-free inert preview observation ${title}` })),
+  ...[
     'reports an actual persisted sample without writing state or claiming operating-time or settlement qualification',
     'does not invent progress for disabled recording, no session, a short mandate or missing samples',
     'distinguishes stale and unhealthy samples from recent healthy observations',
@@ -171,8 +176,10 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   { file: 'server/test/security-rules.test.ts', fullName: 'each rule catches a deliberate violation rejects hidden static SQL mutations in evidence modules without banning SELECTs' },
   ...[
     'rejects replay, tampering, stale or future evidence and unknown fields',
+    'extracts exactly one credential pair from the exact signed GET path, with no alias normalization',
     'authenticates a unique HTTPS challenge and separates sampled SLA breaches from readiness',
     'fails unknown on transport or unverified response and recognizes signed unhealthy evidence',
+    'releases untrusted response bodies for errors without parsing them',
   ].map(title => ({ file: 'server/test/watchdog-health.test.ts', fullName: `independent watchdog protocol ${title}` })),
   ...[
     'observes only current-generation PAPER evidence without financial or audit writes',
@@ -186,6 +193,12 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'freezes automated exposure while the monitor fails and resumes after a successful pass',
     'closes a protected paper position on schedule while ticker and book refreshes are still pending',
     'keeps checking positions while the scanner waits on deep market data',
+    'pauses entries on a historical fill-price discrepancy while protecting a verifiable open position',
+    'refuses takeover when an open position has inconsistent fill quantity evidence',
+    'does not classify missing closed fills as a historical price discrepancy',
+    'requires canonical settled order identity and quantity before a protection-only takeover',
+    'refuses takeover for a fill without an owning order',
+    'refreshes the runtime latch from real fill evidence without relying on cash drift',
   ].map(title => ({ file: 'server/test/ops-lease-hardening.test.ts', fullName: `engine lease hardening (additive to holdEngine) ${title}` })),
   { file: 'server/test/stream-shutdown.test.ts', fullName: 'owner telemetry streams delivers cognitive invalidations only to an authenticated owner and reads authoritative state' },
   { file: 'server/test/oms.test.ts', fullName: 'Paper OMS lifecycle (Parts 17/20/26/27) freezes new entries at the shutdown boundary but permits existing protective exits' },

@@ -26,7 +26,7 @@ import { recordPaperFill } from './fillEvents.js';
 import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
 import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
-import { matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
+import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
 export { VENUE };
 
@@ -151,7 +151,8 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (isShuttingDown()) return { conflict: 'PROCESS_SHUTTING_DOWN' };
       // Check current order state and run the canonical risk gate under the same SQLite write lock as the fill.
       const current = get<ApprovalOrder>('SELECT * FROM orders WHERE client_order_id=?', coid);
-      if (existing && (!current || current.id !== existing.id || !matchesApproval(current, report))) {
+      if (existing && (!current || current.id !== existing.id || !matchesApproval(current, report) ||
+        !get(`SELECT 1 FROM orders WHERE id=? AND ${UNFILLED_APPROVAL}`, current.id))) {
         throw new EntryStateChanged();
       }
       if (!existing && current) return { conflict: `DUPLICATE: order ${current.id} already ${current.status}` };
@@ -164,13 +165,18 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (!Number.isFinite(expiresAt) || expiresAt <= nowTs) return { reason: 'CONSENSUS_EXPIRED: re-evaluate from fresh data' };
       const evidenceDenial = entryDecisionEvidenceDenial(report, nowTs);
       if (evidenceDenial) return { conflict: evidenceDenial };
+      const bounds = current ? approvalBounds(report, nowTs) : null;
+      // Older orders have no stored limit price. Their verified report still supplies a mandatory limit.
+      if (current && (!bounds || current.qty !== bounds.qty || current.stop_price !== report.stopLoss ||
+          (current.limit_price !== null && current.limit_price !== bounds.limitPrice))) {
+        return { conflict: 'APPROVAL_BOUNDS_UNVERIFIED: re-evaluate before approving this entry' };
+      }
       // Last-moment revalidation: fresh risk evaluation on current data
       const proposal = { instrumentId: s.instrumentId, strategyId: s.strategy.id, strategyVersion: s.strategy.version, side: 'buy' as const, entryPrice: s.entryRef, stopPrice: s.stopLoss, idempotencyKey: coid, traceId: s.traceId };
       const fresh = evaluateRisk({ ...proposal, ...(bundle ? { reduction: {
         maxCost: fromUnits(bundle.costUnits), maxLoss: fromUnits(bundle.riskUnits),
       } } : {}) }, nowTs);
-      const approvedPolicy = s.risk?.policyVersion;
-      if (actor === 'owner' && approvedPolicy != null && approvedPolicy !== fresh.policyVersion) {
+      if (bounds && bounds.policyVersion !== fresh.policyVersion) {
         return { reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy' };
       }
       const allowed = fresh.decision === 'ALLOW' || (fresh.decision === 'NEEDS_REVIEW' && actor === 'owner');
@@ -188,9 +194,11 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       if (!parsedPolicy.success) return { reason: 'POLICY_INVALID: stored risk policy fails validation' };
       const pol = parsedPolicy.data;
       const qty = authorization.qty;
+      if (bounds && qty > bounds.qty) return { reason: 'APPROVAL_QTY_EXCEEDED: re-evaluate before approving a larger entry' };
       const sim = simulateEntryFill(s.instrumentId, qty, nowTs);
       if (!sim.fill) return { reason: sim.reason! };
       const fill = sim.fill;
+      if (bounds && fill.price > bounds.limitPrice) return { reason: 'APPROVAL_PRICE_EXCEEDED: re-evaluate before approving a higher entry price' };
       // Post-authorization fill checks shared with the PostgreSQL rehearsal (exec/settlementContract.ts).
       const checked = entryFillDenial({ fill, qty, stopLoss: s.stopLoss, takeProfit: s.takeProfit, maxSlippageBps: pol.maxSlippageBps,
         feeRate: pol.feeRate, sizing: fresh.sizing });
@@ -206,6 +214,7 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
       } catch {
         return { reason: 'CASH_UNITS_UNVERIFIED' };
       }
+      if (bounds && costUnits > bounds.maxCostUnits) return { reason: 'APPROVAL_COST_EXCEEDED: re-evaluate before approving a higher entry cost' };
       if (costUnits <= 0 || availableUnits < costUnits)
         return { reason: 'INSUFFICIENT_CASH: exact BUY and FEE debits exceed available units' };
       if (bundle) {
@@ -475,8 +484,11 @@ export function queueForApproval(report: DecisionReport, fence?: LeaseFence) {
     const { mode, emergency, pausedNewOrders } = getControl();
     if (emergency || pausedNewOrders || (mode !== 'PAPER' && mode !== 'APPROVAL')) return null;
     if (unreconciledPaperOrders() || entryDecisionEvidenceDenial(report, nowTs)) return null;
+    const bounds = approvalBounds(report, nowTs);
+    if (!bounds || bounds.policyVersion !== currentPolicy()?.version) return null;
     if (get('SELECT 1 FROM orders WHERE client_order_id=?', coid)) return null;
-    return insertOrder({ clientOrderId: coid, instrument: report.instrumentId, side: 'BUY', type: 'MARKET', qty: report.positionSize?.qty ?? 0, stop: report.stopLoss, status: 'PENDING_APPROVAL', purpose: 'ENTRY', decisionId: report.id, at: nowTs });
+    return insertOrder({ clientOrderId: coid, instrument: report.instrumentId, side: 'BUY', type: 'MARKET', qty: bounds.qty,
+      limit: bounds.limitPrice, stop: report.stopLoss, status: 'PENDING_APPROVAL', purpose: 'ENTRY', decisionId: report.id, at: nowTs });
   });
   if (!id) return null;
   notify('WARNING', `Approval requested: ${report.asset}`, `${report.strategy.id} · score ${report.opportunity.score} · expires ${report.consensus.expiresAt}`, 'oms');

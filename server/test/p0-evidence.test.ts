@@ -91,16 +91,25 @@ describe('three-pass P0 evidence contract', () => {
       'counts a pending approval with a fill row as unresolved even when filled_qty is still 0',
       'denies new exposure immediately when a stop is missing, before an incident is written',
       'keeps checking positions while the scanner waits on deep market data',
+      'observes exact declared SHA and nine uncacheable 503 responses without authenticating or certifying runtime',
+      'rejects a missing/mismatched SHA, stale/cached, contradictory, successful, or non-JSON response',
+      'rejects malformed configuration before sending requests',
+      'extracts exactly one credential pair from the exact signed GET path, with no alias normalization',
+      'releases untrusted response bodies for errors without parsing them',
     ];
     for (const title of titles) {
       const required = P0_REQUIRED_TESTS.find(ref => ref.fullName.endsWith(' ' + title));
       expect(required, title).toBeDefined();
-      const reports = sample(), victim = reports[1];
-      const suite = victim.testResults.find(s => s.name === required!.file)!;
-      suite.assertionResults = suite.assertionResults.filter(a => a.fullName !== required!.fullName);
-      victim.numTotalTests--; victim.numPassedTests--;
-      // Keep counters and digest valid: the exact missing assertion itself must deny.
-      expect(verify(reports).ok, title).toBe(false);
+      const reports = sample();
+      for (const pass of reports) {
+        const suite = pass.testResults.find(s => s.name === required!.file)!;
+        suite.assertionResults = suite.assertionResults.filter(a => a.fullName !== required!.fullName);
+        pass.numTotalTests--;
+        pass.numPassedTests--;
+      }
+      // Omit the same assertion from every seed and rebuild the hashes and counters.
+      expect(verify(reports), title).toMatchObject({ ok: false,
+        reason: expect.stringContaining(`${required!.fullName}: assertion missing`) });
     }
   });
   it('rejects unrelated skipped tests even when every critical assertion passed', () => {

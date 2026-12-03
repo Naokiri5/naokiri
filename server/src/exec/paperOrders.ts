@@ -5,6 +5,8 @@
  */
 import type { DecisionReport } from '../decision/engine.js';
 import { PAPER_ACCOUNT } from '../portfolio/accountIdentity.js';
+import { floorPositiveCashUnits } from '../portfolio/money.js';
+import { issueEntryAuthorization } from './authorization.js';
 
 export const VENUE = 'binance-paper';
 /** Order type of the protective stop the paper OMS creates and monitors itself. */
@@ -27,6 +29,9 @@ export interface ApprovalOrder {
   purpose: string;
   decision_id: string | null;
   instrument: string;
+  qty: number;
+  limit_price: number | null;
+  stop_price: number | null;
   created_at: number;
 }
 
@@ -47,4 +52,17 @@ export function readApproval(order: ApprovalOrder, json: string | null): Decisio
         Number.isFinite(report.entryRef) && Number.isFinite(report.stopLoss) && Array.isArray(report.takeProfit)) return report;
   } catch { /* Unreadable evidence invalidates this approval. */ }
   return null;
+}
+
+/** Recover the pending approval's execution ceilings from its verified decision report. */
+export function approvalBounds(report: DecisionReport, at: number) {
+  if (!report.risk) return null;
+  const issued = issueEntryAuthorization(report.risk, { account: PAPER_ACCOUNT, instrumentId: report.instrumentId,
+    decisionId: report.id, actor: 'owner', mode: 'APPROVAL', issuedAt: at, expiresAt: Date.parse(report.consensus.expiresAt) });
+  if ('reason' in issued || issued.authorization.policyVersion <= 0) return null;
+  const { qty, maxCost, limitPrice, policyVersion } = issued.authorization;
+  try {
+    const maxCostUnits = floorPositiveCashUnits(maxCost);
+    return maxCostUnits > 0 ? { qty, maxCostUnits, limitPrice, policyVersion } : null;
+  } catch { return null; }
 }

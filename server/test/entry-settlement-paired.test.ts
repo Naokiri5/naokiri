@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGlite } from '@electric-sql/pglite';
-import { seedFixtureEntryEvidence } from './entryFixtures.js';
+import { seedFixtureApprovalEvidence, seedFixtureEntryEvidence } from './entryFixtures.js';
 import { freshDb, seedInstrument, seedProtectionCheckpoint } from './helpers.js';
 import { all, closeDb, get, run } from '../src/db/db.js';
 import { verifyAuditChain } from '../src/core/audit.js';
@@ -39,7 +39,8 @@ const schema = 'mia_rehearsal_entry';
 
 function entryReport(id: string, last: number, createdAt = Date.now(), decision: DecisionReport['decision'] = 'PAPER_TRADE'): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
-  return seedFixtureEntryEvidence({ createdAt: new Date(createdAt).toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-entry', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
+  const seed = decision === 'APPROVED_FOR_USER_CONFIRMATION' ? seedFixtureApprovalEvidence : seedFixtureEntryEvidence;
+  return seed({ createdAt: new Date(createdAt).toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-entry', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
     entryRef: last, stopLoss: last * 0.97, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
     consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 60_000).toISOString() },
     decision, opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
@@ -306,7 +307,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     try { return fn(); } finally { spy.mockRestore(); }
   }
   const pendingFields = (o: Row) => ({ client_order_id: o.client_order_id, account: o.account, venue: o.venue, instrument: o.instrument, side: o.side,
-    type: o.type, qty: num(o.qty), stop_price: num(o.stop_price), status: o.status, purpose: o.purpose, decision_id: o.decision_id,
+    type: o.type, qty: num(o.qty), stop_price: num(o.stop_price), limit_price: num(o.limit_price), status: o.status, purpose: o.purpose, decision_id: o.decision_id,
     reject_reason: o.reject_reason, position_id: o.position_id, filled_qty: num(o.filled_qty), created_at: num(o.created_at) });
   const sqliteOrder = (coid: string) => pendingFields(get<Row>('SELECT * FROM orders WHERE client_order_id=?', coid)!);
   const pgOrder = async (coid: string) => pendingFields((await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0]);
@@ -408,11 +409,12 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
 
   it('approval mode, a changed approval policy and an approval with execution evidence behave as in SQLite', async () => {
     const t0 = Date.now();
-    const [approved, changed, evidenced] = [0, 1, 2].map(() => entryReport(instrument, last, t0, 'APPROVED_FOR_USER_CONFIRMATION'));
+    const [approved, changed, evidenced, tampered, pricey] = [0, 1, 2, 3, 4].map(() => entryReport(instrument, last, t0, 'APPROVED_FOR_USER_CONFIRMATION'));
     const bot = entryReport(instrument, last, t0);
     await importSnapshot();
     const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
     const gates = { approved: request(approved, at, fill), changed: request(changed, at, fill), evidenced: request(evidenced, at, fill), bot: request(bot, at, fill) };
+    const tamperedGate = request(tampered, at, fill), priceyGate = request(pricey, at, fill);
     // APPROVAL mode: approvals queue and the owner executes; automatic entries are halted and write nothing.
     const control = String((await query(`SELECT value FROM settings WHERE key='control'`))[0].value);
     await query(`UPDATE settings SET value=$1 WHERE key='control'`, [JSON.stringify({ ...JSON.parse(control), mode: 'APPROVAL' })]);
@@ -427,6 +429,22 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await settle(query, { ...gates.changed, report: stale, at: Date.now(), actor: 'owner' }))
       .toEqual({ ok: false, reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy', recorded: true });
     expect((await pgOrder(`entry-${changed.candidateId}`)).status).toBe('REJECTED');
+
+    // The approval's recorded ceilings bind execution (PR #147): a tampered pending quantity is refused without a
+    // row change, and a fill above the approved limit price is recorded as a refusal on the pending order.
+    for (const r of [tampered, pricey]) expect(await approvals(query).queue({ fence, at, report: r, admission: admission(r) })).toMatchObject({ ok: true });
+    const pendingQty = Number((await query('SELECT qty FROM orders WHERE client_order_id=$1', [`entry-${tampered.candidateId}`]))[0].qty);
+    expect(pendingQty).toBeGreaterThan(0);
+    expect(Number((await query('SELECT limit_price FROM orders WHERE client_order_id=$1', [`entry-${tampered.candidateId}`]))[0].limit_price)).toBeGreaterThan(0);
+    await query('UPDATE orders SET qty=$1 WHERE client_order_id=$2', [pendingQty * 2, `entry-${tampered.candidateId}`]);
+    const tamperedOut = await settle(query, { ...tamperedGate, at: Date.now(), actor: 'owner' });
+    expect(tamperedOut)
+      .toEqual({ ok: false, reason: 'APPROVAL_BOUNDS_UNVERIFIED: re-evaluate before approving this entry' });
+    expect((await pgOrder(`entry-${tampered.candidateId}`)).status).toBe('PENDING_APPROVAL');
+    const limit = Number((await query('SELECT limit_price FROM orders WHERE client_order_id=$1', [`entry-${pricey.candidateId}`]))[0].limit_price);
+    expect(await settle(query, { ...priceyGate, at: Date.now(), actor: 'owner', priceEntry: () => ({ price: limit * 1.01, impactBps: 1, basis: 'BOOK' }) }))
+      .toEqual({ ok: false, reason: 'APPROVAL_PRICE_EXCEEDED: re-evaluate before approving a higher entry price', recorded: true });
+    expect((await pgOrder(`entry-${pricey.candidateId}`)).status).toBe('REJECTED');
 
     // A pending approval that carries execution evidence is never closed: it stays for reconciliation.
     await query(`UPDATE orders SET filled_qty=1 WHERE client_order_id=$1`, [`entry-${evidenced.candidateId}`]);

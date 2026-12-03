@@ -27,8 +27,13 @@ export interface SessionEntry { scope: EntryScope; strategy: { id: string; versi
  */
 export function paperSpotEntryDenial(fence: LeaseFence | null, at: number, entryCreatedAt?: number, entry?: SessionEntry): string | null {
   const session = durableSessionStatus();
-  // Offline simulations can use their seeded paper controls without an online engine or mandate.
-  if (!session) return config.offline ? null : 'PAPER_SPOT_SESSION_REQUIRED';
+  // Offline PAPER can run without an online mandate, but it still settles through the same ledger.
+  // Recheck fill evidence under the OMS write lock even if the integrity latch could not be persisted.
+  if (!session) {
+    if (!config.offline) return 'PAPER_SPOT_SESSION_REQUIRED';
+    if (!fillEvidenceMismatches()) return null;
+    return unreconciledPaperOrders() ? 'UNRECONCILED_PAPER_ORDERS' : 'EXECUTION_NOT_RECONCILED';
+  }
   if (session.state !== 'RUNNING') return 'SESSION_NOT_RUNNING';
   if (session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER') return 'SESSION_NOT_SPOT_PAPER';
   const mandate = mandateEntryDenial(session, at, entry);
