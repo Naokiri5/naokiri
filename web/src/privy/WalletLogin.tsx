@@ -28,7 +28,7 @@ function friendly(e: unknown) {
   return e instanceof Error ? e.message : 'Wallet verification failed';
 }
 
-export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => void }) {
+export function WalletLogin({ appId, onDone, walletOnly = false }: { appId: string; onDone: () => void; walletOnly?: boolean }) {
   const { ready, authenticated, logout, getAccessToken } = usePrivy();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,7 +83,7 @@ export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => vo
     }
   };
   return <WalletAccess title="Connect your wallet">
-    <p>Sign in to the MIA command center using your Privy-connected wallet. No passphrase or seed phrase required.</p>
+    <p>{walletOnly ? 'Verify your MIA owner wallet in this preview.' : 'Sign in to the MIA command center using your Privy-connected wallet.'} No passphrase or seed phrase required.</p>
     <button className="primary mia-wallet-button" disabled={!ready || busy || loggingOut} onClick={start}>
       {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : 'Connect wallet with Privy'}
     </button>

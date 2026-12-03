@@ -14,6 +14,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import * as auth from './auth.js';
 import * as privy from '../security/privy.js';
+import { readSessionCookie, sessionCookie } from '../security/authSession.js';
 import * as totp from '../security/totp.js';
 import { authMode, passphraseSignInAllowed, stepUpMethod, verifyStepUp } from '../security/stepUp.js';
 import { createVerifiedBackup } from '../ops/backup.js';
@@ -80,8 +81,7 @@ import { provider, ProviderError } from '../providers/http.js';
 import { limiter, RateLimitError } from '../core/ratelimit.js';
 import { sha256 } from '../core/util.js';
 
-const COOKIE = 'mia_session';
-const tokenOf = (req: FastifyRequest) => (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+const tokenOf = (req: FastifyRequest) => readSessionCookie(req.headers.cookie);
 const bad = (reply: FastifyReply, code: number, msg: string) => reply.code(code).send({ error: msg });
 /** Step-up shares the login brute-force limits (per client + global), so it can no longer be guessed freely. */
 const stepUp = (req: FastifyRequest, body: any) => verifyStepUp(
@@ -246,13 +246,12 @@ export async function routes(app: FastifyInstance) {
   // "connected" flag, or a browser-supplied owner role.
   app.post('/api/auth/privy/login', async (req, reply) => {
     if (authMode() !== 'privy') throw httpError(403, 'wallet login is disabled in offline recovery mode');
-    const { accessToken } = z.object({ accessToken: z.string().min(20).max(4096) }).strict().parse(req.body);
+    const { accessToken } = privy.privySignInBody.parse(req.body);
     const token = await privy.loginWithPrivy(accessToken, req.ip, { backup: () => { createVerifiedBackup(); } });
     return issue(reply, token);
   });
   app.get('/api/auth/privy/config', async () => privy.privyPublicConfig());
-  const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${config.secureCookie ? '; Secure' : ''}`;
-  app.post('/api/auth/logout', async (req, reply) => { auth.logout(tokenOf(req)); reply.header('set-cookie', `${COOKIE}=; ${cookieFlags}; Max-Age=0`); return { ok: true }; });
+  app.post('/api/auth/logout', async (req, reply) => { auth.logout(tokenOf(req)); reply.header('set-cookie', sessionCookie(undefined, config.secureCookie)); return { ok: true }; });
   app.post('/api/settings/password', async (req) => {
     passphraseOnly();
     const b = z.object({ current: PW, next: PW }).parse(req.body);
@@ -275,7 +274,7 @@ export async function routes(app: FastifyInstance) {
     const { otp } = z.object({ otp: z.string().regex(/^\d{6}$/) }).strict().parse(req.body);
     return totp.confirmEnrollment(otp, 'session:' + sha256(tokenOf(req) ?? ''));
   });
-  function issue(reply: FastifyReply, token: string) { reply.header('set-cookie', `${COOKIE}=${token}; ${cookieFlags}; Max-Age=43200`); return { ok: true }; }
+  function issue(reply: FastifyReply, token: string) { reply.header('set-cookie', sessionCookie(token, config.secureCookie)); return { ok: true }; }
 
   // ── live stream (SSE) ──
   const maxStreamFrameBytes = 64 * 1024;

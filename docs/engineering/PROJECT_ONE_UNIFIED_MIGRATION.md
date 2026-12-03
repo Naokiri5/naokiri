@@ -148,6 +148,10 @@ and public Privy response, the PostgreSQL owner session repository, the Vercel p
 existing wallet screen. An isolated PostgreSQL role will have access to the canonical auth tables in the
 rehearsal schema. The preview session grants wallet identity only. This package leaves the production API,
 the dashboard API, MFA, the single financial writer and BrainOS lane authority behind their existing gates.
+The preview requires the named Vercel preview branch and deployment origin. `scripts/privy-wallet-preview-grants.sql`
+scopes Neon access to settings, sessions and redacted audit writes. The PostgreSQL 16 role test proves sign-in,
+logout, and refusal of owner binding writes and ledger reads. The Privy dashboard must allow the exact preview
+origin before the owner can complete a real wallet challenge.
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new

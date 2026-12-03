@@ -1,5 +1,5 @@
-// ADR-INFRA-001: the canonical Vercel project builds the existing workspaces, serves the static interface and
-// answers every /api request with a fail-closed 503. Offline checks only; no network or deployment.
+// ADR-INFRA-001: the canonical Vercel project builds and serves the interface, with a preview-only wallet gateway
+// and a fail-closed API gate for the rest of the runtime. Offline checks only; no network or deployment.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -26,13 +26,10 @@ test('no repository-root config that the web-rooted project would silently ignor
   assert.throws(() => readdirSync(new URL('api/', root)), /ENOENT/);
 });
 
-test('the inert deployment exposes exactly one API function until the runtime gate is deliberately replaced', () => {
-  // A second filesystem function may receive requests independently of rewrites. Do not
-  // introduce BFF/command endpoints into this preview before the runtime is qualified.
+test('only the wallet preview gateway and the inert gate are deployable API functions', () => {
   const files = readdirSync(new URL('web/api/', root), { withFileTypes: true });
-  assert.equal(files.length, 1);
-  assert.equal(files[0].name, 'runtime-gate.mjs');
-  assert.ok(files[0].isFile());
+  assert.deepEqual(files.map(file => file.name).sort(), ['auth-gateway.ts', 'runtime-gate.mjs']);
+  assert.ok(files.every(file => file.isFile()));
 });
 
 test('ignored builds use only the verified documentation-only preview helper', () => {
@@ -41,8 +38,11 @@ test('ignored builds use only the verified documentation-only preview helper', (
   assert.match(config.ignoreCommand, /exit 1/);
 });
 
-test('every API path reaches the fail-closed gate and the SPA fallback never captures /api', () => {
-  const [api, spa, ...rest] = config.rewrites;
+test('only the four exact wallet routes precede the API fallback', () => {
+  const [authState, authConfig, authLogin, authLogout, api, spa, ...rest] = config.rewrites;
+  assert.deepEqual([authState, authConfig, authLogin, authLogout],
+    ['/api/auth/state', '/api/auth/privy/config', '/api/auth/privy/login', '/api/auth/logout']
+      .map(source => ({ source, destination: '/api/auth-gateway' })));
   assert.deepEqual(api, { source: '/api/:path*', destination: '/api/runtime-gate' });
   assert.equal(spa.destination, '/index.html');
   assert.equal(rest.length, 0);
@@ -52,7 +52,7 @@ test('every API path reaches the fail-closed gate and the SPA fallback never cap
   // `/api` alone is safe only because the API rewrite is first and `:path*` accepts zero segments (queries are ignored).
   const apiPattern = /^\/api(?:\/.*)?$/;
   for (const path of ['/api', '/api/', '/api/a/b']) assert.ok(apiPattern.test(path), path);
-  assert.equal(config.rewrites.indexOf(api), 0);
+  assert.equal(config.rewrites.indexOf(api), 4);
   const apiHeaders = config.headers.find((entry) => entry.source === '/api/(.*)').headers;
   assert.ok(apiHeaders.some(({ key, value }) => key === 'Cache-Control' && /no-store/.test(value)));
 });

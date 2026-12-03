@@ -19,7 +19,7 @@ import { useMiaTheme } from './theme';
 import { useWorkspacePreferences } from './workspacePreferences';
 import './cockpit.css';
 
-type AuthReply = { mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig; stepUp?: string };
+type AuthReply = { mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig; stepUp?: string; scope?: 'wallet-only' };
 export default function ProtectedApp() {
   const [auth, setAuth] = useState<AuthReply | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +44,7 @@ export default function ProtectedApp() {
   }, []);
   useEffect(() => { void load(); const f = () => setAuth(a => a ? { ...a, authenticated: false } : a);
     window.addEventListener('mia:unauthorized', f); return () => window.removeEventListener('mia:unauthorized', f); }, [load]);
-  useEffect(() => { if (auth?.authenticated) connectStream(); else disconnectStream(); }, [auth?.authenticated]);
+  useEffect(() => { if (auth?.authenticated && auth.scope !== 'wallet-only') connectStream(); else disconnectStream(); }, [auth?.authenticated, auth?.scope]);
   if (error) return <WalletAccess title="Unable to connect to MIA" role="alert">
     <p>{error}</p>
     <button className="primary mia-wallet-button" onClick={() => { setError(null); void load(); }}>Try again</button>
@@ -63,12 +63,34 @@ export default function ProtectedApp() {
 }
 function PrivyOwnerApp({ auth, load }: { auth: AuthReply; load: () => Promise<void> }) {
   const { logout } = usePrivy();
-  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} onDone={() => void load()} />;
-  return <Shell onLogout={async () => {
+  const walletOnly = auth.scope === 'wallet-only';
+  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} walletOnly={walletOnly} onDone={() => void load()} />;
+  const endPrivySession = async () => {
     requirePrivyLogout(auth.privy.appId!);
-    await logout(); completePrivyLogout(auth.privy.appId!);
+    if (!walletOnly) {
+      await logout();
+      completePrivyLogout(auth.privy.appId!);
+    }
+    // After preview logout the server session is gone. WalletLogin finishes SDK logout when Privy is ready.
     await load();
-  }} />;
+  };
+  return walletOnly ? <WalletPreviewSession onLogout={endPrivySession} /> : <Shell onLogout={endPrivySession} />;
+}
+
+function WalletPreviewSession({ onLogout }: { onLogout: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const signOut = async () => {
+    setBusy(true); setError(null);
+    try { await api('/api/auth/logout', { body: {} }); await onLogout(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Sign-out failed'); }
+    finally { setBusy(false); }
+  };
+  return <WalletAccess title="Wallet signed in">
+    <p>Your MIA owner session is active on this preview. The dashboard and trading services are locked.</p>
+    <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>
+    {error && <div className="banner stale" role="alert">{error}</div>}
+  </WalletAccess>;
 }
 
 function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {

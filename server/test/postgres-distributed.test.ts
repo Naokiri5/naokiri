@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
@@ -103,6 +103,48 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(report).toMatchObject({ persisted: false, destinationVerified: true, runtimeActivated: false });
     expect(report.canonicalMigrationChecksums).toHaveLength(report.sourceSchema);
     expect(await b('SELECT to_regnamespace($1)::text AS name', [target])).toEqual([{ name: null }]);
+  }, 60_000);
+
+  it('grants the wallet preview role only owner session and redacted audit access', async () => {
+    const preview = 'mia_rehearsal_wallet_access';
+    const role = 'mia_wallet_preview';
+    const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
+    const appId = 'cmtestprivyapp00000000001';
+    const keys = await generateKeyPair('ES256');
+    const signed = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(appId).setSubject(owner.userId).setExpirationTime('10m').sign(keys.privateKey);
+    vi.stubEnv('MIA_PRIVY_APP_ID', appId);
+    _setPrivyKeyForTests({ keys: [await exportJWK(keys.publicKey)] });
+    let roleCreated = false;
+    let schemaCreated = false;
+    try {
+      await a(`CREATE ROLE ${role} NOLOGIN NOINHERIT NOBYPASSRLS`);
+      roleCreated = true;
+      await importPostgresSnapshot(join(root!, 'stage'), preview, a);
+      schemaCreated = true;
+      await a(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
+      await a(readFileSync(new URL('../../scripts/privy-wallet-preview-grants.sql', import.meta.url), 'utf8'));
+      await b(`SET ROLE ${role}`);
+      const sessions = new PostgresPrivySessions(new PostgresRehearsalSession(b, preview), owner.userId);
+      expect(await sessions.sessionState()).toEqual({ linked: true, expiresAt: null });
+      const token = await sessions.signIn(signed, '192.0.2.15');
+      expect((await sessions.sessionState(token)).expiresAt).toBeGreaterThan(Date.now());
+      expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.login');
+      await expect(b(`UPDATE ${preview}.settings SET value='fixture' WHERE key='privy_link'`)).rejects.toMatchObject({ code: '42501' });
+      await expect(b(`SELECT amount_units FROM ${preview}.ledger_entries`)).rejects.toMatchObject({ code: '42501' });
+      await b(`UPDATE ${preview}.audit_log SET action='fixture'`);
+      expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.login');
+      await expect(b(`DELETE FROM ${preview}.audit_log`)).rejects.toMatchObject({ code: '42501' });
+      await sessions.logout(token);
+      expect(await sessions.sessionState(token)).toEqual({ linked: true, expiresAt: null });
+    } finally {
+      await a('ROLLBACK');
+      await b('RESET ROLE');
+      if (schemaCreated) await a(`DROP SCHEMA ${preview} CASCADE`);
+      if (roleCreated) await a(`DROP ROLE ${role}`);
+      _setPrivyKeyForTests(null);
+      vi.unstubAllEnvs();
+    }
   }, 60_000);
 
   it('serializes a Privy login against owner rebinding and revokes the old identity across connections', async () => {
