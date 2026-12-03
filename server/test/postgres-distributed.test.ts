@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { freshDb } from './helpers.js';
 import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
@@ -17,6 +18,8 @@ import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconcilia
 import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal } from '../src/portfolio/money.js';
+import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
+import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
 
 /** Two actual PostgreSQL sessions, not two adapters over a single embedded connection.
  * Intentionally accept ONLY the ephemeral loopback CI fixture, never a remote/production DSN.
@@ -92,6 +95,57 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(report.canonicalMigrationChecksums).toHaveLength(report.sourceSchema);
     expect(await b('SELECT to_regnamespace($1)::text AS name', [target])).toEqual([{ name: null }]);
   }, 60_000);
+
+  it('serializes a Privy login against owner rebinding and revokes the old identity across connections', async () => {
+    const app = 'cmtestprivyapp00000000001';
+    const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
+    const successor = { userId: 'did:privy:owner0000000002', linkedAt: owner.linkedAt + 1 };
+    const key = await generateKeyPair('ES256');
+    vi.stubEnv('MIA_PRIVY_APP_ID', app);
+    _setPrivyKeyForTests({ keys: [await exportJWK(key.publicKey)] });
+    const oldProof = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setExpirationTime('10m').sign(key.privateKey);
+    const settings = `"${schema}".settings`;
+    const sessionTable = `"${schema}".sessions`;
+    const activeRows = `SELECT token_hash FROM ${sessionTable}`;
+    let changing = false;
+    try {
+      await a(`INSERT INTO ${settings}(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
+      const first = new PostgresPrivySessions(new PostgresRehearsalSession(a, schema));
+      const second = new PostgresPrivySessions(new PostgresRehearsalSession(b, schema));
+      const session = await first.signIn(oldProof);
+      expect(await second.activeSessionExpiry(session)).toBeGreaterThan(Date.now());
+
+      await a('BEGIN'); changing = true;
+      await a(`UPDATE ${settings} SET value=$1, updated_at=$2 WHERE key='privy_link'`, [JSON.stringify(successor), successor.linkedAt]);
+      await a(`DELETE FROM ${sessionTable}`); // Canonical rebind revokes all sessions under the same lock.
+      const lockRequested = Promise.withResolvers<void>();
+      const observed: PgQuery = (sql, params) => {
+        const result = b(sql, params);
+        if (sql.includes("key='privy_link' FOR UPDATE")) lockRequested.resolve();
+        return result;
+      };
+      const racing = new PostgresPrivySessions(new PostgresRehearsalSession(observed, schema));
+      const rejected = expect(racing.signIn(oldProof)).rejects.toMatchObject({ statusCode: 401 });
+      await lockRequested.promise;
+      await a('COMMIT'); changing = false;
+
+      await rejected;
+      expect(await a(activeRows)).toEqual([]);
+      expect(await second.activeSessionExpiry(session)).toBeNull();
+
+      await a('BEGIN'); changing = true;
+      await a(`UPDATE ${settings} SET value=$1, updated_at=$2 WHERE key='privy_link'`, [JSON.stringify(owner), owner.linkedAt]);
+      await a(`DELETE FROM ${sessionTable}`);
+      await a('COMMIT'); changing = false;
+      expect(await second.activeSessionExpiry(session)).toBeNull();
+    } finally {
+      if (changing) await a('ROLLBACK');
+      await a(`DELETE FROM ${settings} WHERE key='privy_link'`);
+      _setPrivyKeyForTests(null);
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
 
   it('serializes competing PAPER allocations across two independent connections', async () => {
     const ownerA = new PostgresPaperAllocation(new PostgresRehearsalSession(a, schema));
