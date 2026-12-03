@@ -223,6 +223,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
       expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers: { ...headers, origin: 'https://foreign.vercel.app' }, body: loginBody }))?.status).toBe(403);
       expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers: { ...headers, 'x-mia-csrf': '0' }, body: loginBody }))?.status).toBe(403);
       expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: JSON.stringify({ address: 'fixture' }) }))?.status).toBe(400);
+      expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: 'x'.repeat(8193) }))?.status).toBe(413);
       expect(open).not.toHaveBeenCalled();
 
       const before = await dispatch('/api/auth/state');

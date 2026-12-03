@@ -63,9 +63,23 @@ async function loginProof(request: Request) {
     throw new AuthError('The login body must be JSON.', 415);
   }
   if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The login request is too large.', 413);
-  const body = await request.text();
-  if (Buffer.byteLength(body) > MAX_LOGIN_BYTES) throw new AuthError('The login request is too large.', 413);
-  try { return privySignInBody.parse(JSON.parse(body)).accessToken; }
+  const reader = request.body?.getReader();
+  if (!reader) throw new AuthError('A valid Privy access token is required.', 400);
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_LOGIN_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new AuthError('The login request is too large.', 413);
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  try { return privySignInBody.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).accessToken; }
   catch { throw new AuthError('A valid Privy access token is required.', 400); }
 }
 
