@@ -158,8 +158,29 @@ against the existing packages, not new systems. Status at `d339476`+:
 | PH25-PH32 website, API, Privy, security | interface N82-N89 | V29 v44 source still not supplied |
 | PH33-PH40 Vercel, PostgreSQL, Cloudflare, release | IN/R packages, owner decisions | one `miaai` project building; `/api` fail-closed; DNS and provider pending owner |
 
+**NEXUS FLOW (Phase 15) research increment**
+
+GitHub's comparison confirms `ad9c5c6` contains all commits from #148 and is 11 commits ahead. This stack starts at
+`ad9c5c6` and extends the existing DEEP sampler and `/api/choice/dual/status` read path. The 100-worker registry, the
+Risk Governor, OMS, FAST research, and the PostgreSQL writer and runtime assignments retain their existing owners.
+
+| Packages | Evidence and remaining work |
+|---|---|
+| OF04–OF06 | The existing bounded sampler normalizes prices and quantities, rejects sequence gaps and repeated aggregates, and expires evidence three seconds after the older of the last trade and depth transaction times. S51 reports gaps and strips expired values. |
+| OF07–OF09, OF11 | S51 exposes fixed-point delta, a sample-anchored CVD series, footprint, POC, the 70% value area and existing displayed depth measures. Coverage is the share of eligible finalized one-second buckets with verified prints. Both partial edges are excluded. Session CVD and event-level OFI remain open. |
+| OF13, OF18, OF29 | The deterministic Futures S51 skill appends to S01–S50 with a degraded manifest status. Individual usable samples may be ready for research and always abstain from a directional stance. The existing DEEP view displays scope, expiry, coverage and the sample features. |
+| OF01–OF03, OF10, OF12, OF14–OF17, OF19–OF28, OF30 | Continuous capture, recovery and durable replay are prerequisites for validated hypotheses, worker and QCI integration, execution research and unattended PAPER qualification. PH07, R1/R2, independent hosted protection, and prospective certification remain open. |
+
+The source digest hashes accepted normalized snapshot, depth-diff, and aggregate-trade records with exchange and
+receive times, scoped to instrument and sample start. Tests replay fixtures through the sampler. No prospective
+market or session evidence was collected in this increment.
+
+Independent AEGIS review found two medium data-integrity issues and no high findings. The first aggregate bucket
+now requires an earlier sequence anchor to count toward coverage, so the sampler drops that unanchored bucket.
+The S51 availability timestamp now records sample completion. The older source timestamp controls expiry.
+
 **Open review items (LOW, not blocking):** order-flow sample usually displays as unavailable (3 s expiry vs 30 s poll);
-order-flow 256-cell cap counts unpublished edge seconds; liquidity condition workers count as predictive support;
+liquidity condition workers count as predictive support;
 a persistently late protection pass keeps entries blocked; transient
 DEADLINE still counts toward quarantine.
 

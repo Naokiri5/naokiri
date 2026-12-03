@@ -97,11 +97,14 @@ describe('running dual-intelligence background research', () => {
       () => true, async () => [], {}, async () => sampled);
     expect(state.deep.marketTruth).toMatchObject({ symbol: 'BTCUSDT', status: 'OBSERVED', tradingAuthority: false,
       evidence: { depth: { imbalanceBps: 0, bidLevels: 1, askLevels: 1 }, flow: null } });
+    expect(dualResearchStatus(NOW).deep.orderFlow).toMatchObject({ skillId: 'S51', status: 'WARMING_UP',
+      stance: 'ABSTAIN', financialAuthority: false, integrity: { coveredSeconds: 0, coverage: 0 } });
     expect(state.asOf).toBeGreaterThanOrEqual(NOW);
     expect(dualResearchStatus(NOW).asOf).toBe(NOW);
     expect(state.deep.result?.asOf).toBe(NOW - 2000);
     expect(state.deep.result?.tradingAuthority).toBe(false);
     expect(dualResearchStatus(NOW + 3_000).deep.marketTruth).toMatchObject({ status: 'STALE', evidence: null });
+    expect(dualResearchStatus(NOW + 3_000).deep.orderFlow).toMatchObject({ status: 'STALE', features: null });
   });
 
   it('prepares a Solana snapshot once and persists finalized mint restrictions in its existing candidate', async () => {

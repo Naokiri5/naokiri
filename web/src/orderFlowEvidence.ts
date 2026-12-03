@@ -7,6 +7,7 @@ export interface OrderFlowSample {
   observedAt: number;
   expiresAt: number;
   evidence: null | {
+    sourceDigest?: string;
     depth: { levelLimit: number; bidLevels: number; askLevels: number; trackedBidLevels: number; trackedAskLevels: number;
       bidBaseFp: string; askBaseFp: string; imbalanceBps: number; spreadMilliBps: number; micropriceFp: string };
     flow: null | {
@@ -16,6 +17,21 @@ export interface OrderFlowSample {
       levels: null | { priceFp: string; buyBaseFp: string; sellBaseFp: string; deltaBaseFp: string; aggregatePrints: number }[];
     };
   };
+}
+
+export interface OrderFlowSkill {
+  skillId: 'S51';
+  instrumentId: string;
+  expiresAt: number | null;
+  status: 'READY' | 'WARMING_UP' | 'STALE' | 'GAP' | 'UNAVAILABLE';
+  stance: 'ABSTAIN';
+  reasons: readonly string[];
+  financialAuthority: false;
+  integrity: { sourceDigest: string | null; coveredSeconds: number; finalizedSeconds: number };
+  features: {
+    sampleCvd: readonly { startMs: number; endMs: number; cumulativeDeltaFp: string }[] | null;
+    valueArea: { lowPriceFp: string; highPriceFp: string } | null;
+  } | null;
 }
 
 /** Conservative expiry from server clock and monotonic time since request was sent.

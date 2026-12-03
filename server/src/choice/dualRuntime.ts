@@ -1,6 +1,7 @@
 import { config } from '../config.js';
 import { sampleFuturesMarketTruth, type FuturesTruthObservation } from '../providers/binanceFuturesMarketTruth.js';
 import { market } from '../market/store.js';
+import { projectOrderFlowEvidence, type OrderFlowEvidence } from '../market/orderFlowEvidence.js';
 import { isDbOpen } from '../db/db.js';
 import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
   type FastRouteObservation, type FastSwapObservation, type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
@@ -62,12 +63,13 @@ function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol,
   // or on a read while the next research pass is running.
   const marketTruth = sample?.status === 'OBSERVED' && (now < sample.observedAt || now >= sample.expiresAt)
     ? { ...sample, status: 'STALE' as const, reason: 'SAMPLE_EXPIRED', evidence: null } : sample;
-  if (!result) return { ...reading, symbol, stale, marketTruth };
+  const orderFlow = symbol === null ? null : projectOrderFlowEvidence(symbol, sample, now);
+  if (!result) return { ...reading, symbol, stale, marketTruth, orderFlow };
   const freshContext = <T extends { localAt: number }>(item: T | null) =>
     item && item.localAt <= now && now - item.localAt <= FUTURES_CONTEXT_MAX_AGE_MS ? item : null;
   const directionForecasts = Object.fromEntries(Object.entries(result.directionForecasts)
     .filter(([, forecast]) => !stale && forecast.targetAt > now));
-  return { ...reading, symbol, stale, marketTruth, result: { ...result, directionForecasts, marketContext: {
+  return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, marketContext: {
     funding: freshContext(result.marketContext.funding), openInterest: freshContext(result.marketContext.openInterest),
   } } };
 }
@@ -79,8 +81,8 @@ export interface DualResearchRuntimeStatus {
   tradingAuthority: false;
   backgroundRunning: boolean;
   fast: { checkedAt: number; stale: boolean; result: FastResearchResult | null; launchIntake: FlinIntakeResult | null };
-  deep: DeepReading & { symbol: FuturesResearchSymbol | null; stale: boolean };
-  deepInstruments: (DeepReading & { instrumentId: string; symbol: FuturesResearchSymbol; stale: boolean })[];
+  deep: DeepReading & { symbol: FuturesResearchSymbol | null; stale: boolean; orderFlow: OrderFlowEvidence | null };
+  deepInstruments: (DeepReading & { instrumentId: string; symbol: FuturesResearchSymbol; stale: boolean; orderFlow: OrderFlowEvidence | null })[];
 }
 
 /** A snapshot is always explicitly labeled stale; old plans must never be treated as fresh. */

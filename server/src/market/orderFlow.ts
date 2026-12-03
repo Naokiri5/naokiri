@@ -7,6 +7,8 @@ import type { TradeBar, TradeEvent } from './tradeBars.js';
  * All volume/price values use the incumbent 1e9 fixed-point market format.
  */
 const MAX_PRICE_TIME_LEVELS = 256;
+// At most eight one-second buckets intersect a 6.5s sample generation.
+const MAX_SAMPLE_SECONDS = 8;
 const DEPTH_LEVEL_LIMIT = 10;
 type Level = { buy: bigint; sell: bigint; prints: number };
 const emptyLevel = (): Level => ({ buy: 0n, sell: 0n, prints: 0 });
@@ -38,22 +40,27 @@ export interface ObservedFlow {
 }
 
 export class ObservedFlowProfile {
-  private readonly seconds = new Map<number, Map<bigint, Level>>();
-  private count = 0;
-  private overflow = false;
+  private readonly seconds = new Map<number, Map<bigint, Level> | null>();
+  private windowOverflow = false;
 
   /** Called only after the canonical builder accepts this event. */
   accept(trade: TradeEvent) {
-    if (this.overflow) return;
+    if (this.windowOverflow) return;
     const start = Math.floor(trade.eventTimeMs / 1_000) * 1_000;
     let levels = this.seconds.get(start);
-    if (!levels) { levels = new Map(); this.seconds.set(start, levels); }
+    if (levels === null) return;
+    if (!levels) {
+      if (this.seconds.size === MAX_SAMPLE_SECONDS) {
+        this.windowOverflow = true; this.seconds.clear(); return;
+      }
+      levels = new Map(); this.seconds.set(start, levels);
+    }
     let level = levels.get(trade.priceFp);
     if (!level) {
-      if (this.count === MAX_PRICE_TIME_LEVELS) {
-        this.overflow = true; this.seconds.clear(); return;
+      if (levels.size === MAX_PRICE_TIME_LEVELS) {
+        this.seconds.set(start, null); return;
       }
-      level = emptyLevel(); levels.set(trade.priceFp, level); this.count++;
+      level = emptyLevel(); levels.set(trade.priceFp, level);
     }
     if (trade.aggressor === 'buy') level.buy += trade.baseQtyFp;
     else level.sell += trade.baseQtyFp;
@@ -77,11 +84,14 @@ export class ObservedFlowProfile {
     };
     const unavailable = (profileStatus: 'LEVEL_LIMIT' | 'BAR_MISMATCH'): ObservedFlow =>
       ({ ...summary, profileStatus, pointOfControlPriceFp: null, levels: null });
-    if (this.overflow) return unavailable('LEVEL_LIMIT');
+    if (this.windowOverflow) return unavailable('LEVEL_LIMIT');
     const combined = new Map<bigint, Level>();
+    let publishedCells = 0;
     for (const bar of bars) {
       const observed = this.seconds.get(bar.startMs);
-      if (!observed) return unavailable('BAR_MISMATCH');
+      if (observed === undefined) return unavailable('BAR_MISMATCH');
+      if (observed === null || (publishedCells += observed.size) > MAX_PRICE_TIME_LEVELS)
+        return unavailable('LEVEL_LIMIT');
       const check = emptyLevel();
       for (const [price, level] of observed) {
         sum(check, level);
@@ -101,6 +111,23 @@ export class ObservedFlowProfile {
     });
     return { ...summary, profileStatus: 'OBSERVED', pointOfControlPriceFp: poc === null ? null : String(poc), levels };
   }
+}
+
+/** Expand from POC toward the higher-volume adjacent price; lower price wins ties. */
+export function observedValueArea(flow: ObservedFlow | null) {
+  if (flow?.profileStatus !== 'OBSERVED' || !flow.levels) return null;
+  const prices = flow.levels.map(level => level.priceFp);
+  const volumes = flow.levels.map(level => BigInt(level.buyBaseFp) + BigInt(level.sellBaseFp));
+  const poc = prices.indexOf(flow.pointOfControlPriceFp ?? '');
+  if (poc < 0) return null;
+  const total = volumes.reduce((sum, volume) => sum + volume, 0n);
+  let low = poc, high = poc, included = volumes[poc];
+  while (included * 10n < total * 7n) {
+    if (low > 0 && (high === volumes.length - 1 || volumes[low - 1] >= volumes[high + 1]))
+      included += volumes[--low];
+    else included += volumes[++high];
+  }
+  return { lowPriceFp: prices[low], highPriceFp: prices[high] };
 }
 
 export interface ObservedDepth {

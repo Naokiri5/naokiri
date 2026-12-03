@@ -50,14 +50,21 @@ const metrics=()=>({
 describe('BrainOS 7 uses existing workers and truthful internal skills',()=>{
   it('wraps canonical workers without creating duplicate evaluators or a second finance engine',()=>{
     expect(BRAIN_ROLES).toHaveLength(WORKERS.length);
-    expect(BRAIN_SKILLS).toHaveLength(50);
+    expect(BRAIN_SKILLS).toHaveLength(51);
     expect(new Set(BRAIN_ROLES.map(r=>r.workerId)).size).toBe(WORKERS.length);
-    expect(new Set(BRAIN_SKILLS.map(s=>s.id)).size).toBe(50);
+    expect(new Set(BRAIN_SKILLS.map(s=>s.id)).size).toBe(51);
     expect(BRAIN_ROLES.every(r=>r.canRequestFinancialAction===false)).toBe(true);
     expect(BRAIN_SKILLS.every(s=>s.financialAuthority===false)).toBe(true);
     expect(BRAIN_SKILLS.find(s=>s.id==='S09')?.status).toBe('BLOCKED');
+    expect(BRAIN_SKILLS.at(-1)).toMatchObject({
+      id: 'S51', name: 'Order Flow Intelligence', version: '1.0.0', lane: 'HOT',
+      status: 'DEGRADED', executionClass: 'DETERMINISTIC', financialAuthority: false,
+      supportedMarkets: ['FUTURES'], maxEvidenceAgeMs: 3_000,
+      requiredSources: ['binance_usdm_aggregate_trades', 'binance_usdm_reconstructed_depth'],
+    });
+    expect(BRAIN_ROLES.some(role => role.skills.includes('S51'))).toBe(false);
     expect(brainRegistryOverview()).toMatchObject({
-      registeredWorkers:WORKERS.length,roles:WORKERS.length,skills:50,tradingAuthority:false,
+      registeredWorkers:WORKERS.length,roles:WORKERS.length,skills:51,tradingAuthority:false,
     });
   });
   it('fails closed on absent, future, unverified or stale required source',()=>{
