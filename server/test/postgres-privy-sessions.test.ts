@@ -189,18 +189,22 @@ describe('PostgreSQL Privy session rehearsal', () => {
     }
   });
 
-  it('opens and revokes a wallet preview session through the exact protected HTTP routes', async () => {
+  it.each([
+    { label: '#155', branch: 'codex/mia-privy-wallet-preview', schema: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview' },
+    { label: '#158', branch: 'codex/mia-privy-one-owner-wallets', schema: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview' },
+  ])('opens and revokes a $label wallet preview session through its exact protected HTTP routes', async (profile) => {
     const host = 'miaai-test-preview.vercel.app';
     const origin = `https://${host}`;
     const previewEnv = {
-      VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'codex/mia-privy-wallet-preview', VERCEL_URL: host,
+      VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: profile.branch, VERCEL_URL: host,
       MIA_WALLET_PREVIEW: '1', MIA_PRIVY_OWNER_ID: owner.userId,
-      MIA_WALLET_PREVIEW_DATABASE_URL: 'postgresql://mia_wallet_preview:fixture@db-fixture.neon.tech/fixture',
+      MIA_WALLET_PREVIEW_DATABASE_URL: `postgresql://${profile.role}:fixture@db-fixture.neon.tech/fixture`,
     };
     const previous = Object.fromEntries(Object.keys(previewEnv).map(key => [key, process.env[key]]));
     for (const [key, value] of Object.entries(previewEnv)) vi.stubEnv(key, value);
     const open = vi.fn();
-    const withSessions = async <T,>(config: { owner: string }, work: (session: PostgresPrivySessions) => Promise<T>) => {
+    const withSessions = async <T,>(config: { owner: string; schema: string }, work: (session: PostgresPrivySessions) => Promise<T>) => {
+      expect(config.schema).toBe(profile.schema);
       open();
       return work(new PostgresPrivySessions(new PostgresRehearsalSession(query, schema), config.owner));
     };

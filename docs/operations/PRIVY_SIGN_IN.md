@@ -29,6 +29,16 @@ The Vercel identity gateway is in draft #155. The Privy One sign-in options and 
 4. The Vercel identity candidate serves only `/api/auth/state`, `/api/auth/privy/config`, `/api/auth/privy/login` and `/api/auth/logout`. It requires the exact canonical origin, `MIA_WALLET_PRODUCTION=1` and a sensitive `MIA_WALLET_DATABASE_URL` for the restricted production PostgreSQL role. Keep previews on their separate schema and credentials. The full dashboard requires the persistent Fastify backend until the canonical PostgreSQL migration, streaming and runtime are qualified.
 5. Place the domain's DNS and HTTPS routing under operator control (Cloudflare can provide DNS/proxy). Confirm cookies, `/api/auth/state`, and authenticated API/SSE requests work through the production HTTPS origin. Never allow cache/CDN storage for `/api/*` responses.
 
+## Protected Privy One rehearsal
+
+Use the stable [Vercel branch alias](https://miaai-git-codex-mia-privy-one-owner-wallets-mia-a3d2.vercel.app/app/wallet)
+after its deployment points to the reviewed #158 revision. Keep Vercel Authentication enabled and approve this
+exact HTTPS origin in Privy for the owner check. The `codex/mia-privy-one-owner-wallets` branch uses its own
+`mia_rehearsal_privy_one_preview` schema and the role from `scripts/privy-one-preview-grants.sql`. Bind its
+`MIA_WALLET_PREVIEW=1`, sensitive `MIA_WALLET_PREVIEW_DATABASE_URL` and owner setting to this Preview branch.
+The role handles owner sign-in, session recovery and sign-out. Production wallet metadata stays in its production
+scope. Removing or disabling the branch's preview switch and redeploying returns the rehearsal to the runtime gate.
+
 ## Owner enrollment
 
 - The approved owner ID is a **Privy user DID**, not an Ethereum/Solana wallet address.

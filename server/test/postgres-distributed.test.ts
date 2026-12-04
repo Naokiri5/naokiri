@@ -107,6 +107,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
 
   it.each([
     { label: 'preview', preview: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview', grants: 'privy-wallet-preview-grants.sql' },
+    { label: 'Privy One preview', preview: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview', grants: 'privy-one-preview-grants.sql' },
     { label: 'production', preview: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production', grants: 'privy-wallet-production-grants.sql' },
   ])('grants the wallet $label role only owner session and redacted audit access', async ({ preview, role, grants }) => {
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };

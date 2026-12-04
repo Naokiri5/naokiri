@@ -54,6 +54,35 @@ describe('wallet sign-in deployment selection', () => {
     expect(at(SITE)).toBeNull();
   });
 
+  it('binds the Privy One rehearsal to its exact branch, Vercel hosts and isolated role', () => {
+    const branch = 'codex/mia-privy-one-owner-wallets';
+    const host = 'miaai-build-fixture.vercel.app';
+    const alias = 'miaai-git-codex-mia-privy-one-owner-wallets-fixture.vercel.app';
+    const db = 'postgresql://mia_wallet_privy_one_preview:fixture@ep-fixture.neon.tech/neondb';
+    const env = { ...production, VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: branch, VERCEL_URL: host,
+      VERCEL_BRANCH_URL: alias, MIA_WALLET_PREVIEW: '1', MIA_WALLET_PREVIEW_DATABASE_URL: db };
+    stub(env);
+    for (const name of [host, alias]) {
+      expect(at('https://' + name)).toMatchObject({
+        schema: 'mia_rehearsal_privy_one_preview', applicationName: 'mia_privy_one_preview',
+      });
+    }
+    for (const origin of ['http://' + host, 'https://' + host + ':8443', SITE, 'https://nearby.vercel.app'])
+      expect(at(origin)).toBeNull();
+    for (const change of [
+      { MIA_WALLET_PREVIEW: '0' },
+      { VERCEL_GIT_COMMIT_REF: 'codex/mia-privy-one-owner-wallets-copy' },
+      { VERCEL_GIT_COMMIT_REF: 'codex/mia-privy-wallet-preview' },
+      { MIA_WALLET_PREVIEW_DATABASE_URL: db.replace('mia_wallet_privy_one_preview', 'mia_wallet_preview') },
+      { MIA_WALLET_PREVIEW_DATABASE_URL: production.MIA_WALLET_DATABASE_URL },
+    ]) {
+      stub({ ...env, ...change });
+      expect(at('https://' + alias)).toBeNull();
+    }
+    stub({ ...production, MIA_WALLET_DATABASE_URL: db });
+    expect(at(SITE)).toBeNull();
+  });
+
   it('hands every route other than the four identity routes back to the runtime gate', async () => {
     stub(production);
     const open = vi.fn();

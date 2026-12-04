@@ -9,6 +9,7 @@ export const PG16_REQUIRED_SUITE_COUNT = 2;
 export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'fences competing migration rehearsals before DDL and releases the transaction lock on rollback',
   'grants the wallet preview role only owner session and redacted audit access',
+  'grants the wallet Privy One preview role only owner session and redacted audit access',
   'grants the wallet production role only owner session and redacted audit access',
   'serializes a Privy login against owner rebinding and revokes the old identity across connections',
   'shares Privy login lockouts and the in-flight global budget across PostgreSQL connections',

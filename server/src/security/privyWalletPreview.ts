@@ -15,17 +15,18 @@ const ROUTES = new Map([
 ]);
 
 /**
- * The two deployments that may serve wallet identity routes. Each has its own switch, schema, login role and
- * database variable so a preview credential can never reach production data and vice versa. Neither grants
- * dashboard, execution or wallet-action authority: every other /api path stays behind the runtime gate.
+ * Each approved branch uses a distinct schema and login role with branch-scoped Preview bindings. Production
+ * uses its own switch and database variable. The profiles only grant wallet identity, so every other /api
+ * path stays behind the runtime gate.
  */
 const DEPLOYMENTS = {
   preview: { schema: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview',
     databaseVar: 'MIA_WALLET_PREVIEW_DATABASE_URL', applicationName: 'mia_privy_wallet_preview' },
+  privyOnePreview: { schema: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview',
+    databaseVar: 'MIA_WALLET_PREVIEW_DATABASE_URL', applicationName: 'mia_privy_one_preview' },
   production: { schema: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production',
     databaseVar: 'MIA_WALLET_DATABASE_URL', applicationName: 'mia_privy_wallet_production' },
 } as const;
-const PREVIEW_BRANCH = 'codex/mia-privy-wallet-preview';
 
 export type WalletDeployment = { owner: string; connectionString: string; schema: string; applicationName: string };
 
@@ -37,15 +38,20 @@ function productionOrigin(origin: URL) {
     origin.protocol === 'https:' && origin.origin === canonical.origin;
 }
 
-function previewOrigin(origin: URL) {
-  if (process.env.VERCEL_ENV !== 'preview' || process.env.VERCEL_GIT_COMMIT_REF !== PREVIEW_BRANCH ||
-      process.env.MIA_WALLET_PREVIEW !== '1') return false;
+function previewDeployment(origin: URL) {
+  if (process.env.VERCEL_ENV !== 'preview' || process.env.MIA_WALLET_PREVIEW !== '1') return null;
   const hosts = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL];
-  return origin.protocol === 'https:' && /^[a-z0-9-]+\.vercel\.app$/.test(origin.host) && hosts.includes(origin.host);
+  if (origin.protocol !== 'https:' || !/^[a-z0-9-]+\.vercel\.app$/.test(origin.host) || !hosts.includes(origin.host))
+    return null;
+  switch (process.env.VERCEL_GIT_COMMIT_REF) {
+    case 'codex/mia-privy-wallet-preview': return DEPLOYMENTS.preview;
+    case 'codex/mia-privy-one-owner-wallets': return DEPLOYMENTS.privyOnePreview;
+    default: return null;
+  }
 }
 
 export function walletDeployment(origin: URL): WalletDeployment | null {
-  const target = productionOrigin(origin) ? DEPLOYMENTS.production : previewOrigin(origin) ? DEPLOYMENTS.preview : null;
+  const target = productionOrigin(origin) ? DEPLOYMENTS.production : previewDeployment(origin);
   if (!target) return null;
   const owner = process.env.MIA_PRIVY_OWNER_ID?.trim();
   const credentials = URL.parse(process.env[target.databaseVar] ?? '');
