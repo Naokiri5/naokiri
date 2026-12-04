@@ -162,9 +162,12 @@ session is wallet identity only: the dashboard, SSE, execution, MFA settings and
 the runtime gate's 503, and LIVE stays locked. The Privy dashboard must list the exact production origin.
 
 **Privy One owner wallet details.** Codex stacks on Claude's #155 production candidate and owns the public Privy
-login method configuration, authenticated owner metadata, and existing Wallet and Smart Portfolio displays. This
-slice preserves the single owner binding and separates provider-reported wallet addresses from paper capital.
-Wallet provisioning, durable public-account eligibility, MFA and execution stay with their existing release gates.
+login method configuration, authenticated owner metadata, and the linked-wallet card. Wallet sign-in is the default.
+Email and Google can be offered when approved and configured in Privy. The card requires an active MIA session
+and a matching Privy browser account. The production identity gateway and the existing full Wallet and Smart
+Portfolio pages can show it. The protected Vercel preview stays identity-only, and the hosted dashboard API is gated.
+Provider-reported addresses are separate from paper capital. Wallet provisioning, durable public-account eligibility,
+MFA and execution stay with their existing release gates.
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new

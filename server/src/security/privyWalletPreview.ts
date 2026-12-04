@@ -135,10 +135,15 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(undefined, true) });
     }
 
-    const { linked, expiresAt } = await withSessions(config, sessions => sessions.sessionState(token));
-    const privy = privyClientConfig(linked);
+    const state = await withSessions(config, sessions => sessions.sessionState(token));
+    const privy = privyClientConfig(state.linked);
     return json(url.pathname === '/api/auth/privy/config' ? privy : {
-      mode: 'privy', scope: 'wallet-only', setup: linked, authenticated: expiresAt !== null, privy,
+      mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
+      ...(state.expiresAt !== null ? {
+        sessionExpiresAt: state.expiresAt,
+        // Show linked addresses only on the canonical origin. Preview remains identity-only.
+        ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
+      } : {}),
     });
   } catch (error) {
     if (error instanceof RateLimitError) return json({ error: error.message }, 429, { 'retry-after': String(error.retryAfterSec) });

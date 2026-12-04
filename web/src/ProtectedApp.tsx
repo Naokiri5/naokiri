@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePrivy } from '@privy-io/react-auth';
-import { PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
+import { ConnectedWallets, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { WalletAccess } from './privy/WalletAccess';
 import { requirePrivyLogout, completePrivyLogout } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -19,7 +19,10 @@ import { useMiaTheme } from './theme';
 import { useWorkspacePreferences } from './workspacePreferences';
 import './cockpit.css';
 
-type AuthReply = { mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig; stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string };
+type AuthReply = {
+  mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
+  stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionExpiresAt?: number;
+};
 export default function ProtectedApp() {
   const [auth, setAuth] = useState<AuthReply | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +50,15 @@ export default function ProtectedApp() {
   }, []);
   useEffect(() => { void load(); const f = () => setAuth(a => a ? { ...a, authenticated: false } : a);
     window.addEventListener('mia:unauthorized', f); return () => window.removeEventListener('mia:unauthorized', f); }, [load]);
+  useEffect(() => {
+    if (!auth?.authenticated || !Number.isSafeInteger(auth.sessionExpiresAt)) return;
+    const deadline = auth.sessionExpiresAt!;
+    const expire = () => setAuth(current => current === auth ? { ...auth, authenticated: false } : current);
+    const timer = window.setTimeout(expire, Math.max(0, Math.min(deadline - Date.now(), 2_147_483_647)));
+    const check = () => { if (Date.now() >= deadline) expire(); };
+    window.addEventListener('focus', check);
+    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check); };
+  }, [auth]);
   useEffect(() => { if (auth?.authenticated && auth.scope !== 'wallet-only') connectStream(); else disconnectStream(); }, [auth?.authenticated, auth?.scope]);
   if (error) return <WalletAccess title="Unable to connect to MIA" role="alert">
     <p>{error}</p>
@@ -68,7 +80,8 @@ function PrivyOwnerApp({ auth, load }: { auth: AuthReply; load: () => Promise<vo
   const { logout } = usePrivy();
   const walletOnly = auth.scope === 'wallet-only';
   if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} walletOnly={walletOnly}
-    multipleMethods={(auth.privy.loginMethods?.length ?? 0) > 1} onDone={() => void load()} />;
+    multipleMethods={(auth.privy.loginMethods?.length ?? 0) > 1} sessionEnded={auth.sessionExpiresAt !== undefined}
+    onDone={() => void load()} />;
   const endPrivySession = async () => {
     requirePrivyLogout(auth.privy.appId!);
     if (!walletOnly) {
@@ -78,10 +91,10 @@ function PrivyOwnerApp({ auth, load }: { auth: AuthReply; load: () => Promise<vo
     // After preview logout the server session is gone. WalletLogin finishes SDK logout when Privy is ready.
     await load();
   };
-  return walletOnly ? <WalletPreviewSession onLogout={endPrivySession} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
+  return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
 }
 
-function WalletPreviewSession({ onLogout }: { onLogout: () => Promise<void> }) {
+function WalletOwnerSession({ onLogout, ownerId }: { onLogout: () => Promise<void>; ownerId?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const signOut = async () => {
@@ -90,8 +103,9 @@ function WalletPreviewSession({ onLogout }: { onLogout: () => Promise<void> }) {
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Sign-out failed'); }
     finally { setBusy(false); }
   };
-  return <WalletAccess title="Wallet signed in">
+  return <WalletAccess title="Signed in to MIA">
     <p>Your MIA owner session is active. The dashboard and trading services are locked.</p>
+    {ownerId && <ConnectedWallets ownerId={ownerId} />}
     <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>
     {error && <div className="banner stale" role="alert">{error}</div>}
   </WalletAccess>;

@@ -66,7 +66,7 @@ import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose,
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
-import { all, get, P, tx } from '../db/db.js';
+import { all, get, P, readSnapshot, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { config, inContainer } from '../config.js';
@@ -226,12 +226,16 @@ export async function routes(app: FastifyInstance) {
   });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
   app.get('/api/auth/state', async (req, reply) => {
-    const mode = authMode();
-    const authenticated = auth.validSession(tokenOf(req));
-    const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
     reply.header('cache-control', 'no-store, max-age=0');
-    return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
-      ...(authenticated ? { stepUp: stepUpMethod() } : {}), ...(walletOwnerId ? { walletOwnerId } : {}) };
+    return readSnapshot(() => {
+      const mode = authMode();
+      const sessionExpiresAt = auth.activeSessionExpiry(tokenOf(req));
+      const authenticated = sessionExpiresAt !== null;
+      const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
+      return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
+        ...(authenticated ? { stepUp: stepUpMethod(), sessionExpiresAt } : {}),
+        ...(walletOwnerId ? { walletOwnerId } : {}) };
+    });
   });
   app.post('/api/auth/setup', async (req, reply) => {
     // First-run setup is only accepted from this machine: on a 0.0.0.0 bind any visitor could otherwise claim ownership.

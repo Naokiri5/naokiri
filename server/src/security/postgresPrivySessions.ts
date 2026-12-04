@@ -7,6 +7,9 @@ import { reservePrivyAttempt, settlePrivyAttempt } from './postgresPrivyThrottle
 import { isPrivyUserId, privyAppId, verifyPrivyProof, type PrivyLink } from './privyToken.js';
 
 const SESSION_TOKEN = /^[a-f0-9]{64}$/;
+type PrivySessionState =
+  | { linked: boolean; expiresAt: null }
+  | { linked: true; expiresAt: number; ownerId: string };
 
 /** Scope opaque tokens to one provider app and binding, separate from imported SQLite hashes. */
 const sessionHash = (appId: string, owner: PrivyLink, token: string) =>
@@ -81,7 +84,7 @@ export class PostgresPrivySessions {
     return (await this.sessionState(token)).expiresAt;
   }
 
-  async sessionState(token?: string): Promise<{ linked: boolean; expiresAt: number | null }> {
+  async sessionState(token?: string): Promise<PrivySessionState> {
     const appId = privyAppId();
     return this.db.readSnapshot(async query => {
       const owner = await readOwner(query, false, this.expectedOwner);
@@ -89,7 +92,9 @@ export class PostgresPrivySessions {
       const row = (await query('SELECT expires_at::text FROM sessions WHERE token_hash=$1', [sessionHash(appId, owner, token)]))[0];
       if (!row) return { linked: true, expiresAt: null };
       const expiresAt = postgresInteger(row.expires_at);
-      return { linked: true, expiresAt: expiresAt > await postgresClock(query) ? expiresAt : null };
+      return expiresAt > await postgresClock(query)
+        ? { linked: true, expiresAt, ownerId: owner.userId }
+        : { linked: true, expiresAt: null };
     });
   }
 

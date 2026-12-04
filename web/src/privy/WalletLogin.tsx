@@ -32,8 +32,8 @@ function friendly(e: unknown) {
   return e instanceof Error ? e.message : 'Wallet verification failed';
 }
 
-export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods = false }: {
-  appId: string; onDone: () => void; walletOnly?: boolean; multipleMethods?: boolean;
+export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods = false, sessionEnded = false }: {
+  appId: string; onDone: () => void; walletOnly?: boolean; multipleMethods?: boolean; sessionEnded?: boolean;
 }) {
   const { ready, authenticated, logout, getAccessToken } = usePrivy();
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +92,7 @@ export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods
   return <WalletAccess title={multipleMethods ? 'Sign in to MIA' : 'Connect your wallet'}>
     <p>{multipleMethods ? 'Sign in with a method linked to your MIA owner account.' : walletOnly ?
       'Verify your MIA owner wallet to sign in.' : 'Sign in to the MIA command center using your Privy-connected wallet.'} No passphrase or seed phrase required.</p>
+    {sessionEnded && <p className="hint" role="status">Your MIA session ended. Sign in again.</p>}
     <button className="primary mia-wallet-button" disabled={!ready || busy || loggingOut} onClick={start}>
       {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : multipleMethods ? 'Continue with Privy' : 'Connect wallet with Privy'}
     </button>
@@ -101,7 +102,7 @@ export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods
     {loggingOut && error && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
     {slow && !ready && <div className="hint" role="status">Privy is not responding. Verify the App ID, allowed domain, installed wallet and internet access.</div>}
     {error && <div className="banner stale" role="alert">{error}</div>}
-    <div className="mia-wallet-security"><span>Verified wallet login</span><span>Owner access protected</span><span>LIVE trading locked</span></div>
+    <div className="mia-wallet-security"><span>Verified owner sign-in</span><span>Owner access protected</span><span>LIVE trading locked</span></div>
     <p className="hint">Wallets are for identity only. MIA will not sign transactions, transfer funds or export keys.</p>
   </WalletAccess>;
 }

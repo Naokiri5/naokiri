@@ -80,9 +80,26 @@ test('a signed-in wallet preview offers logout without requesting the dashboard 
     return route.fulfill({ json: { ok: true } });
   });
   await page.goto('/app/wallet');
-  await expect(page.getByRole('heading', { name: 'Wallet signed in' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Signed in to MIA' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Primary' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
   expect(dashboard).toEqual([]);
+});
+
+test('ending an owner session hides wallet details and returns to sign-in', async ({ page }) => {
+  await page.clock.install();
+  const sessionExpiresAt = await page.evaluate(() => Date.now() + 30_000);
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/auth/state', route => route.fulfill({
+    json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, scope: 'wallet-only',
+      walletOwnerId: 'did:privy:test_owner_01', sessionExpiresAt },
+  }));
+  await page.goto('/app/wallet');
+  await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toBeVisible();
+  await page.clock.fastForward(31_000);
+  await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+  await expect(page.getByText('Your MIA session ended. Sign in again.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
 });

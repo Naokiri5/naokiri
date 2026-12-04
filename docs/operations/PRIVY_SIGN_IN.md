@@ -9,7 +9,7 @@
 - Sessions: existing MIA HttpOnly, SameSite=Strict session cookie, hashed session record, and matched-route authentication/CSRF guard. The logout endpoint requires `x-mia-csrf: 1`; old setup/login clients retain their historical header compatibility, but are disabled in production Privy mode.
 - Owner: pre-approved `did:privy:...` from server configuration or administrator command; *never* automatically bind the first visitor. Once linked, the database binding has precedence over an environment change.
 - Protected actions: existing TOTP step-up and risk gates remain authoritative. Login is **not** permission to sign transactions, withdraw funds, or place live-money orders.
-- Sign-in is **wallet-only in the React configuration** with embedded wallet auto-creation off; linked wallet addresses are displayed read-only.
+- Wallet sign-in is the default. Embedded wallet auto-creation is off, and linked wallet addresses are read-only.
 
 ## Server and Privy Dashboard prerequisites
 
@@ -26,7 +26,7 @@
    ```
 
    Optionally supply `MIA_PRIVY_VERIFICATION_KEY` with the public key from your app; without it, the backend fetches Privy's public JWKS over HTTPS. Never place app secrets, trading keys, passphrases or private keys in frontend `VITE_*` variables or GitHub.
-4. Ensure `/api/*` on the frontend's HTTPS origin reaches the **same persistent Fastify backend** that owns the MIA SQLite data and session database. Keep a durable volume for `MIA_DATA_DIR` and an independently verified backup. **A static Vercel site by itself is not the MIA backend.** Do not move the existing Fastify/SQLite service into ephemeral serverless processes without a tested persistence and streaming design.
+4. The Vercel identity candidate serves only `/api/auth/state`, `/api/auth/privy/config`, `/api/auth/privy/login` and `/api/auth/logout`. It requires the exact canonical origin, `MIA_WALLET_PRODUCTION=1` and a sensitive `MIA_WALLET_DATABASE_URL` for the restricted production PostgreSQL role. Keep previews on their separate schema and credentials. The full dashboard requires the persistent Fastify backend until the canonical PostgreSQL migration, streaming and runtime are qualified.
 5. Place the domain's DNS and HTTPS routing under operator control (Cloudflare can provide DNS/proxy). Confirm cookies, `/api/auth/state`, and authenticated API/SSE requests work through the production HTTPS origin. Never allow cache/CDN storage for `/api/*` responses.
 
 ## Owner enrollment
@@ -41,7 +41,7 @@
 
 **Privy's access-token JWT identifies an authenticated user DID, not which login method was used on that occasion.** MIA verifies the JWT signature, issuer, audience and expiry and requires the server-approved owner. That alone is **not independent cryptographic proof of wallet possession for each session**.
 
-Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The Wallet and Smart Portfolio cards display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Session state and displayed addresses confer no funding or signing permission.
+Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The signed-in production identity screen and the full Wallet and Smart Portfolio pages display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Preview sessions omit the wallet display. Session state and displayed addresses confer no funding or signing permission.
 
 ## Release checks — must all pass
 
