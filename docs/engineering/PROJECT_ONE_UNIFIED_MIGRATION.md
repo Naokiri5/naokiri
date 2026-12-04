@@ -161,6 +161,11 @@ names changed, and a test keeps them identical. Preview credentials cannot enabl
 session is wallet identity only: the dashboard, SSE, execution, MFA settings and every other /api path still answer
 the runtime gate's 503, and LIVE stays locked. The Privy dashboard must list the exact production origin.
 
+**Privy One owner wallet details.** Codex stacks on Claude's #155 production candidate and owns the public Privy
+login method configuration, authenticated owner metadata, and existing Wallet and Smart Portfolio displays. This
+slice preserves the single owner binding and separates provider-reported wallet addresses from paper capital.
+Wallet provisioning, durable public-account eligibility, MFA and execution stay with their existing release gates.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below
