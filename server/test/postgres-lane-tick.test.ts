@@ -1,0 +1,220 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { freshDb } from './helpers.js';
+import { closeDb, getDb } from '../src/db/db.js';
+import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
+import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
+import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { PostgresLeases } from '../src/ops/postgresLease.js';
+import { PostgresLaneCheckpoints, type LaneCadences } from '../src/ops/postgresLaneCheckpoint.js';
+import { BRAINOS_LANES, type BrainosLane } from '../src/ops/laneCheckpointContract.js';
+import { runDurableLaneTick, type DurableLaneExecutors } from '../src/ops/postgresLaneTick.js';
+
+/** Same isolated loopback-only guard as postgres-distributed.test.ts; never a remote or production DSN. */
+const configured = process.env.MIA_TEST_POSTGRES_URL;
+if (process.env.MIA_REQUIRE_POSTGRES_TESTS === '1' && !configured)
+  throw new Error('Dedicated PostgreSQL 16 verification requires MIA_TEST_POSTGRES_URL');
+function testUrl() {
+  const url = new URL(configured ?? '');
+  if (url.protocol !== 'postgresql:' || url.hostname !== '127.0.0.1' ||
+      url.username !== 'mia_ci' || url.pathname !== '/mia_rehearsal_ci' ||
+      url.search || url.hash || !url.port)
+    throw new Error('PostgreSQL lane tick tests require the isolated loopback CI database');
+  return url.toString();
+}
+
+const cadenceOf = (ms: number) => Object.fromEntries(BRAINOS_LANES.map(l => [l, ms])) as LaneCadences;
+const SLOW = cadenceOf(3_600_000);
+const IMMEDIATE = cadenceOf(1);
+
+describe.skipIf(!configured)('durable PostgreSQL lane tick (two independent connections)', () => {
+  const schema = 'mia_rehearsal_ci_' + randomUUID().replace(/-/g, '').slice(0, 20);
+  let root: string | undefined;
+  let first: pg.Client | undefined;
+  let second: pg.Client | undefined;
+  let a: PgQuery, b: PgQuery;
+  let sa: PostgresRehearsalSession, sb: PostgresRehearsalSession;
+  let leasesA: PostgresLeases, leasesB: PostgresLeases;
+  let lanesA: PostgresLaneCheckpoints, lanesB: PostgresLaneCheckpoints;
+
+  beforeAll(async () => {
+    const url = testUrl();
+    first = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5000, statement_timeout: 20000 });
+    second = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5000, statement_timeout: 20000 });
+    await first.connect(); await second.connect();
+    a = async (sql, params = []) => (await first!.query(sql, params)).rows;
+    b = async (sql, params = []) => (await second!.query(sql, params)).rows;
+    expect((await a('SELECT pg_backend_pid() AS pid'))[0].pid).not.toBe((await b('SELECT pg_backend_pid() AS pid'))[0].pid);
+    freshDb(false);
+    getDb();
+    root = mkdtempSync(join(tmpdir(), 'mia-lane-tick-test-'));
+    const key = Buffer.alloc(32, 35), evidence = Buffer.alloc(32, 36);
+    const backup = createBackup({ dir: root, key, nowTs: 1_800_000_000_000 });
+    const stage = join(root, 'stage');
+    stageBackupRestore(join(root, backup.file), stage, key, evidence);
+    await importPostgresSnapshot(stage, schema, a);
+    sa = new PostgresRehearsalSession(a, schema); sb = new PostgresRehearsalSession(b, schema);
+    leasesA = new PostgresLeases(sa); leasesB = new PostgresLeases(sb);
+    lanesA = new PostgresLaneCheckpoints(sa); lanesB = new PostgresLaneCheckpoints(sb);
+  }, 60_000);
+  afterAll(async () => {
+    try { if (a) await a(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`); }
+    finally {
+      await Promise.allSettled([first?.end(), second?.end()]);
+      closeDb();
+      if (root) rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+  beforeEach(async () => {
+    await a(`DELETE FROM "${schema}".brainos_lane_dispatches`);
+    await a(`DELETE FROM "${schema}".brainos_lane_checkpoints`);
+    await a(`DELETE FROM "${schema}".runtime_leases`);
+  });
+
+  function recorder(failing: BrainosLane[] = []) {
+    const ran: BrainosLane[] = [];
+    const executors: DurableLaneExecutors = Object.fromEntries(BRAINOS_LANES.map(lane => [lane, async () => {
+      ran.push(lane);
+      if (failing.includes(lane)) throw new Error(`${lane} boom`);
+    }]));
+    return { ran, executors };
+  }
+  const checkpointRows = () => a(`SELECT lane,attempt::text,state FROM "${schema}".brainos_lane_checkpoints ORDER BY lane`);
+
+  it('runs protection before any entry lane and persists completed checkpoints', async () => {
+    const fence = (await leasesA.acquireOrRenew('engine', 'tick-order', 60_000))!;
+    const { ran, executors } = recorder();
+    const report = await runDurableLaneTick({ checkpoints: lanesA, fence, cadences: SLOW, executors, budgetMs: 10_000 });
+    expect(ran).toEqual(['positionBooks', 'protection', 'ticker', 'scan', 'background', 'research']);
+    expect(report.lanes.every(l => l.status === 'COMPLETED' && l.attempt === 1)).toBe(true);
+    expect(report.protectionCompleted).toBe(true);
+    expect((await checkpointRows()).every(r => r.state === 'COMPLETED')).toBe(true);
+    expect(await lanesA.pending(fence)).toEqual([]);
+    expect(await leasesA.release(fence)).toBe(true);
+  });
+
+  it('skips entry lanes, without scheduling them, when protection fails', async () => {
+    const fence = (await leasesA.acquireOrRenew('engine', 'tick-protection-fail', 60_000))!;
+    const { ran, executors } = recorder(['protection']);
+    const report = await runDurableLaneTick({ checkpoints: lanesA, fence, cadences: SLOW, executors, budgetMs: 10_000 });
+    const by = Object.fromEntries(report.lanes.map(l => [l.lane, l]));
+    expect(by.protection).toMatchObject({ status: 'FAILED', reason: 'protection boom' });
+    expect(by.ticker).toMatchObject({ status: 'SKIPPED', reason: 'protection_not_completed' });
+    expect(by.scan).toMatchObject({ status: 'SKIPPED', reason: 'protection_not_completed' });
+    expect(ran).not.toContain('ticker');
+    expect(ran).not.toContain('scan');
+    expect(report.protectionCompleted).toBe(false);
+    expect((await checkpointRows()).map(r => r.lane)).not.toContain('ticker');
+    expect(await a(`SELECT state FROM "${schema}".brainos_lane_checkpoints WHERE lane='protection'`)).toEqual([{ state: 'FAILED' }]);
+    expect(await leasesA.release(fence)).toBe(true);
+  });
+
+  it('runs each executor exactly once for a duplicate tick and for two concurrent ticks on two connections', async () => {
+    const fence = (await leasesA.acquireOrRenew('engine', 'tick-duplicate', 60_000))!;
+    const one = recorder();
+    await runDurableLaneTick({ checkpoints: lanesA, fence, cadences: SLOW, executors: one.executors, budgetMs: 10_000 });
+    const again = await runDurableLaneTick({ checkpoints: lanesB, fence, cadences: SLOW, executors: one.executors, budgetMs: 10_000 });
+    expect(one.ran).toHaveLength(6);
+    expect(again.lanes.every(l => l.status === 'SKIPPED' && (l.reason === 'not_due' || l.reason === 'protection_not_completed'))).toBe(true);
+    expect(again.protectionCompleted).toBe(false);
+    expect(await leasesA.release(fence)).toBe(true);
+
+    await a(`DELETE FROM "${schema}".brainos_lane_checkpoints`);
+    const fresh = (await leasesA.acquireOrRenew('engine', 'tick-concurrent', 60_000))!;
+    const left = recorder(), right = recorder();
+    const [x, y] = await Promise.all([
+      runDurableLaneTick({ checkpoints: lanesA, fence: fresh, cadences: SLOW, executors: left.executors, budgetMs: 10_000 }),
+      runDurableLaneTick({ checkpoints: lanesB, fence: fresh, cadences: SLOW, executors: right.executors, budgetMs: 10_000 }),
+    ]);
+    for (const lane of BRAINOS_LANES)
+      expect([...left.ran, ...right.ran].filter(l => l === lane), lane).toHaveLength(1);
+    for (const lane of BRAINOS_LANES)
+      expect([x, y].flatMap(r => r.lanes).filter(l => l.lane === lane && l.status === 'COMPLETED'), lane).toHaveLength(1);
+    expect((await checkpointRows()).every(r => r.attempt === '1' && r.state === 'COMPLETED')).toBe(true);
+    expect(await leasesA.release(fresh)).toBe(true);
+  });
+
+  it('records a throwing executor as FAILED without replay, and the next tick makes a new attempt', async () => {
+    const fence = (await leasesA.acquireOrRenew('engine', 'tick-retry', 60_000))!;
+    let calls = 0;
+    const failing: DurableLaneExecutors = { positionBooks: async () => { calls++; throw new Error('books unavailable'); } };
+    const first = await runDurableLaneTick({ checkpoints: lanesA, fence, cadences: IMMEDIATE, executors: failing, budgetMs: 10_000 });
+    expect(first.lanes.find(l => l.lane === 'positionBooks')).toMatchObject({ status: 'FAILED', attempt: 1, reason: 'books unavailable' });
+    expect(calls).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const healthy: DurableLaneExecutors = { positionBooks: async () => { calls++; } };
+    const next = await runDurableLaneTick({ checkpoints: lanesB, fence, cadences: IMMEDIATE, executors: healthy, budgetMs: 10_000 });
+    expect(next.lanes.find(l => l.lane === 'positionBooks')).toMatchObject({ status: 'COMPLETED', attempt: 2 });
+    expect(calls).toBe(2);
+    expect(await a(`SELECT attempt::text,state FROM "${schema}".brainos_lane_checkpoints WHERE lane='positionBooks'`))
+      .toEqual([{ attempt: '2', state: 'COMPLETED' }]);
+    expect(await leasesA.release(fence)).toBe(true);
+  });
+
+  it('skips everything for a stale lease after takeover and never claims the old attempt', async () => {
+    const old = (await leasesA.acquireOrRenew('engine', 'tick-old-owner', 60_000))!;
+    const stale = (await lanesA.schedule('protection', old))!;
+    expect(await leasesA.release(old)).toBe(true);
+    const successor = (await leasesB.acquireOrRenew('engine', 'tick-successor', 60_000))!;
+    expect(successor.epoch).toBe(old.epoch + 1);
+    const { ran, executors } = recorder();
+    const report = await runDurableLaneTick({ checkpoints: lanesA, fence: old, cadences: SLOW, executors, budgetMs: 10_000 });
+    expect(ran).toEqual([]);
+    expect(report.lanes).toHaveLength(6);
+    expect(report.lanes.every(l => l.status === 'SKIPPED' && l.reason === 'lease_lost')).toBe(true);
+    expect(report.protectionCompleted).toBe(false);
+    expect(await checkpointRows()).toEqual([]);
+    // The stale intent is not claimable by the old fence and is superseded for the successor.
+    await expect(lanesA.claim('protection', old, stale.attempt)).rejects.toThrow(/Engine lease lost/);
+    const fresh = await runDurableLaneTick({ checkpoints: lanesB, fence: successor, cadences: SLOW, executors, budgetMs: 10_000 });
+    expect(fresh.lanes.find(l => l.lane === 'protection')).toMatchObject({ status: 'COMPLETED' });
+    expect(await leasesB.release(successor)).toBe(true);
+  });
+
+  it('never skips protection for budget but skips entry and background when the budget is exhausted', async () => {
+    const fence = (await leasesA.acquireOrRenew('engine', 'tick-budget', 60_000))!;
+    let t = 0;
+    const ran: BrainosLane[] = [];
+    const executors: DurableLaneExecutors = Object.fromEntries(BRAINOS_LANES.map(lane => [lane, async () => { ran.push(lane); t += 1_000; }]));
+    const report = await runDurableLaneTick({ checkpoints: lanesA, fence, cadences: SLOW, executors, budgetMs: 10, now: () => t });
+    expect(ran).toEqual(['positionBooks', 'protection']);
+    for (const lane of ['ticker', 'scan', 'background', 'research'] as const)
+      expect(report.lanes.find(l => l.lane === lane)).toMatchObject({ status: 'SKIPPED', reason: 'budget' });
+    expect(report).toMatchObject({ protectionCompleted: true, budgetExhausted: true });
+    expect((await checkpointRows()).map(r => r.lane)).toEqual(['positionBooks', 'protection']);
+    expect(await leasesA.release(fence)).toBe(true);
+  });
+
+  it('does not replay a lane after a lost commit acknowledgement on its claim', async () => {
+    const fence = (await leasesA.acquireOrRenew('engine', 'tick-lost-ack', 60_000))!;
+    const client = new pg.Client({ connectionString: testUrl(), connectionTimeoutMillis: 5000, statement_timeout: 20000 });
+    try {
+      await client.connect();
+      let sawClaim = false, lostAcks = 0;
+      const lostAck: PgQuery = async (sql, params = []) => {
+        const rows = (await client.query(sql, params)).rows;
+        if (/INSERT INTO brainos_lane_checkpoints/.test(sql)) sawClaim = true;
+        if (sql === 'COMMIT' && sawClaim) { lostAcks++; throw new Error('injected acknowledgement loss after actual COMMIT'); }
+        return rows;
+      };
+      const uncertain = new PostgresLaneCheckpoints(new PostgresRehearsalSession(lostAck, schema));
+      const lost = recorder();
+      await expect(runDurableLaneTick({ checkpoints: uncertain, fence, cadences: SLOW, executors: lost.executors, budgetMs: 10_000 }))
+        .rejects.toThrow(/outcome unconfirmed/);
+      expect(lostAcks).toBe(1);
+      expect(lost.ran).toEqual([]);
+      // The claim committed (attempt RUNNING). An independent connection must not replay it.
+      const retry = recorder();
+      const report = await runDurableLaneTick({ checkpoints: lanesB, fence, cadences: SLOW, executors: retry.executors, budgetMs: 10_000 });
+      expect(retry.ran).not.toContain('positionBooks');
+      expect(report.lanes.find(l => l.lane === 'positionBooks')).toMatchObject({ status: 'SKIPPED', reason: 'not_due' });
+      expect(await b(`SELECT attempt::text,state FROM "${schema}".brainos_lane_checkpoints WHERE lane='positionBooks'`))
+        .toEqual([{ attempt: '1', state: 'RUNNING' }]);
+      expect(await leasesA.release(fence)).toBe(true);
+    } finally { await client.end(); }
+  });
+});
