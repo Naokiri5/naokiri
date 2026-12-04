@@ -225,11 +225,14 @@ export async function routes(app: FastifyInstance) {
     return reply.code(health.ready ? 200 : 503).send(await signWatchdogHealth(key, health));
   });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
-  app.get('/api/auth/state', async (req) => ({
-    mode: authMode(), setup: auth.isSetup(), authenticated: auth.validSession(tokenOf(req)),
-    privy: privy.privyPublicConfig(),
-    ...(auth.validSession(tokenOf(req)) ? { stepUp: stepUpMethod() } : {}),
-  }));
+  app.get('/api/auth/state', async (req, reply) => {
+    const mode = authMode();
+    const authenticated = auth.validSession(tokenOf(req));
+    const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
+    reply.header('cache-control', 'no-store, max-age=0');
+    return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
+      ...(authenticated ? { stepUp: stepUpMethod() } : {}), ...(walletOwnerId ? { walletOwnerId } : {}) };
+  });
   app.post('/api/auth/setup', async (req, reply) => {
     // First-run setup is only accepted from this machine: on a 0.0.0.0 bind any visitor could otherwise claim ownership.
     // Containers/Codespaces reach MIA through a port forwarder (never loopback), so they are allowed too.

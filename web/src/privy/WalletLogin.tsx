@@ -3,16 +3,20 @@ import { PrivyProvider, useLogin, usePrivy } from '@privy-io/react-auth';
 import { api, ApiError } from '../api';
 import { WalletAccess } from './WalletAccess';
 import { requestPrivySignIn, takePrivySignIn, requirePrivyLogout, completePrivyLogout, privyLogoutPending } from './browserSession';
+import { displayLinkedWallets } from './linkedWallets';
+
+export type PrivyLoginMethod = 'wallet' | 'email' | 'google';
 
 export type PrivyPublicConfig = {
   enabled: boolean; appId: string | null; linked: boolean; ownerConfigured: boolean;
   embeddedWallets: boolean; walletActions: 'LOCKED';
+  loginMethods?: PrivyLoginMethod[];
 };
 
 /** ONE SDK provider for sign-in, dashboard wallet display and sign-out. */
-export function PrivyShell({ appId, children }: { appId: string; children: ReactNode }) {
+export function PrivyShell({ appId, loginMethods = ['wallet'], children }: { appId: string; loginMethods?: PrivyLoginMethod[]; children: ReactNode }) {
   return <PrivyProvider appId={appId} config={{
-    loginMethods: ['wallet'],
+    loginMethods,
     appearance: { theme: 'dark', accentColor: '#4f8cff', showWalletLoginFirst: true },
     embeddedWallets: {
       ethereum: { createOnLogin: 'off' },
@@ -28,7 +32,9 @@ function friendly(e: unknown) {
   return e instanceof Error ? e.message : 'Wallet verification failed';
 }
 
-export function WalletLogin({ appId, onDone, walletOnly = false }: { appId: string; onDone: () => void; walletOnly?: boolean }) {
+export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods = false }: {
+  appId: string; onDone: () => void; walletOnly?: boolean; multipleMethods?: boolean;
+}) {
   const { ready, authenticated, logout, getAccessToken } = usePrivy();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,7 +47,7 @@ export function WalletLogin({ appId, onDone, walletOnly = false }: { appId: stri
     onError: (code) => {
       takePrivySignIn(appId);
       if (code !== 'exited_auth_flow' && code !== 'oauth_user_denied')
-        setError('Privy could not verify this wallet. Please try again.');
+        setError(multipleMethods ? 'Privy sign-in failed. Please try again.' : 'Privy could not verify this wallet. Please try again.');
     },
   });
 
@@ -83,10 +89,11 @@ export function WalletLogin({ appId, onDone, walletOnly = false }: { appId: stri
       setAttempt(value => value + 1);
     }
   };
-  return <WalletAccess title="Connect your wallet">
-    <p>{walletOnly ? 'Verify your MIA owner wallet in this preview.' : 'Sign in to the MIA command center using your Privy-connected wallet.'} No passphrase or seed phrase required.</p>
+  return <WalletAccess title={multipleMethods ? 'Sign in to MIA' : 'Connect your wallet'}>
+    <p>{multipleMethods ? 'Sign in with a method linked to your MIA owner account.' : walletOnly ?
+      'Verify your MIA owner wallet to sign in.' : 'Sign in to the MIA command center using your Privy-connected wallet.'} No passphrase or seed phrase required.</p>
     <button className="primary mia-wallet-button" disabled={!ready || busy || loggingOut} onClick={start}>
-      {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : 'Connect wallet with Privy'}
+      {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : multipleMethods ? 'Continue with Privy' : 'Connect wallet with Privy'}
     </button>
     {authenticated && !loggingOut &&
       <button className="ghost mia-wallet-button" onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use another wallet</button>}
@@ -99,16 +106,26 @@ export function WalletLogin({ appId, onDone, walletOnly = false }: { appId: stri
   </WalletAccess>;
 }
 
-export function ConnectedWallets() {
-  const { authenticated, user } = usePrivy();
-  const accounts = (user?.linkedAccounts ?? []) as Array<{ type: string; address?: string; chainType?: string }>;
-  const wallets = accounts.filter(a => (a.type === 'wallet' || a.type === 'smart_wallet') && a.address);
-  return <section className="card"><div className="hd"><h2>Privy connected wallet</h2></div><div className="bd">
-    {!authenticated ? <p className="hint">No Privy wallet session in this browser.</p>
-      : wallets.length === 0 ? <p className="hint">No linked wallet address available in this Privy session.</p>
-      : <div className="col">{wallets.map(w => <div className="row" key={(w.chainType ?? '') + w.address}>
-          <strong>{w.chainType ?? 'Wallet'}</strong><span className="mono">{w.address!.slice(0, 8)}…{w.address!.slice(-6)}</span>
-          <span className="hint">READ ONLY</span></div>)}</div>}
-    <p className="hint">Wallet connection is not trading authorization. Signing, funding and withdrawals remain locked.</p>
+const walletLabels = { embedded: 'Privy embedded', external: 'Linked external', smart: 'Smart wallet', unknown: 'Linked wallet' } as const;
+
+export function ConnectedWallets({ ownerId }: { ownerId?: string }) {
+  const { authenticated, ready, user } = usePrivy();
+  const [feedback, setFeedback] = useState('');
+  const matches = authenticated && !!ownerId && user?.id === ownerId;
+  const wallets = matches ? displayLinkedWallets(user?.linkedAccounts ?? []) : [];
+  const copy = async (address: string) => {
+    try { await navigator.clipboard.writeText(address); setFeedback('Address copied.'); }
+    catch { setFeedback('Clipboard access is unavailable.'); }
+  };
+  return <section className="card"><div className="hd"><h2>Privy linked wallets</h2></div><div className="bd">
+    {!ready ? <p className="hint" role="status">Loading linked wallets…</p>
+      : !matches ? <p className="hint">Verify the same Privy account as your MIA owner session to view its wallets.</p>
+      : wallets.length === 0 ? <p className="hint">This Privy account has no linked EVM or Solana wallet addresses.</p>
+      : <div className="col">{wallets.map(({ chain, address, source }) => <div className="row" key={chain + address}>
+          <strong>{chain === 'ethereum' ? 'EVM' : 'Solana'}</strong><span className="mono">{address.slice(0, 8)}…{address.slice(-6)}</span>
+          <span className="hint">{walletLabels[source]}</span>
+          <button type="button" className="ghost sm" onClick={() => void copy(address)}>Copy address</button>
+        </div>)}<span className="hint" role="status">{feedback}</span></div>}
+    <p className="hint">Privy reports these addresses separately from your paper balance. Funding, signing and withdrawals remain locked.</p>
   </div></section>;
 }

@@ -22,6 +22,18 @@ test('production wallet-only mode never renders the old passphrase form', async 
   await expect(page.getByText('Owner setup')).toHaveCount(0);
 });
 
+test('configured Privy methods share the existing owner sign-in screen', async ({ page }) => {
+  const config = state('cmtestprivyapp00000000001');
+  await page.route('**/api/auth/state', route => route.fulfill({
+    json: { ...config, privy: { ...config.privy, loginMethods: ['wallet', 'email', 'google'] } },
+  }));
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.goto('/app/wallet');
+  await expect(page.getByRole('heading', { name: 'Sign in to MIA' })).toBeVisible();
+  await expect(page.getByText('Sign in with a method linked to your MIA owner account.', { exact: false })).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+});
+
 test('the standalone wallet screen reports backend downtime and retries without starting Privy', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 760 });
   let calls = 0;

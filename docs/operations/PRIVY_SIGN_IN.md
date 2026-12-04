@@ -13,7 +13,7 @@
 
 ## Server and Privy Dashboard prerequisites
 
-1. Create a Privy app in the [Privy Dashboard](https://dashboard.privy.io/) and obtain its App ID. Enable **wallet** as the only permitted sign-in method in the Privy Dashboard as well as MIA's client. Do not enable email or Google login for this wallet-only release.
+1. Use the existing [Privy app](https://dashboard.privy.io/) and its App ID. The default release policy permits wallet sign-in. An owner-approved policy may also permit email verification and Google sign-in once those methods and any required OAuth callbacks are configured in the Privy Dashboard. Set `MIA_PRIVY_LOGIN_METHODS=wallet,email,google` for the same environment. Every method still requires the existing approved owner DID.
 2. Register the **exact HTTPS frontend origin** in Privy's permitted origins. The browser must load over HTTPS on the real domain (localhost is only for development).
 3. Provision the backend's environment **outside source control**:
 
@@ -41,7 +41,7 @@
 
 **Privy's access-token JWT identifies an authenticated user DID, not which login method was used on that occasion.** MIA verifies the JWT signature, issuer, audience and expiry and requires the server-approved owner. That alone is **not independent cryptographic proof of wallet possession for each session**.
 
-Until an independently reviewed wallet-method/possession attestation is implemented and tested, wallet-only configuration in the Privy Dashboard is an operational requirement and a **release-review blocker**, not a claim of server-enforced wallet-only proof. Do not substitute a client-supplied address, boolean `connected`, or claimed login method as proof.
+Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The Wallet and Smart Portfolio cards display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Session state and displayed addresses confer no funding or signing permission.
 
 ## Release checks — must all pass
 

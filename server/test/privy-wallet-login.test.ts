@@ -36,13 +36,15 @@ afterEach(async () => {
   delete process.env.MIA_PRIVY_APP_ID;
   delete process.env.MIA_PRIVY_OWNER_ID;
   delete process.env.MIA_PRIVY_VERIFICATION_KEY;
+  delete process.env.MIA_PRIVY_LOGIN_METHODS;
 });
 
 describe('MIA wallet-first Privy integration into main — fail closed', () => {
   it('reports Privy as the public sign-in and refuses passphrase login and setup', async () => {
     const status = await app.inject({ method: 'GET', url: '/api/auth/state' });
     expect(status.statusCode).toBe(200);
-    expect(status.json()).toMatchObject({ mode: 'privy', authenticated: false, privy: { appId: APP, enabled: true } });
+    expect(status.json()).toMatchObject({ mode: 'privy', authenticated: false, privy: { appId: APP, enabled: true, loginMethods: ['wallet'] } });
+    expect(status.json()).not.toHaveProperty('walletOwnerId');
     expect((await post('/api/auth/setup', { password: 'long-secret-owner-passphrase' })).statusCode).toBe(403);
     expect((await post('/api/auth/login', { password: 'long-secret-owner-passphrase' })).statusCode).toBe(403);
     expect((await post('/api/settings/password', { current: 'unused', next: 'unused' })).statusCode).toBe(401);
@@ -61,8 +63,21 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect(res.statusCode).toBe(200);
     const cookie = String(res.headers['set-cookie']).split(';')[0]!;
     expect(res.headers['set-cookie']).toContain('HttpOnly');
+    const state = await app.inject({ method: 'GET', url: '/api/auth/state', headers: { cookie } });
+    expect(state.json()).toMatchObject({ authenticated: true, walletOwnerId: OWNER });
+    expect(state.headers['cache-control']).toContain('no-store');
     expect((await app.inject({ method: 'GET', url: '/api/shell', headers: { cookie } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/api/shell' })).statusCode).toBe(401);
+  });
+  it('advertises approved login methods while still requiring the existing owner', async () => {
+    process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,email,google';
+    bindOwner(OWNER, 'server-cli');
+    const configuration = await app.inject({ method: 'GET', url: '/api/auth/privy/config' });
+    expect(configuration.json()).toMatchObject({ loginMethods: ['wallet', 'email', 'google'], linked: true });
+    expect(configuration.json()).not.toHaveProperty('walletOwnerId');
+    expect((await post('/api/auth/privy/login', { accessToken: await token(STRANGER) })).statusCode).toBe(401);
+    process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,unknown';
+    expect((await post('/api/auth/privy/login', { accessToken: await token() })).statusCode).toBe(404);
   });
   it('rejects a token intended for a different Privy app', async () => {
     bindOwner(OWNER, 'server-cli');

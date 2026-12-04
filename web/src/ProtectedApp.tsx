@@ -19,7 +19,7 @@ import { useMiaTheme } from './theme';
 import { useWorkspacePreferences } from './workspacePreferences';
 import './cockpit.css';
 
-type AuthReply = { mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig; stepUp?: string; scope?: 'wallet-only' };
+type AuthReply = { mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig; stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string };
 export default function ProtectedApp() {
   const [auth, setAuth] = useState<AuthReply | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +31,9 @@ export default function ProtectedApp() {
         throw new Error('MIA server authentication configuration is incomplete');
       if (raw.mode === 'privy' && (!raw.privy || typeof raw.privy.enabled !== 'boolean'))
         throw new Error('Privy configuration is unavailable on this MIA server');
+      const methods = raw.privy?.loginMethods;
+      if (methods !== undefined && (!Array.isArray(methods) || methods.some(method => !['wallet', 'email', 'google'].includes(method))))
+        throw new Error('MIA received an invalid Privy sign-in configuration');
       authInfo.mode = raw.mode;
       setAuth(raw as AuthReply); setError(null);
     } catch (e) {
@@ -55,7 +58,7 @@ export default function ProtectedApp() {
     if (!auth.privy?.enabled || !auth.privy.appId) return <WalletAccess title="Privy setup required" role="alert">
       <p>MIA wallet sign-in is not configured. The server administrator must set MIA_PRIVY_APP_ID and MIA_PRIVY_OWNER_ID.</p>
     </WalletAccess>;
-    return <PrivyShell appId={auth.privy.appId}><PrivyOwnerApp auth={auth} load={load} /></PrivyShell>;
+    return <PrivyShell appId={auth.privy.appId} loginMethods={auth.privy.loginMethods}><PrivyOwnerApp auth={auth} load={load} /></PrivyShell>;
   }
   // Historical passphrase forms exist only in explicit OFFLINE recovery and test mode.
   if (!auth.authenticated) return <Login setup={auth.setup} onDone={() => void load()} />;
@@ -64,7 +67,8 @@ export default function ProtectedApp() {
 function PrivyOwnerApp({ auth, load }: { auth: AuthReply; load: () => Promise<void> }) {
   const { logout } = usePrivy();
   const walletOnly = auth.scope === 'wallet-only';
-  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} walletOnly={walletOnly} onDone={() => void load()} />;
+  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} walletOnly={walletOnly}
+    multipleMethods={(auth.privy.loginMethods?.length ?? 0) > 1} onDone={() => void load()} />;
   const endPrivySession = async () => {
     requirePrivyLogout(auth.privy.appId!);
     if (!walletOnly) {
@@ -74,7 +78,7 @@ function PrivyOwnerApp({ auth, load }: { auth: AuthReply; load: () => Promise<vo
     // After preview logout the server session is gone. WalletLogin finishes SDK logout when Privy is ready.
     await load();
   };
-  return walletOnly ? <WalletPreviewSession onLogout={endPrivySession} /> : <Shell onLogout={endPrivySession} />;
+  return walletOnly ? <WalletPreviewSession onLogout={endPrivySession} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
 }
 
 function WalletPreviewSession({ onLogout }: { onLogout: () => Promise<void> }) {
@@ -87,7 +91,7 @@ function WalletPreviewSession({ onLogout }: { onLogout: () => Promise<void> }) {
     finally { setBusy(false); }
   };
   return <WalletAccess title="Wallet signed in">
-    <p>Your MIA owner session is active on this preview. The dashboard and trading services are locked.</p>
+    <p>Your MIA owner session is active. The dashboard and trading services are locked.</p>
     <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>
     {error && <div className="banner stale" role="alert">{error}</div>}
   </WalletAccess>;
@@ -124,7 +128,7 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   </form></AccessScreen>;
 }
 
-function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
+function Shell({ onLogout, walletOwnerId }: { onLogout: () => void | Promise<void>; walletOwnerId?: string }) {
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const shell = useApi<ShellDto>('/api/shell', { topics: ['mode', 'bot', 'notification', 'position', 'health'], every: 15_000 });
   const [palette, setPalette] = useState(false);
@@ -176,11 +180,11 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
         <Route path="/scanner" element={<P.Scanner />} /><Route path="/intelligence" element={<P.Intelligence />} />
         <Route path="/autopilot" element={<P.Bot shell={shell} />} />
         <Route path="/trader-joe" element={<P.JoePage shell={shell} />} />
-        <Route path="/smart-portfolio" element={<P.Portfolio />} />
+        <Route path="/smart-portfolio" element={<P.Portfolio walletOwnerId={walletOwnerId} />} />
         <Route path="/joe" element={<P.JoePage shell={shell} />} /><Route path="/bubbles" element={<P.Bubbles />} /><Route path="/whales" element={<P.Whales />} />
         <Route path="/holders" element={<P.Holders />} /><Route path="/news" element={<P.News />} /><Route path="/bot" element={<P.Bot shell={shell} legacy />} />
-        <Route path="/risk" element={<P.Risk />} /><Route path="/portfolio" element={<P.Portfolio />} /><Route path="/journal" element={<P.Journal />} />
-        <Route path="/calendar" element={<P.Calendar />} /><Route path="/lab" element={<P.Lab />} /><Route path="/wallet" element={<P.Wallet />} />
+        <Route path="/risk" element={<P.Risk />} /><Route path="/portfolio" element={<P.Portfolio walletOwnerId={walletOwnerId} />} /><Route path="/journal" element={<P.Journal />} />
+        <Route path="/calendar" element={<P.Calendar />} /><Route path="/lab" element={<P.Lab />} /><Route path="/wallet" element={<P.Wallet walletOwnerId={walletOwnerId} />} />
         <Route path="/connections" element={<P.Connections />} /><Route path="/notifications" element={<P.Notifications />} /><Route path="/qa" element={<P.QA />} />
         <Route path="/settings" element={<P.Settings />} />
         <Route path="/discover" element={<P.Discover />} /><Route path="/qhef" element={<P.Qhef />} /><Route path="/security" element={<P.SecurityCenter />} />

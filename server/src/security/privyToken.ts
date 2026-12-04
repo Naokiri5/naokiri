@@ -9,6 +9,15 @@ const ISSUER = 'privy.io';
 
 export interface PrivyLink { userId: string; linkedAt: number }
 export const privySignInBody = z.strictObject({ accessToken: z.string().min(20).max(4096) });
+const loginMethod = z.enum(['wallet', 'email', 'google']);
+
+function privyLoginMethods(): (z.infer<typeof loginMethod>)[] | null {
+  const configured = process.env.MIA_PRIVY_LOGIN_METHODS;
+  if (configured === undefined) return ['wallet'];
+  const methods = z.array(loginMethod).min(1).max(3).safeParse(configured.split(',').map(method => method.trim()));
+  if (!methods.success || !methods.data.includes('wallet') || new Set(methods.data).size !== methods.data.length) return null;
+  return methods.data;
+}
 
 export function isPrivyUserId(value: unknown): value is string {
   return typeof value === 'string' && DID_RE.test(value);
@@ -18,16 +27,20 @@ export function privyAppId(): string | null {
   const v = process.env.MIA_PRIVY_APP_ID?.trim();
   return v && APP_ID_RE.test(v) ? v : null;
 }
-export const privyEnabled = () => privyAppId() !== null;
+export const privyEnabled = () => privyAppId() !== null && privyLoginMethods() !== null;
 
 export function privyClientConfig(linked: boolean, ownerConfigured = linked, embeddedWallets = false) {
   const appId = privyAppId();
-  return { enabled: !!appId, appId, linked, ownerConfigured, embeddedWallets, walletActions: 'LOCKED' as const };
+  const loginMethods = privyLoginMethods();
+  return { enabled: !!appId && loginMethods !== null, appId, linked, ownerConfigured, loginMethods: loginMethods ?? [],
+    embeddedWallets, walletActions: 'LOCKED' as const };
 }
 /** A set-but-invalid MIA_PRIVY_APP_ID leaves Privy OFF; this explains why (for the startup log). */
 export function privyConfigProblem(): string | null {
   const v = process.env.MIA_PRIVY_APP_ID?.trim();
-  return v && !APP_ID_RE.test(v) ? 'MIA_PRIVY_APP_ID is set but is not a 25-character Privy app id; Privy sign-in stays OFF' : null;
+  if (v && !APP_ID_RE.test(v)) return 'MIA_PRIVY_APP_ID is set but is not a 25-character Privy app id; Privy sign-in stays OFF';
+  if (!privyLoginMethods()) return 'MIA_PRIVY_LOGIN_METHODS must contain wallet and optional unique email and google entries';
+  return null;
 }
 
 let keyCache: { appId: string; source: string; key: JWTVerifyGetKey } | null = null;
@@ -68,7 +81,7 @@ async function verificationKey(appId: string): Promise<JWTVerifyGetKey> {
 /** Verify the signed subject and deadline without initializing an application database. */
 export async function verifyPrivyProof(token: unknown): Promise<{ appId: string; subject: string; expiresAt: number }> {
   const appId = privyAppId();
-  if (!appId) throw new AuthError('Privy sign-in is not enabled on this server', 404);
+  if (!appId || !privyLoginMethods()) throw new AuthError('Privy sign-in is not enabled on this server', 404);
   if (typeof token !== 'string' || token.length < 20 || token.length > 4096) throw new AuthError('invalid Privy token');
   const key = await verificationKey(appId);
   try {
