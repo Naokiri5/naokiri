@@ -107,3 +107,18 @@ merged as-is. Several are duplicate PRs for the same head branch:
 DNS, Privy settings, Vercel projects and the runtime gate were **not** changed while producing this manifest.
 
 **ADR-INFRA-001 exception (Operation PHOENIX, owner-authorized 2026-12-03):** data recovery only. One temporary Railway function and, at the owner's explicit request, a temporary Railway domain were created, then deleted after the transfer. No MIA server, BrainOS, worker or scheduler was started by the recovery. No Railway volume or backup was deleted.
+
+## 5. Domain cutover evidence (2026-12-04, owner-authorized)
+
+| Step | Evidence |
+|---|---|
+| Cloudflare `www` CNAME → `e0ddf2ba72653c14.vercel-dns-017.com` | Switched from proxied to DNS-only |
+| Cloudflare apex A records `216.198.79.1`, `64.29.17.1` | Added, DNS-only; no other records existed or changed |
+| Vercel `miaai` domain config | `www.miaai.trade` configured by CNAME and `miaai.trade` by A records; both `misconfigured: false` |
+| Apex redirect | `miaai.trade` verified, redirects to `www.miaai.trade` with 301 |
+| HTTPS on `www` | 200, `server: Vercel`, HSTS `max-age=63072000`, landing page from the `ea8a2ec` production deployment |
+| Runtime gate | `/api/health` returns 503 `runtime_not_certified`, `INERT_503`, PAPER, LIVE locked |
+| Railway custom domain | `www.miaai.trade` removed from `mia-web-api` only after the checks above. The service was not restarted or deleted, and no volume or backup was touched |
+| Railway verification TXT | `_railway-verify.www.miaai.trade` deleted after Vercel verification |
+
+The final zone contains exactly two apex A records and the `www` CNAME, all DNS-only.
