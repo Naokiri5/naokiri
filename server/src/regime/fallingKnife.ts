@@ -13,9 +13,10 @@
  *   REVERSAL_CANDIDATE
  *     -> RECOVERY_CONFIRMED           a later close clears the reversal bar's high (follow-through)
  *     -> INVALIDATED                  a lower low breaks the reversal hypothesis
- *   any active state -> NORMAL        KNIFE_EXPIRY_BARS pass without a lower low
+ *   any active state -> NORMAL        KNIFE_EXPIRY_BARS pass without a lower low or a further down shock
  *
- * The result is replayed from the supplied window only, so the same closed prefix always gives the same state.
+ * The result is replayed from the supplied window only (at most KNIFE_REPLAY_BARS bars after the shock baseline, so a
+ * shock older than the window is not seen); the same window always gives the same state.
  * It is research evidence with no order authority. Its entry restriction is advisory: it may only ever make the
  * system more cautious, and nothing here can authorize an entry.
  */
@@ -94,7 +95,8 @@ export function assessFallingKnife(candles: readonly Candle[]): FallingKnifeAsse
       move(state === 'REVERSAL_CANDIDATE' ? 'INVALIDATED' : 'COLLAPSE_CONTINUING', bar.t);
       continue;
     }
-    if (i - episode.lowIndex >= KNIFE_EXPIRY_BARS) {
+    // Expiry counts from the later of the low and the latest shock, so a fresh shock always restarts the clock.
+    if (i - Math.max(episode.lowIndex, episode.shockIndex) >= KNIFE_EXPIRY_BARS) {
       episode = null;
       move('NORMAL', bar.t);
       continue;

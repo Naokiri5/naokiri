@@ -7,7 +7,7 @@ import { INTERVAL_MS, type Interval } from '../market/types.js';
 import { scoreMulticlassForecast, type ScenarioProbabilities } from './calibration.js';
 import { DIRECTION_DEADBAND_BPS, DIRECTION_FORECAST_SOURCE, DIRECTION_FORECAST_TARGET, DIRECTION_MODEL_VERSION,
   directionOutcome } from './directionForecast.js';
-import { BARRIER_ATR_MULTIPLE, FIRST_TOUCH_FORECAST_TARGET, FIRST_TOUCH_HORIZON_BARS, FIRST_TOUCH_MODEL_VERSION,
+import { BARRIER_ATR_MULTIPLE, FIRST_TOUCH_FORECAST_SOURCE, FIRST_TOUCH_FORECAST_TARGET, FIRST_TOUCH_HORIZON_BARS, FIRST_TOUCH_MODEL_VERSION,
   labelFirstTouch, toScenarioClass, toScenarioProbabilities, type FirstTouchBarriers,
   type FirstTouchProbabilities } from './firstTouchForecast.js';
 
@@ -52,15 +52,19 @@ export async function verifyDueForecasts(fence: LeaseFence) {
       ORDER BY f.target_at,f.id LIMIT ?`, cutoff,after.target,after.target,after.id,BATCH);
   let rows=select(cursor);
   if (!rows.length) { cursor={target:0,id:''}; rows=select(cursor); }
-  let settled=0, deferred=0;
+  // deferred: transient (provider, timing); retried and holds the learning cycle open.
+  // unsettleable: the stored claim itself can never be settled by this build (malformed, or another model/contract).
+  // It is reported separately so one permanent defect cannot keep the learning cycle deferred forever.
+  let settled=0, deferred=0, unsettleable=0;
   for (const f of rows) {
     if (!ownsLease(fence)) throw new LeaseLostError();
     cursor={target:f.target_at,id:f.id};
     const p = forecastClaim(f.payload);
     if (!p || !Object.hasOwn(INTERVAL_MS,p.timeframe) || !Number.isFinite(p.referencePrice) || p.referencePrice<=0 ||
-        !Number.isFinite(f.probability) || f.probability<0 || f.probability>1) { deferred++; continue; }
-    const touch = p.target === FIRST_TOUCH_FORECAST_TARGET ? firstTouchSymbol(p, f) : undefined;
-    if (touch) {
+        !Number.isFinite(f.probability) || f.probability<0 || f.probability>1) { unsettleable++; continue; }
+    if (p.target === FIRST_TOUCH_FORECAST_TARGET) {
+      const touch = firstTouchSymbol(p, f);
+      if (!touch) { unsettleable++; continue; }
       if (await settleFirstTouch(fence, f, p, touch)) settled++; else deferred++;
       continue;
     }
@@ -69,7 +73,7 @@ export async function verifyDueForecasts(fence: LeaseFence) {
     const futures = p.target === DIRECTION_FORECAST_TARGET && p.provenance === 'ENGINE_DIRECTION_RESEARCH' &&
       p.modelVersion === DIRECTION_MODEL_VERSION && p.deadbandBps === DIRECTION_DEADBAND_BPS[p.timeframe] &&
       p.probabilities?.BULLISH === f.probability ? futuresResearchSymbol(p.instrumentId) : undefined;
-    if (!spot && !futures) { deferred++; continue; }
+    if (!spot && !futures) { unsettleable++; continue; }
     let bar;
     try {
       bar = futures ? await closedFuturesKlineAt(futures, p.timeframe, f.target_at) : await closedKlineAt(spot!,p.timeframe,f.target_at);
@@ -103,7 +107,7 @@ export async function verifyDueForecasts(fence: LeaseFence) {
     });
     if (inserted) settled++; else deferred++;
   }
-  return { scanned:rows.length,settled,deferred,tradingAuthority:false as const };
+  return { scanned:rows.length,settled,deferred,unsettleable,tradingAuthority:false as const };
 }
 
 /** Only a claim exactly as registerFirstTouchForecast commits it is settled; anything else is deferred. */
@@ -143,7 +147,7 @@ async function settleFirstTouch(fence: LeaseFence, f: ForecastRow, p: ForecastCl
     if (get('SELECT 1 FROM ditas_outcomes WHERE forecast_id=?', f.id)) return false;
     const payload = { observedPrice: path.at(-1)!.c, observedAt: f.target_at,
       sourceReference: `binance:usdm:klines:${symbol}:${p.timeframe}:${path[0].t}-${path.at(-1)!.t}`,
-      provenance: DIRECTION_FORECAST_SOURCE, target: p.target, receivedAt, path, pathHash: sha256(J(path)),
+      provenance: FIRST_TOUCH_FORECAST_SOURCE, target: p.target, receivedAt, path, pathHash: sha256(J(path)),
       realizedLabel: label, ...(score ? { realizedClass: toScenarioClass(label as Exclude<typeof label, 'AMBIGUOUS'>), score } : {}),
       note: 'Observed venue path for the frozen first-touch research forecast. No execution or strategy authority.' };
     run('INSERT INTO ditas_outcomes(id,forecast_id,created_at,outcome,payload) VALUES (?,?,?,?,?)',

@@ -119,4 +119,27 @@ describe('assessFallingKnife', () => {
     const later = [...s, bar(s.at(-1)!, s.at(-1)!.c, s.at(-1)!.c * 1.2, s.at(-1)!.c, s.at(-1)!.c * 1.15)];
     expect(assessFallingKnife(later.slice(0, -1))).toEqual(prefix);
   });
+
+  it('restarts the expiry clock on a fresh down shock that does not make a new low', () => {
+    const { bars: crashed, origin, low } = afterCrash();
+    let bars = crashed;
+    // Rally back toward the origin, then a second sharp drop that stays above the episode low.
+    for (let i = 0; i < KNIFE_EXPIRY_BARS - 3; i++) {
+      const p = bars.at(-1)!.c, next = p + (origin - p) * 0.2;
+      bars = add(bars, p, next * 1.001, p * 0.999, next);
+    }
+    const top = bars.at(-1)!.c;
+    bars = add(bars, top, top, top * 0.915, top * 0.92);
+    expect(top * 0.915).toBeGreaterThan(low);
+    expect(assessFallingKnife(bars)!.state).toBe('SHOCK_DETECTED');
+    for (let i = 0; i < 3; i++) {
+      const p = bars.at(-1)!.c;
+      bars = add(bars, p, p * 1.001, p * 0.999, p);
+    }
+    // The original low is now KNIFE_EXPIRY_BARS old, but the fresh shock keeps the episode (and its caution) active.
+    const a = assessFallingKnife(bars)!;
+    expect(a.state).not.toBe('NORMAL');
+    expect(a.entryRestriction).not.toBe('NONE');
+    expect(a.shockAt).toBe(bars.at(-4)!.t);
+  });
 });

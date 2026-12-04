@@ -14,7 +14,7 @@ import { assertWriteFence, LeaseLostError, type LeaseFence } from '../ops/lease.
 import { futuresResearchSymbol } from '../providers/binanceFuturesResearch.js';
 import { DIRECTION_DEADBAND_BPS, DIRECTION_FORECAST_SOURCE, DIRECTION_FORECAST_TARGET, DIRECTION_MODEL_VERSION,
   type DirectionForecast } from './directionForecast.js';
-import { BARRIER_ATR_MULTIPLE, FIRST_TOUCH_FORECAST_TARGET, FIRST_TOUCH_HORIZON_BARS, FIRST_TOUCH_MODEL_VERSION,
+import { BARRIER_ATR_MULTIPLE, FIRST_TOUCH_FORECAST_SOURCE, FIRST_TOUCH_FORECAST_TARGET, FIRST_TOUCH_REGISTRATION_GRACE_MS, FIRST_TOUCH_HORIZON_BARS, FIRST_TOUCH_MODEL_VERSION,
   toScenarioProbabilities, type FirstTouchForecast } from './firstTouchForecast.js';
 
 export const DITAS_COVERAGE = [
@@ -34,7 +34,9 @@ const count = (table: string) => get<{ n: number }>(`SELECT COUNT(*) n FROM ${ta
 export function forecastCohorts() { return all<{ cohort: string; n: number }>('SELECT cohort,COUNT(*) n FROM ditas_forecasts GROUP BY cohort ORDER BY cohort'); }
 export function calibrationFor(cohort?: string) {
   if (!cohort) return { ...calibrationReport([]), cohort: null, cohorts: forecastCohorts(), note: 'Select an exact forecast cohort. Different strategies, versions, horizons and targets are never pooled.' };
-  const rows = all<{ probability: number; outcome: 0 | 1 }>('SELECT f.probability,o.outcome FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id WHERE f.cohort=? ORDER BY f.created_at', cohort);
+  // An ambiguous first-touch path is recorded but never scored: the stored probability is conditional on an unambiguous path.
+  const rows = all<{ probability: number; outcome: 0 | 1 }>(`SELECT f.probability,o.outcome FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
+    WHERE f.cohort=? AND COALESCE(json_extract(o.payload,'$.realizedLabel'),'')<>'AMBIGUOUS' ORDER BY f.created_at`, cohort);
   // Keep historical combined metrics for API compatibility, but never label
   // owner observations as independently verified or mix them into source-only drift.
   const verified = sourceVerifiedCalibration(cohort);
@@ -52,13 +54,15 @@ export function calibrationFor(cohort?: string) {
 export function sourceVerifiedCalibration(cohort: string) {
   // Engine research targets settle from the same USD-M closed bars; their cohorts never mix (the target leads the key).
   const firstTouch = cohort.startsWith(`["${FIRST_TOUCH_FORECAST_TARGET}",`);
-  const provenance = firstTouch || cohort.startsWith(`["${DIRECTION_FORECAST_TARGET}",`) ? DIRECTION_FORECAST_SOURCE : 'BINANCE_PUBLIC_CLOSED_BAR';
+  const provenance = firstTouch ? FIRST_TOUCH_FORECAST_SOURCE
+    : cohort.startsWith(`["${DIRECTION_FORECAST_TARGET}",`) ? DIRECTION_FORECAST_SOURCE : 'BINANCE_PUBLIC_CLOSED_BAR';
   const rows = all<{ probability: number; outcome: 0 | 1; brier: number | null; logLoss: number | null }>(
     `SELECT f.probability,o.outcome,json_extract(o.payload,'$.score.brierScore') brier,json_extract(o.payload,'$.score.logLoss') logLoss
     FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
     WHERE f.cohort=? AND json_extract(o.payload,'$.provenance')=? AND f.created_at<f.target_at AND f.target_at<=o.created_at
+    AND COALESCE(json_extract(o.payload,'$.realizedLabel'),'')<>'AMBIGUOUS'
     ORDER BY f.target_at DESC,f.id DESC LIMIT 200`, cohort, provenance);
-  const direction = provenance === DIRECTION_FORECAST_SOURCE ? directionCalibration(rows) : undefined;
+  const direction = provenance !== 'BINANCE_PUBLIC_CLOSED_BAR' ? directionCalibration(rows) : undefined;
   return { ...calibrationReport(rows), cohort, windowLimit: 200,
     provenance, ...(direction ? { direction, binaryProjection: firstTouch ? 'UPSIDE_FIRST' as const : 'BULLISH' as const } : {}),
     tradingAuthority: false as const, automaticPromotion: false as const };
@@ -166,8 +170,8 @@ export function registerDirectionForecast(forecast: DirectionForecast, fence: Le
 
 /**
  * Commit one prospective first-touch claim per instrument, timeframe, model and path. Only SHADOW forecasts are
- * committed; an abstention is not a claim. The binary projection stored as `probability` is P(UPSIDE_FIRST); an
- * ambiguous path later settles that projection as 0 because the upside was not unambiguously first.
+ * committed; an abstention is not a claim. The binary projection stored as `probability` is P(UPSIDE_FIRST) given an
+ * unambiguous path; an ambiguous path is recorded with outcome 0 but excluded from every calibration report.
  */
 export function registerFirstTouchForecast(forecast: FirstTouchForecast, fence: LeaseFence) {
   const { instrumentId, modelVersion, timeframe, asOf, referenceAt, referencePrice, targetAt, barriers, probabilities, horizonBars } = forecast;
@@ -177,8 +181,10 @@ export function registerFirstTouchForecast(forecast: FirstTouchForecast, fence: 
     if (forecast.status !== 'SHADOW') return null;
     const createdAt = Date.now();
     const width = INTERVAL_MS[timeframe];
-    // The first path bar must still be open: a claim registered after it closed could see part of its own outcome.
-    if (!Object.hasOwn(INTERVAL_MS, timeframe) || createdAt >= referenceAt + width || createdAt - asOf > 60_000) return null;
+    // Prospective only: the claim must be committed within a short grace after the reference bar closed. Any later,
+    // part of the first path bar is already observable and could reveal the outcome, so no claim is made.
+    if (!Object.hasOwn(INTERVAL_MS, timeframe) || createdAt - referenceAt > FIRST_TOUCH_REGISTRATION_GRACE_MS ||
+        createdAt - asOf > 60_000) return null;
     if (!futuresResearchSymbol(instrumentId) || modelVersion !== FIRST_TOUCH_MODEL_VERSION ||
         forecast.target !== FIRST_TOUCH_FORECAST_TARGET || horizonBars !== FIRST_TOUCH_HORIZON_BARS ||
         ![asOf, referenceAt, targetAt].every(Number.isSafeInteger) || referenceAt % width !== 0 ||
@@ -192,12 +198,12 @@ export function registerFirstTouchForecast(forecast: FirstTouchForecast, fence: 
     const key = sha256(J([FIRST_TOUCH_FORECAST_TARGET, instrumentId, modelVersion, timeframe, horizonBars, BARRIER_ATR_MULTIPLE, targetAt]));
     const existing = get<{ id: string; cohort: string }>('SELECT id,cohort FROM ditas_forecasts WHERE dedupe_key=?', key);
     if (existing) return existing;
-    const leadQuarterBars = Math.ceil((referenceAt + width - createdAt) / (width / 4));
-    const cohort = J([FIRST_TOUCH_FORECAST_TARGET, instrumentId, modelVersion, timeframe, horizonBars, BARRIER_ATR_MULTIPLE, leadQuarterBars]);
+    const cohort = J([FIRST_TOUCH_FORECAST_TARGET, instrumentId, modelVersion, timeframe, horizonBars, BARRIER_ATR_MULTIPLE]);
     const event = recordFirstTouchForecast(forecast, key, createdAt, fence);
     const id = uid('forecast');
     const payload = { target: FIRST_TOUCH_FORECAST_TARGET, referenceAt, referencePrice, modelVersion, instrumentId,
-      timeframe, horizonBars, barriers, probabilities, provenance: 'ENGINE_FIRST_TOUCH_RESEARCH', binaryProjection: 'UPSIDE_FIRST' };
+      timeframe, horizonBars, barriers, probabilities, provenance: 'ENGINE_FIRST_TOUCH_RESEARCH', binaryProjection: 'UPSIDE_FIRST',
+      ambiguousRate: forecast.ambiguousRate };
     run('INSERT INTO ditas_forecasts(id,dedupe_key,event_id,created_at,target_at,probability,cohort,payload) VALUES (?,?,?,?,?,?,?,?)',
       id, key, event.id, createdAt, targetAt, probabilities.upsideFirst, cohort, J(payload));
     return { id, cohort };

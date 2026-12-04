@@ -158,7 +158,7 @@ function AdaptiveEvidenceFacts({ horizon, evidence }: { horizon: Timeframe; evid
     <dt>{horizon} market shock - Shadow</dt>
     <dd>{shock ? shock.shock ? `${shock.direction === 'DOWN' ? 'Downward' : 'Upward'} shock (return z ${fmt.num(shock.returnZ, 1)})` : 'None on the latest closed bar' : 'Not enough history'}</dd>
     <dt>Falling-knife state</dt>
-    <dd>{knife ? <>{reasonText(knife.state)}{knife.entryRestriction !== 'NONE' && <> - <Badge v={knife.entryRestriction} /></>}
+    <dd>{knife ? <>{reasonText(knife.state)}{knife.entryRestriction !== 'NONE' && <> - <Badge v={knife.entryRestriction} /> (advisory, not enforced)</>}
       {knife.anchors && <> - low {fmt.px(knife.anchors.low)}, midpoint {fmt.px(knife.anchors.midpoint)}</>}</> : 'Not enough history'}</dd>
     <dt>First barrier touched in {touch?.horizonBars ?? 4} bars - Measured, uncertified</dt>
     <dd>{!touch ? 'Awaiting a current forecast.' : touch.status === 'ABSTAIN'

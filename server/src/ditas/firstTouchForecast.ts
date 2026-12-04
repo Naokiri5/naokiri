@@ -24,6 +24,13 @@ export const FIRST_TOUCH_MODEL_VERSION = 'empirical-first-touch-v1';
 export const FIRST_TOUCH_FORECAST_TARGET = 'FIRST_TOUCH_ATR_BARRIER';
 export const FIRST_TOUCH_HORIZON_BARS = 4;
 export const BARRIER_ATR_MULTIPLE = 1;
+/** Outcome provenance for first-touch settlements: the venue's own closed USD-M path for the claim. */
+export const FIRST_TOUCH_FORECAST_SOURCE = 'BINANCE_USDM_CLOSED_PATH';
+/**
+ * A claim is committed only this soon after the reference bar closes. Later, part of the first path bar is already
+ * observable and could reveal the outcome, so the forecast stays display-only evidence and no claim is made.
+ */
+export const FIRST_TOUCH_REGISTRATION_GRACE_MS = 60_000;
 const MIN_TRAINING_LABELS = 24;
 const MIN_EVALUATION_LABELS = 24;
 const MAX_CANDLES = 400;
