@@ -13,6 +13,7 @@ import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigrati
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { SESSION_MS } from '../src/security/authSession.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
+import { handlePrivyWalletPreview } from '../src/security/privyWalletPreview.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
 import { freshDb } from './helpers.js';
 
@@ -184,6 +185,69 @@ describe('PostgreSQL Privy session rehearsal', () => {
     } finally {
       vi.stubEnv('MIA_PRIVY_APP_ID', appId);
       await sessions.logout(existing);
+    }
+  });
+
+  it('opens and revokes a wallet preview session through the exact protected HTTP routes', async () => {
+    const host = 'miaai-test-preview.vercel.app';
+    const origin = `https://${host}`;
+    const previewEnv = {
+      VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'codex/mia-privy-wallet-preview', VERCEL_URL: host,
+      MIA_WALLET_PREVIEW: '1', MIA_PRIVY_OWNER_ID: owner.userId,
+      MIA_WALLET_PREVIEW_DATABASE_URL: 'postgresql://mia_wallet_preview:fixture@db-fixture.neon.tech/fixture',
+    };
+    const previous = Object.fromEntries(Object.keys(previewEnv).map(key => [key, process.env[key]]));
+    for (const [key, value] of Object.entries(previewEnv)) vi.stubEnv(key, value);
+    const open = vi.fn();
+    const withSessions = async <T,>(config: { owner: string }, work: (session: PostgresPrivySessions) => Promise<T>) => {
+      open();
+      return work(new PostgresPrivySessions(new PostgresRehearsalSession(query, schema), config.owner));
+    };
+    const dispatch = (path: string, options?: RequestInit) => handlePrivyWalletPreview(new Request(origin + path, options), withSessions);
+    const headers = { 'origin': origin, 'content-type': 'application/json', 'x-mia-csrf': '1', 'x-vercel-forwarded-for': '192.0.2.41' };
+    const throttle = () => query(`DELETE FROM "${schema}".settings WHERE key='privy_auth_throttle_v1'`);
+    await throttle();
+    try {
+      vi.stubEnv('VERCEL_ENV', 'production');
+      expect(await dispatch('/api/auth/state')).toBeUndefined();
+      vi.stubEnv('VERCEL_ENV', 'preview');
+      vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'unqualified-branch');
+      expect(await dispatch('/api/auth/state')).toBeUndefined();
+      vi.stubEnv('VERCEL_GIT_COMMIT_REF', previewEnv.VERCEL_GIT_COMMIT_REF);
+      expect(await dispatch('/api/auth-gateway')).toBeUndefined();
+      expect(await dispatch('/api/shell')).toBeUndefined();
+      expect(await dispatch('/api/auth/state/')).toBeUndefined();
+      expect(await dispatch('/api/auth/privy/login')).toBeUndefined();
+      const signed = await proof();
+      const loginBody = JSON.stringify({ accessToken: signed });
+      expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers: { ...headers, origin: 'https://foreign.vercel.app' }, body: loginBody }))?.status).toBe(403);
+      expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers: { ...headers, 'x-mia-csrf': '0' }, body: loginBody }))?.status).toBe(403);
+      expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: JSON.stringify({ address: 'fixture' }) }))?.status).toBe(400);
+      expect((await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: 'x'.repeat(8193) }))?.status).toBe(413);
+      expect(open).not.toHaveBeenCalled();
+
+      const before = await dispatch('/api/auth/state');
+      expect(before?.headers.get('cache-control')).toContain('no-store');
+      expect(await before?.json()).toMatchObject({ mode: 'privy', scope: 'wallet-only', setup: true, authenticated: false, privy: { appId, embeddedWallets: false } });
+      expect(await (await dispatch('/api/auth/privy/config'))?.json()).toMatchObject({ appId, walletActions: 'LOCKED' });
+      const foreign = await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: JSON.stringify({ accessToken: await proof(stranger) }) });
+      expect(foreign?.status).toBe(401);
+      expect(foreign?.headers.has('set-cookie')).toBe(false);
+
+      const login = await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: loginBody });
+      const issued = login?.headers.get('set-cookie');
+      expect(login?.status).toBe(200);
+      expect(issued).toMatch(/^mia_session=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Strict; Secure; Max-Age=43200$/);
+      const cookie = issued!.split(';')[0];
+      expect(await (await dispatch('/api/auth/state', { headers: { cookie } }))?.json()).toMatchObject({ authenticated: true });
+      expect((await dispatch('/api/auth/logout', { method: 'POST', headers: { cookie } }))?.status).toBe(403);
+      const logout = await dispatch('/api/auth/logout', { method: 'POST', headers: { ...headers, cookie } });
+      expect(logout?.status).toBe(200);
+      expect(logout?.headers.get('set-cookie')).toMatch(/^mia_session=;.*Max-Age=0$/);
+      expect(await (await dispatch('/api/auth/state', { headers: { cookie } }))?.json()).toMatchObject({ authenticated: false });
+    } finally {
+      await throttle();
+      for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value);
     }
   });
 });

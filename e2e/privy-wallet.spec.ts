@@ -51,3 +51,26 @@ test('missing Privy configuration never falls back to owner passphrase', async (
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Primary' })).toHaveCount(0);
 });
+
+test('a signed-in wallet preview offers logout without requesting the dashboard or stream', async ({ page }) => {
+  let authenticated = true;
+  const dashboard: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/shell' || path === '/api/stream') dashboard.push(path);
+  });
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/auth/state', route => route.fulfill({
+    json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated, scope: 'wallet-only' },
+  }));
+  await page.route('**/api/auth/logout', route => {
+    authenticated = false;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/app/wallet');
+  await expect(page.getByRole('heading', { name: 'Wallet signed in' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Primary' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+  expect(dashboard).toEqual([]);
+});

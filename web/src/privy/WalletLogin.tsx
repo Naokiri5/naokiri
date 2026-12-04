@@ -28,13 +28,14 @@ function friendly(e: unknown) {
   return e instanceof Error ? e.message : 'Wallet verification failed';
 }
 
-export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => void }) {
+export function WalletLogin({ appId, onDone, walletOnly = false }: { appId: string; onDone: () => void; walletOnly?: boolean }) {
   const { ready, authenticated, logout, getAccessToken } = usePrivy();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [slow, setSlow] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [loggingOut, setLoggingOut] = useState(() => privyLogoutPending(appId));
+  const [logoutAttempt, setLogoutAttempt] = useState(0);
   const exchanging = useRef(false);
   const { login } = useLogin({
     onError: (code) => {
@@ -69,7 +70,7 @@ export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => vo
     if (!loggingOut || !ready) return;
     if (!authenticated) { completePrivyLogout(appId); setLoggingOut(false); return; }
     void logout().catch(() => setError('Privy sign-out failed; retry before switching accounts.'));
-  }, [loggingOut, ready, authenticated, logout, appId]);
+  }, [loggingOut, ready, authenticated, logout, appId, logoutAttempt]);
 
   const start = () => {
     if (!ready || busy || loggingOut || !requestPrivySignIn(appId)) return;
@@ -83,13 +84,14 @@ export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => vo
     }
   };
   return <WalletAccess title="Connect your wallet">
-    <p>Sign in to the MIA command center using your Privy-connected wallet. No passphrase or seed phrase required.</p>
+    <p>{walletOnly ? 'Verify your MIA owner wallet in this preview.' : 'Sign in to the MIA command center using your Privy-connected wallet.'} No passphrase or seed phrase required.</p>
     <button className="primary mia-wallet-button" disabled={!ready || busy || loggingOut} onClick={start}>
       {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : 'Connect wallet with Privy'}
     </button>
     {authenticated && !loggingOut &&
-      <button className="ghost mia-wallet-button" onClick={() => { requirePrivyLogout(appId); setLoggingOut(true); }}>Use another wallet</button>}
+      <button className="ghost mia-wallet-button" onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use another wallet</button>}
     {loggingOut && <div className="hint" role="status">Disconnecting your previous Privy session…</div>}
+    {loggingOut && error && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
     {slow && !ready && <div className="hint" role="status">Privy is not responding. Verify the App ID, allowed domain, installed wallet and internet access.</div>}
     {error && <div className="banner stale" role="alert">{error}</div>}
     <div className="mia-wallet-security"><span>Verified wallet login</span><span>Owner access protected</span><span>LIVE trading locked</span></div>

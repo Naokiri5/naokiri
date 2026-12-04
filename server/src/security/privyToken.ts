@@ -1,4 +1,5 @@
 import { createLocalJWKSet, createRemoteJWKSet, errors, exportJWK, importSPKI, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey } from 'jose';
+import { z } from 'zod';
 import { AuthError } from './authSession.js';
 
 /** Privy app ids are exactly 25 characters (the React SDK refuses anything else). */
@@ -7,6 +8,7 @@ const DID_RE = /^did:privy:[A-Za-z0-9_-]{8,128}$/;
 const ISSUER = 'privy.io';
 
 export interface PrivyLink { userId: string; linkedAt: number }
+export const privySignInBody = z.strictObject({ accessToken: z.string().min(20).max(4096) });
 
 export function isPrivyUserId(value: unknown): value is string {
   return typeof value === 'string' && DID_RE.test(value);
@@ -17,6 +19,11 @@ export function privyAppId(): string | null {
   return v && APP_ID_RE.test(v) ? v : null;
 }
 export const privyEnabled = () => privyAppId() !== null;
+
+export function privyClientConfig(linked: boolean, ownerConfigured = linked, embeddedWallets = false) {
+  const appId = privyAppId();
+  return { enabled: !!appId, appId, linked, ownerConfigured, embeddedWallets, walletActions: 'LOCKED' as const };
+}
 /** A set-but-invalid MIA_PRIVY_APP_ID leaves Privy OFF; this explains why (for the startup log). */
 export function privyConfigProblem(): string | null {
   const v = process.env.MIA_PRIVY_APP_ID?.trim();
