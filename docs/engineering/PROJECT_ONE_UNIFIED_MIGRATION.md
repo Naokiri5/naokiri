@@ -169,6 +169,12 @@ Portfolio pages can show it. The protected Vercel preview stays identity-only, a
 Provider-reported addresses are separate from paper capital. Wallet provisioning, durable public-account eligibility,
 MFA and execution stay with their existing release gates.
 
+**Privy One protected rehearsal.** Codex owns the exact-branch selection for #158 and its scoped PostgreSQL
+grants. The rehearsal uses a dedicated login role and auth-only schema in the approved Neon Free resource.
+It reuses the four owner identity routes and uses the protected Vercel branch alias for the owner check.
+Claude's #155 rehearsal and the production release remain separate. The sign-in rehearsal has no wallet,
+ledger, or scheduler authority.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below
