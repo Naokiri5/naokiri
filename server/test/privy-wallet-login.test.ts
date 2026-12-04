@@ -15,8 +15,8 @@ const post = (url: string, payload: object, cookie?: string) => app.inject({
   method: 'POST', url, headers: { 'x-mia-csrf': '1', ...(cookie ? { cookie } : {}) },
   payload,
 });
-async function token(sub = OWNER, appId = APP) {
-  return new SignJWT({})
+async function token(sub = OWNER, appId = APP, claims: Record<string, unknown> = { sid: 'test-privy-session' }) {
+  return new SignJWT(claims)
     .setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io').setAudience(appId)
     .setSubject(sub).setIssuedAt().setExpirationTime('10m').sign(key);
 }
@@ -82,6 +82,12 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
   it('rejects a token intended for a different Privy app', async () => {
     bindOwner(OWNER, 'server-cli');
     const res = await post('/api/auth/privy/login', { accessToken: await token(OWNER, 'cmothertestprivy000000001') });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+  it('rejects an identity token signed for the correct app and owner', async () => {
+    bindOwner(OWNER, 'server-cli');
+    const res = await post('/api/auth/privy/login', { accessToken: await token(OWNER, APP, { linked_accounts: '[]' }) });
     expect(res.statusCode).toBe(401);
     expect(res.headers['set-cookie']).toBeUndefined();
   });

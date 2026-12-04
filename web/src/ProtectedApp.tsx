@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { usePrivy } from '@privy-io/react-auth';
 import { ConnectedWallets, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { WalletAccess } from './privy/WalletAccess';
-import { requirePrivyLogout, completePrivyLogout } from './privy/browserSession';
+import { requirePrivyLogout } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, ApiError, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
 import { ErrorLine } from './ui';
@@ -21,14 +20,19 @@ import './cockpit.css';
 
 type AuthReply = {
   mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
-  stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionExpiresAt?: number;
+  stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number;
 };
+type AuthState = AuthReply & { sessionDeadline?: number };
 export default function ProtectedApp() {
-  const [auth, setAuth] = useState<AuthReply | null>(null);
+  const [auth, setAuth] = useState<AuthState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const requestId = useRef(0);
   const load = useCallback(async () => {
+    const id = ++requestId.current;
+    const started = performance.now();
     try {
       const raw = await api<Partial<AuthReply>>('/api/auth/state');
+      if (id !== requestId.current) return;
       if ((raw.mode !== 'privy' && raw.mode !== 'passphrase') ||
           typeof raw.authenticated !== 'boolean' || typeof raw.setup !== 'boolean')
         throw new Error('MIA server authentication configuration is incomplete');
@@ -37,9 +41,15 @@ export default function ProtectedApp() {
       const methods = raw.privy?.loginMethods;
       if (methods !== undefined && (!Array.isArray(methods) || methods.some(method => !['wallet', 'email', 'google'].includes(method))))
         throw new Error('MIA received an invalid Privy sign-in configuration');
+      const sessionDeadline = raw.authenticated && typeof raw.sessionTtlMs === 'number' &&
+        Number.isSafeInteger(raw.sessionTtlMs) ? started + raw.sessionTtlMs : undefined;
       authInfo.mode = raw.mode;
-      setAuth(raw as AuthReply); setError(null);
+      setAuth({ ...raw as AuthReply, sessionDeadline,
+        authenticated: raw.authenticated && (sessionDeadline === undefined || performance.now() < sessionDeadline),
+      });
+      setError(null);
     } catch (e) {
+      if (id !== requestId.current) return;
       // A 503 carries a human-readable reason (the Vercel runtime gate explains that the backend is not certified on
       // this deployment). Show it; fall back to a generic outage text only when the server gave no reason.
       setError(e instanceof ApiError && e.status === 503
@@ -48,17 +58,21 @@ export default function ProtectedApp() {
       setAuth(null);
     }
   }, []);
-  useEffect(() => { void load(); const f = () => setAuth(a => a ? { ...a, authenticated: false } : a);
-    window.addEventListener('mia:unauthorized', f); return () => window.removeEventListener('mia:unauthorized', f); }, [load]);
   useEffect(() => {
-    if (!auth?.authenticated || !Number.isSafeInteger(auth.sessionExpiresAt)) return;
-    const deadline = auth.sessionExpiresAt!;
+    void load();
+    const unauthorized = () => setAuth(a => a ? { ...a, authenticated: false } : a);
+    window.addEventListener('mia:unauthorized', unauthorized);
+    return () => { requestId.current += 1; window.removeEventListener('mia:unauthorized', unauthorized); };
+  }, [load]);
+  useEffect(() => {
+    if (!auth?.authenticated || auth.sessionDeadline === undefined) return;
+    const deadline = auth.sessionDeadline;
     const expire = () => setAuth(current => current === auth ? { ...auth, authenticated: false } : current);
-    const timer = window.setTimeout(expire, Math.max(0, Math.min(deadline - Date.now(), 2_147_483_647)));
-    const check = () => { if (Date.now() >= deadline) expire(); };
+    const timer = window.setTimeout(expire, Math.max(0, Math.min(deadline - performance.now(), 2_147_483_647)));
+    const check = () => { if (performance.now() >= deadline) expire(); else void load(); };
     window.addEventListener('focus', check);
     return () => { window.clearTimeout(timer); window.removeEventListener('focus', check); };
-  }, [auth]);
+  }, [auth, load]);
   useEffect(() => { if (auth?.authenticated && auth.scope !== 'wallet-only') connectStream(); else disconnectStream(); }, [auth?.authenticated, auth?.scope]);
   if (error) return <WalletAccess title="Unable to connect to MIA" role="alert">
     <p>{error}</p>
@@ -76,19 +90,14 @@ export default function ProtectedApp() {
   if (!auth.authenticated) return <Login setup={auth.setup} onDone={() => void load()} />;
   return <Shell onLogout={() => void load()} />;
 }
-function PrivyOwnerApp({ auth, load }: { auth: AuthReply; load: () => Promise<void> }) {
-  const { logout } = usePrivy();
+function PrivyOwnerApp({ auth, load }: { auth: AuthState; load: () => Promise<void> }) {
   const walletOnly = auth.scope === 'wallet-only';
   if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} walletOnly={walletOnly}
-    multipleMethods={(auth.privy.loginMethods?.length ?? 0) > 1} sessionEnded={auth.sessionExpiresAt !== undefined}
+    multipleMethods={(auth.privy.loginMethods?.length ?? 0) > 1} sessionEnded={auth.sessionDeadline !== undefined}
     onDone={() => void load()} />;
   const endPrivySession = async () => {
     requirePrivyLogout(auth.privy.appId!);
-    if (!walletOnly) {
-      await logout();
-      completePrivyLogout(auth.privy.appId!);
-    }
-    // After preview logout the server session is gone. WalletLogin finishes SDK logout when Privy is ready.
+    // The server session is already revoked. WalletLogin finishes SDK logout when Privy is ready.
     await load();
   };
   return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;

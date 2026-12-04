@@ -140,7 +140,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     return json(url.pathname === '/api/auth/privy/config' ? privy : {
       mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
       ...(state.expiresAt !== null ? {
-        sessionExpiresAt: state.expiresAt,
+        sessionTtlMs: state.remainingMs,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.
         ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
       } : {}),

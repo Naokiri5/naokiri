@@ -85,8 +85,12 @@ export async function verifyPrivyProof(token: unknown): Promise<{ appId: string;
   if (typeof token !== 'string' || token.length < 20 || token.length > 4096) throw new AuthError('invalid Privy token');
   const key = await verificationKey(appId);
   try {
-    const { payload } = await jwtVerify(token, key, { issuer: ISSUER, audience: appId, algorithms: ['ES256'], requiredClaims: ['exp'], clockTolerance: 5 });
-    if (!isPrivyUserId(payload.sub) || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp * 1000))
+    const { payload } = await jwtVerify(token, key, {
+      issuer: ISSUER, audience: appId, algorithms: ['ES256'], requiredClaims: ['iat', 'exp', 'sid'], clockTolerance: 5,
+    });
+    // Privy also signs identity tokens for this app and subject. Access tokens attest a provider session via sid.
+    if (!isPrivyUserId(payload.sub) || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp * 1000) ||
+        typeof payload.sid !== 'string' || !payload.sid.trim())
       throw new Error('bad claims');
     return { appId, subject: payload.sub, expiresAt: payload.exp * 1000 };
   } catch (error) {

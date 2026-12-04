@@ -9,7 +9,7 @@ import { isPrivyUserId, privyAppId, verifyPrivyProof, type PrivyLink } from './p
 const SESSION_TOKEN = /^[a-f0-9]{64}$/;
 type PrivySessionState =
   | { linked: boolean; expiresAt: null }
-  | { linked: true; expiresAt: number; ownerId: string };
+  | { linked: true; expiresAt: number; remainingMs: number; ownerId: string };
 
 /** Scope opaque tokens to one provider app and binding, separate from imported SQLite hashes. */
 const sessionHash = (appId: string, owner: PrivyLink, token: string) =>
@@ -92,8 +92,9 @@ export class PostgresPrivySessions {
       const row = (await query('SELECT expires_at::text FROM sessions WHERE token_hash=$1', [sessionHash(appId, owner, token)]))[0];
       if (!row) return { linked: true, expiresAt: null };
       const expiresAt = postgresInteger(row.expires_at);
-      return expiresAt > await postgresClock(query)
-        ? { linked: true, expiresAt, ownerId: owner.userId }
+      const remainingMs = expiresAt - await postgresClock(query);
+      return remainingMs > 0
+        ? { linked: true, expiresAt, remainingMs, ownerId: owner.userId }
         : { linked: true, expiresAt: null };
     });
   }

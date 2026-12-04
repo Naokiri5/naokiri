@@ -41,7 +41,7 @@
 
 **Privy's access-token JWT identifies an authenticated user DID, not which login method was used on that occasion.** MIA verifies the JWT signature, issuer, audience and expiry and requires the server-approved owner. That alone is **not independent cryptographic proof of wallet possession for each session**.
 
-Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The signed-in production identity screen and the full Wallet and Smart Portfolio pages display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Preview sessions omit the wallet display. Session state and displayed addresses confer no funding or signing permission.
+Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The backend requires the signed session ID on Privy access tokens. The signed-in production identity screen and the full Wallet and Smart Portfolio pages display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Preview sessions omit the wallet display. Session state and displayed addresses confer no funding or signing permission.
 
 ## Release checks — must all pass
 

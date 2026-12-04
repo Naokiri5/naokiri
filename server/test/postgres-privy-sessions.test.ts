@@ -33,7 +33,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
   let importedToken: string;
 
   async function proof(subject = owner.userId, audience = appId, expiresAt: string | number = '10m') {
-    return new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+    return new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
       .setAudience(audience).setSubject(subject).setIssuedAt().setExpirationTime(expiresAt).sign(privateKey);
   }
 
@@ -241,7 +241,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
       expect(issued).toMatch(/^mia_session=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Strict; Secure; Max-Age=43200$/);
       const cookie = issued!.split(';')[0];
       const previewState = await (await dispatch('/api/auth/state', { headers: { cookie } }))?.json();
-      expect(previewState).toMatchObject({ authenticated: true, sessionExpiresAt: expect.any(Number) });
+      expect(previewState).toMatchObject({ authenticated: true, sessionTtlMs: expect.any(Number) });
       expect(previewState).not.toHaveProperty('walletOwnerId');
       expect((await dispatch('/api/auth/logout', { method: 'POST', headers: { cookie } }))?.status).toBe(403);
       const logout = await dispatch('/api/auth/logout', { method: 'POST', headers: { ...headers, cookie } });
@@ -275,7 +275,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
       const response = await request('/api/auth/state', token);
       expect(response?.headers.get('cache-control')).toContain('no-store');
       expect(await response?.json()).toMatchObject({
-        authenticated: true, walletOwnerId: owner.userId, sessionExpiresAt: expect.any(Number),
+        authenticated: true, walletOwnerId: owner.userId, sessionTtlMs: expect.any(Number),
       });
       expect(await (await request('/api/auth/privy/config', token))?.json()).not.toHaveProperty('walletOwnerId');
       expect(await (await request('/api/auth/state'))?.json()).not.toHaveProperty('walletOwnerId');

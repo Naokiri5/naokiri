@@ -89,12 +89,11 @@ test('a signed-in wallet preview offers logout without requesting the dashboard 
 });
 
 test('ending an owner session hides wallet details and returns to sign-in', async ({ page }) => {
-  await page.clock.install();
-  const sessionExpiresAt = await page.evaluate(() => Date.now() + 30_000);
+  await page.clock.install({ time: new Date('2000-01-01T00:00:00Z') });
   await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
   await page.route('**/api/auth/state', route => route.fulfill({
     json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, scope: 'wallet-only',
-      walletOwnerId: 'did:privy:test_owner_01', sessionExpiresAt },
+      walletOwnerId: 'did:privy:test_owner_01', sessionTtlMs: 30_000 },
   }));
   await page.goto('/app/wallet');
   await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toBeVisible();

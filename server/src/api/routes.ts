@@ -233,7 +233,7 @@ export async function routes(app: FastifyInstance) {
       const authenticated = sessionExpiresAt !== null;
       const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
       return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
-        ...(authenticated ? { stepUp: stepUpMethod(), sessionExpiresAt } : {}),
+        ...(sessionExpiresAt === null ? {} : { stepUp: stepUpMethod(), sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
         ...(walletOwnerId ? { walletOwnerId } : {}) };
     });
   });

@@ -112,8 +112,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
     const appId = 'cmtestprivyapp00000000001';
     const keys = await generateKeyPair('ES256');
-    const signed = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(appId).setSubject(owner.userId).setExpirationTime('10m').sign(keys.privateKey);
+    const signed = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(appId).setSubject(owner.userId).setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
     vi.stubEnv('MIA_PRIVY_APP_ID', appId);
     _setPrivyKeyForTests({ keys: [await exportJWK(keys.publicKey)] });
     let roleCreated = false;
@@ -155,8 +155,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const key = await generateKeyPair('ES256');
     vi.stubEnv('MIA_PRIVY_APP_ID', app);
     _setPrivyKeyForTests({ keys: [await exportJWK(key.publicKey)] });
-    const oldProof = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(app).setSubject(owner.userId).setExpirationTime('10m').sign(key.privateKey);
+    const oldProof = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setIssuedAt().setExpirationTime('10m').sign(key.privateKey);
     const settings = `"${schema}".settings`;
     const sessionTable = `"${schema}".sessions`;
     const activeRows = `SELECT token_hash FROM ${sessionTable}`;
@@ -239,8 +239,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
     const key = await generateKeyPair('ES256');
     const issuedAt = Date.now();
-    const proof = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(app).setSubject(owner.userId).setExpirationTime(Math.floor(issuedAt / 1000) + 5).sign(key.privateKey);
+    const proof = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setIssuedAt().setExpirationTime(Math.floor(issuedAt / 1000) + 5).sign(key.privateKey);
     const settings = `"${schema}".settings`;
     const audit = `"${schema}".audit_log`;
     const sessions = () => a(`SELECT token_hash FROM "${schema}".sessions ORDER BY token_hash`);
