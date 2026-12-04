@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Component, Suspense, useState, type ReactNode } from 'react';
 import { fmt } from './api';
 
 export function Card({ title, right, children, flush, className, id }: { id?: string; title?: ReactNode; right?: ReactNode; children: ReactNode; flush?: boolean; className?: string }) {
@@ -71,4 +71,23 @@ export function Freshness({ at, label = 'as of' }: { at: number | string | null 
   if (!at) return <span className="hint">no data yet</span>;
   const age = Date.now() - (typeof at === 'string' ? Date.parse(at) : at);
   return <span className={`hint ${age > 120_000 ? 'warn' : ''}`} title={fmt.time(at)}>{label} {fmt.ago(at)}</span>;
+}
+
+/**
+ * Boundary for a lazily loaded view (PH-03). While the chunk downloads it shows a status line; if the chunk cannot
+ * load (offline, or a newer deploy replaced it) it says so and offers a reload instead of leaving a blank screen.
+ * A change of `resetKey` (for example the route path) clears a previous failure without remounting healthy views.
+ */
+export class LazyView extends Component<{ children: ReactNode; label?: string; resetKey?: string }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(prev: { resetKey?: string }) {
+    if (this.state.failed && prev.resetKey !== this.props.resetKey) this.setState({ failed: false });
+  }
+  render() {
+    if (this.state.failed) return <div className="empty" role="alert">
+      This view could not be loaded. Check your connection, then <button className="ghost" onClick={() => window.location.reload()}>reload MIA</button>.
+    </div>;
+    return <Suspense fallback={<div className="empty" role="status" aria-live="polite">Loading {this.props.label ?? 'view'}…</div>}>{this.props.children}</Suspense>;
+  }
 }
