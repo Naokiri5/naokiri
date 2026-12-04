@@ -1,6 +1,6 @@
-# MIA — Privy wallet authentication (PR #103)
+# MIA — Privy wallet authentication
 
-> **Release status (2026-11-21):** implemented on a **draft pull request** and tested with locally signed Privy tokens. **Not merged, deployed, or proven with a real wallet on the production domain.** This document supersedes the older integration-branch instructions; do not merge two parallel Privy auth implementations.
+The Vercel identity gateway is in draft #155. The Privy One sign-in options and wallet display build on it in draft #158. The protected rehearsal uses locally signed test proofs. A real owner sign-in on the canonical domain remains a release check.
 
 ## Canonical code path
 
@@ -73,4 +73,4 @@ The unit/Playwright fixtures **do not** count as a real-world Privy wallet sign-
 
 ## Rollback / incident handling
 
-Keep PR #103 as **draft** while any release check fails. Roll back the frontend and backend together, and preserve the same database and backups. Revoke sessions and rotate affected credentials through administrator-approved processes if account compromise is suspected. The offline recovery mode (`MIA_OFFLINE=1` with `MIA_AUTH_MODE=passphrase`) is for a controlled private server only, **never** a production fallback. Do not turn on signing, funding, withdrawals or live trading to test authentication.
+Keep the identity changes in draft until the release checks pass. For an identity gateway rollback, turn off `MIA_WALLET_PRODUCTION` and redeploy the last verified Vercel revision with the runtime gate. Keep the canonical domain on the same project and retain the database and encrypted backups. Use offline passphrase recovery only on a controlled private server. Keep signing, funding, withdrawals and LIVE execution gated during authentication tests.

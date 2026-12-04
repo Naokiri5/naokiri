@@ -102,3 +102,28 @@ test('ending an owner session hides wallet details and returns to sign-in', asyn
   await expect(page.getByText('Your MIA session ended. Sign in again.')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
 });
+
+test('an earlier session response cannot reopen wallet details after an unauthorized event', async ({ page }) => {
+  const refresh = Promise.withResolvers<void>();
+  let calls = 0;
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/auth/state', async route => {
+    if (++calls > 1) await refresh.promise;
+    await route.fulfill({ json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true,
+      scope: 'wallet-only', walletOwnerId: 'did:privy:test_owner_01', sessionTtlMs: 30_000 } });
+  });
+  try {
+    await page.goto('/app/wallet');
+    await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => calls).toBe(2);
+    await page.evaluate(() => window.dispatchEvent(new Event('mia:unauthorized')));
+    await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+    const response = page.waitForResponse(res => new URL(res.url()).pathname === '/api/auth/state');
+    refresh.resolve();
+    expect(await (await response).finished()).toBeNull();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
+  } finally { refresh.resolve(); }
+});

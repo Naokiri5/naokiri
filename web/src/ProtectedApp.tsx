@@ -27,12 +27,13 @@ export default function ProtectedApp() {
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
+  const lastUnauthorizedRequest = useRef(0);
   const load = useCallback(async () => {
     const id = ++requestId.current;
     const started = performance.now();
     try {
       const raw = await api<Partial<AuthReply>>('/api/auth/state');
-      if (id !== requestId.current) return;
+      if (id !== requestId.current || id <= lastUnauthorizedRequest.current) return;
       if ((raw.mode !== 'privy' && raw.mode !== 'passphrase') ||
           typeof raw.authenticated !== 'boolean' || typeof raw.setup !== 'boolean')
         throw new Error('MIA server authentication configuration is incomplete');
@@ -60,7 +61,10 @@ export default function ProtectedApp() {
   }, []);
   useEffect(() => {
     void load();
-    const unauthorized = () => setAuth(a => a ? { ...a, authenticated: false } : a);
+    const unauthorized = () => {
+      lastUnauthorizedRequest.current = requestId.current;
+      setAuth(a => a ? { ...a, authenticated: false } : a);
+    };
     window.addEventListener('mia:unauthorized', unauthorized);
     return () => { requestId.current += 1; window.removeEventListener('mia:unauthorized', unauthorized); };
   }, [load]);
