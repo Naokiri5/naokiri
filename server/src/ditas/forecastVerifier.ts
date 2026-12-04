@@ -2,11 +2,14 @@ import { all, get, run, tx, J, P } from '../db/db.js';
 import { uid, sha256 } from '../core/util.js';
 import { assertWriteFence, ownsLease, LeaseLostError, type LeaseFence } from '../ops/lease.js';
 import { closedKlineAt } from '../providers/binance.js';
-import { closedFuturesKlineAt, futuresResearchSymbol } from '../providers/binanceFuturesResearch.js';
+import { closedFuturesKlineAt, closedFuturesKlinePath, futuresResearchSymbol, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
 import { INTERVAL_MS, type Interval } from '../market/types.js';
 import { scoreMulticlassForecast, type ScenarioProbabilities } from './calibration.js';
 import { DIRECTION_DEADBAND_BPS, DIRECTION_FORECAST_SOURCE, DIRECTION_FORECAST_TARGET, DIRECTION_MODEL_VERSION,
   directionOutcome } from './directionForecast.js';
+import { BARRIER_ATR_MULTIPLE, FIRST_TOUCH_FORECAST_TARGET, FIRST_TOUCH_HORIZON_BARS, FIRST_TOUCH_MODEL_VERSION,
+  labelFirstTouch, toScenarioClass, toScenarioProbabilities, type FirstTouchBarriers,
+  type FirstTouchProbabilities } from './firstTouchForecast.js';
 
 interface ForecastRow { id: string; created_at: number; target_at: number; probability: number; payload: string }
 type Cursor = { target: number; id: string };
@@ -23,6 +26,9 @@ interface ForecastClaim {
   modelVersion?: string;
   deadbandBps?: number;
   probabilities?: ScenarioProbabilities;
+  referenceAt?: number;
+  horizonBars?: number;
+  barriers?: FirstTouchBarriers;
 }
 
 function forecastClaim(payload: string): ForecastClaim | null {
@@ -53,6 +59,11 @@ export async function verifyDueForecasts(fence: LeaseFence) {
     const p = forecastClaim(f.payload);
     if (!p || !Object.hasOwn(INTERVAL_MS,p.timeframe) || !Number.isFinite(p.referencePrice) || p.referencePrice<=0 ||
         !Number.isFinite(f.probability) || f.probability<0 || f.probability>1) { deferred++; continue; }
+    const touch = p.target === FIRST_TOUCH_FORECAST_TARGET ? firstTouchSymbol(p, f) : undefined;
+    if (touch) {
+      if (await settleFirstTouch(fence, f, p, touch)) settled++; else deferred++;
+      continue;
+    }
     const spot = p.target === 'CLOSE_ABOVE_REFERENCE' && p.provenance === 'OWNER_REGISTERED_PROBABILITY'
       ? /^crypto:binance:([A-Z0-9]{2,30})$/.exec(p.instrumentId)?.[1] : undefined;
     const futures = p.target === DIRECTION_FORECAST_TARGET && p.provenance === 'ENGINE_DIRECTION_RESEARCH' &&
@@ -93,4 +104,50 @@ export async function verifyDueForecasts(fence: LeaseFence) {
     if (inserted) settled++; else deferred++;
   }
   return { scanned:rows.length,settled,deferred,tradingAuthority:false as const };
+}
+
+/** Only a claim exactly as registerFirstTouchForecast commits it is settled; anything else is deferred. */
+function firstTouchSymbol(p: ForecastClaim, f: ForecastRow): FuturesResearchSymbol | undefined {
+  const width = INTERVAL_MS[p.timeframe];
+  const probabilities = p.probabilities as unknown as FirstTouchProbabilities | undefined;
+  const b = p.barriers;
+  if (p.provenance !== 'ENGINE_FIRST_TOUCH_RESEARCH' || p.modelVersion !== FIRST_TOUCH_MODEL_VERSION ||
+      p.horizonBars !== FIRST_TOUCH_HORIZON_BARS || !Number.isSafeInteger(p.referenceAt) ||
+      f.target_at !== p.referenceAt! + p.horizonBars * width || probabilities?.upsideFirst !== f.probability ||
+      !b || b.atrMultiple !== BARRIER_ATR_MULTIPLE || !(b.lower > 0 && b.lower < p.referencePrice && p.referencePrice < b.upper)) {
+    return undefined;
+  }
+  return futuresResearchSymbol(p.instrumentId) ?? undefined;
+}
+
+/**
+ * Settle a first-touch claim from the venue's full closed path. The binary outcome is 1 only for an unambiguous
+ * upside-first path. An AMBIGUOUS path (one bar crossed both barriers) is recorded with no three-class score.
+ */
+async function settleFirstTouch(fence: LeaseFence, f: ForecastRow, p: ForecastClaim, symbol: FuturesResearchSymbol) {
+  let path;
+  try { path = await closedFuturesKlinePath(symbol, p.timeframe, p.referenceAt!, f.target_at); }
+  catch { return false; }
+  if (!path || path.length !== p.horizonBars) return false;
+  const receivedAt = Date.now();
+  if (receivedAt < f.target_at) return false;
+  const label = labelFirstTouch(path, p.barriers!);
+  if (!label) return false;
+  let score = null;
+  if (label !== 'AMBIGUOUS') {
+    try { score = scoreMulticlassForecast(toScenarioProbabilities(p.probabilities as unknown as FirstTouchProbabilities), toScenarioClass(label)); }
+    catch { return false; }
+  }
+  return tx(() => {
+    assertWriteFence(fence);
+    if (get('SELECT 1 FROM ditas_outcomes WHERE forecast_id=?', f.id)) return false;
+    const payload = { observedPrice: path.at(-1)!.c, observedAt: f.target_at,
+      sourceReference: `binance:usdm:klines:${symbol}:${p.timeframe}:${path[0].t}-${path.at(-1)!.t}`,
+      provenance: DIRECTION_FORECAST_SOURCE, target: p.target, receivedAt, path, pathHash: sha256(J(path)),
+      realizedLabel: label, ...(score ? { realizedClass: toScenarioClass(label as Exclude<typeof label, 'AMBIGUOUS'>), score } : {}),
+      note: 'Observed venue path for the frozen first-touch research forecast. No execution or strategy authority.' };
+    run('INSERT INTO ditas_outcomes(id,forecast_id,created_at,outcome,payload) VALUES (?,?,?,?,?)',
+      uid('outcome'), f.id, receivedAt, label === 'UPSIDE_FIRST' ? 1 : 0, J(payload));
+    return true;
+  });
 }

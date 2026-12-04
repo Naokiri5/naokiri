@@ -20,6 +20,20 @@ This foundation increment extends the prior unmerged chart PR #5 on feat/ditas-f
 | 13 dashboard | DITAS nav, actual paper vs hypothetical results, memory drilldowns, DNA/passports/calibration cohorts/coverage | PARTIAL: only available data/services displayed; no fake performance |
 | 14 certification | Offline code/browser acceptance evidence | NOT CERTIFIED for live or profitability; see certification report |
 
+## APEX 17D increment: adaptive shadow evidence (MAHORAGA)
+
+Added inside the existing DITAS/THINK research path. Nothing new reaches the decision engine, QCI, risk gate or OMS.
+
+| Capability | Module | Status |
+|---|---|---|
+| Market shock / change point | `server/src/regime/shock.ts` | Robust (median/MAD) return z-score, or range-to-prior-ATR with a volume z-score. Pure; the signal bar never enters its own baseline. |
+| Falling-knife state machine | `server/src/regime/fallingKnife.ts` | NORMAL, SHOCK_DETECTED, COLLAPSE_CONTINUING, STABILIZATION_CANDIDATE, REVERSAL_CANDIDATE, RECOVERY_CONFIRMED, INVALIDATED. Replayed from closed bars. The entry restriction is advisory and is not wired to DEFEND. |
+| First-touch (triple-barrier) forecast | `server/src/ditas/firstTouchForecast.ts` | Probabilities for upside first, downside first or neither, over 4 bars at +/-1 prior ATR. Empirical and Laplace-smoothed. Expanding-prefix Brier/log-loss against a uniform baseline. Status is SHADOW or ABSTAIN (model not better than uniform, ambiguous paths, high uncertainty, or a shock on the reference bar). |
+| Commit and settlement | `ditas/service.ts` `registerFirstTouchForecast`; `ditas/forecastVerifier.ts` | The engine research lane commits SHADOW claims only, under the engine lease, before the first path bar closes. The existing verifier settles them from the venue's full closed path. AMBIGUOUS paths settle the binary projection as 0 and get no three-class score. Cohorts carry the target, model, horizon, barrier and lead time. |
+| Display | `web/src/pages/ResearchPanel.tsx` | Per-horizon shock, knife state and first-touch probabilities or the abstention reasons. |
+
+No new table or migration. Not done: probability calibration from a prospective sample, a promotion gate from SHADOW to QUALIFIED, and a DEFEND interlock that consumes the knife restriction. An interlock could only ever restrict and needs a trading-risk review before it is wired in. Order-flow-conditioned models remain follow-on work.
+
 ## Review and next work
 
 Start with DITAS_ARCHITECTURE_AUDIT.md, test/certification reports and DECISION_LEDGER_SPEC.md. Migrations are append-only; fresh migration2 must ship atomically with code. Snapshot retention/storage load needs measurement before long-running operation. Preserve original snapshot reference across asynchronous review and distinguish decision time from later outcome evaluation.

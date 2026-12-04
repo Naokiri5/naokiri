@@ -17,7 +17,7 @@ import { journal } from '../journal/journal.js';
 import { refreshBrainSnapshot } from '../knowledge/brain.js';
 import { beginLearningCycle, completeLearningCycle, deferLearningCycle, failLearningCycle,
   internalProcessOverview, recordAutonomicObservation, resetInternalProcesses } from '../knowledge/cognitive/internalProcesses.js';
-import { recentInternalLearningEvidence, registerDirectionForecast } from '../ditas/service.js';
+import { recentInternalLearningEvidence, registerDirectionForecast, registerFirstTouchForecast } from '../ditas/service.js';
 import { verifyDueForecasts } from '../ditas/forecastVerifier.js';
 import { linkClosedTrades } from '../ditas/tradeOutcomes.js';
 import { refreshOutcomeHashCheck } from '../ditas/evidenceIntegrity.js';
@@ -431,6 +431,9 @@ function researchLane() {
     const { deep } = await runDualResearchPass(undefined, startedAt, () => stillLeader(lease));
     if (!stillLeader(lease) || deep.successAt !== startedAt || !deep.result || storageBlocksEntries(storageStatus())) return;
     for (const forecast of Object.values(deep.result.directionForecasts)) registerDirectionForecast(forecast, lease);
+    for (const evidence of Object.values(deep.result.adaptiveEvidence)) {
+      if (evidence.firstTouch) registerFirstTouchForecast(evidence.firstTouch, lease);
+    }
   });
 }
 

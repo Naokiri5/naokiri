@@ -4,7 +4,7 @@ import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { getControl } from '../core/mode.js';
 import { market } from '../market/store.js';
 import { assessQuality } from '../market/quality.js';
-import { memoryDetail, memoryEvents, recordDirectionForecast } from './memory.js';
+import { memoryDetail, memoryEvents, recordDirectionForecast, recordFirstTouchForecast } from './memory.js';
 import { strategyPassports } from './passports.js';
 import { compareFingerprints } from './fingerprint.js';
 import { calibrationReport, scoreMulticlassForecast } from './calibration.js';
@@ -14,6 +14,8 @@ import { assertWriteFence, LeaseLostError, type LeaseFence } from '../ops/lease.
 import { futuresResearchSymbol } from '../providers/binanceFuturesResearch.js';
 import { DIRECTION_DEADBAND_BPS, DIRECTION_FORECAST_SOURCE, DIRECTION_FORECAST_TARGET, DIRECTION_MODEL_VERSION,
   type DirectionForecast } from './directionForecast.js';
+import { BARRIER_ATR_MULTIPLE, FIRST_TOUCH_FORECAST_TARGET, FIRST_TOUCH_HORIZON_BARS, FIRST_TOUCH_MODEL_VERSION,
+  toScenarioProbabilities, type FirstTouchForecast } from './firstTouchForecast.js';
 
 export const DITAS_COVERAGE = [
   { foundation: 'Market data truth', status: 'PARTIAL', detail: 'Strict timestamps, identities, quotes, books and closed-candle validation; polling crypto only. No WebSocket/session certification.' },
@@ -37,7 +39,9 @@ export function calibrationFor(cohort?: string) {
   // owner observations as independently verified or mix them into source-only drift.
   const verified = sourceVerifiedCalibration(cohort);
   return { ...calibrationReport(rows), cohort, cohorts: forecastCohorts(),
-    provenance: verified.binaryProjection ? 'Same-contract USD-M closed bars. Reliability bins evaluate the bullish outcome.'
+    provenance: verified.binaryProjection === 'UPSIDE_FIRST'
+      ? 'Same-contract USD-M closed bars. Reliability bins evaluate an unambiguous upside-first barrier touch.'
+      : verified.binaryProjection ? 'Same-contract USD-M closed bars. Reliability bins evaluate the bullish outcome.'
       : 'Mixed or owner-reported observations; see sourceVerified for provider-backed outcomes only.',
     sourceVerified: verified };
 }
@@ -46,7 +50,9 @@ export function calibrationFor(cohort?: string) {
  * Provider-backed outcome is not proof of a calibrated production model.
  */
 export function sourceVerifiedCalibration(cohort: string) {
-  const provenance = cohort.startsWith(`["${DIRECTION_FORECAST_TARGET}",`) ? DIRECTION_FORECAST_SOURCE : 'BINANCE_PUBLIC_CLOSED_BAR';
+  // Engine research targets settle from the same USD-M closed bars; their cohorts never mix (the target leads the key).
+  const firstTouch = cohort.startsWith(`["${FIRST_TOUCH_FORECAST_TARGET}",`);
+  const provenance = firstTouch || cohort.startsWith(`["${DIRECTION_FORECAST_TARGET}",`) ? DIRECTION_FORECAST_SOURCE : 'BINANCE_PUBLIC_CLOSED_BAR';
   const rows = all<{ probability: number; outcome: 0 | 1; brier: number | null; logLoss: number | null }>(
     `SELECT f.probability,o.outcome,json_extract(o.payload,'$.score.brierScore') brier,json_extract(o.payload,'$.score.logLoss') logLoss
     FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
@@ -54,7 +60,7 @@ export function sourceVerifiedCalibration(cohort: string) {
     ORDER BY f.target_at DESC,f.id DESC LIMIT 200`, cohort, provenance);
   const direction = provenance === DIRECTION_FORECAST_SOURCE ? directionCalibration(rows) : undefined;
   return { ...calibrationReport(rows), cohort, windowLimit: 200,
-    provenance, ...(direction ? { direction, binaryProjection: 'BULLISH' as const } : {}),
+    provenance, ...(direction ? { direction, binaryProjection: firstTouch ? 'UPSIDE_FIRST' as const : 'BULLISH' as const } : {}),
     tradingAuthority: false as const, automaticPromotion: false as const };
 }
 
@@ -158,12 +164,52 @@ export function registerDirectionForecast(forecast: DirectionForecast, fence: Le
   });
 }
 
+/**
+ * Commit one prospective first-touch claim per instrument, timeframe, model and path. Only SHADOW forecasts are
+ * committed; an abstention is not a claim. The binary projection stored as `probability` is P(UPSIDE_FIRST); an
+ * ambiguous path later settles that projection as 0 because the upside was not unambiguously first.
+ */
+export function registerFirstTouchForecast(forecast: FirstTouchForecast, fence: LeaseFence) {
+  const { instrumentId, modelVersion, timeframe, asOf, referenceAt, referencePrice, targetAt, barriers, probabilities, horizonBars } = forecast;
+  return tx(() => {
+    if (!fence || fence.name !== 'engine') throw new LeaseLostError();
+    assertWriteFence(fence);
+    if (forecast.status !== 'SHADOW') return null;
+    const createdAt = Date.now();
+    const width = INTERVAL_MS[timeframe];
+    // The first path bar must still be open: a claim registered after it closed could see part of its own outcome.
+    if (!Object.hasOwn(INTERVAL_MS, timeframe) || createdAt >= referenceAt + width || createdAt - asOf > 60_000) return null;
+    if (!futuresResearchSymbol(instrumentId) || modelVersion !== FIRST_TOUCH_MODEL_VERSION ||
+        forecast.target !== FIRST_TOUCH_FORECAST_TARGET || horizonBars !== FIRST_TOUCH_HORIZON_BARS ||
+        ![asOf, referenceAt, targetAt].every(Number.isSafeInteger) || referenceAt % width !== 0 ||
+        targetAt !== referenceAt + horizonBars * width || referenceAt > asOf || asOf > createdAt ||
+        !(referencePrice > 0) || barriers?.atrMultiple !== BARRIER_ATR_MULTIPLE ||
+        !(barriers.lower > 0 && barriers.lower < referencePrice && referencePrice < barriers.upper) ||
+        forecast.tradingAuthority !== false) {
+      throw new Error('invalid prospective first-touch forecast');
+    }
+    scoreMulticlassForecast(toScenarioProbabilities(probabilities), 'BULLISH');
+    const key = sha256(J([FIRST_TOUCH_FORECAST_TARGET, instrumentId, modelVersion, timeframe, horizonBars, BARRIER_ATR_MULTIPLE, targetAt]));
+    const existing = get<{ id: string; cohort: string }>('SELECT id,cohort FROM ditas_forecasts WHERE dedupe_key=?', key);
+    if (existing) return existing;
+    const leadQuarterBars = Math.ceil((referenceAt + width - createdAt) / (width / 4));
+    const cohort = J([FIRST_TOUCH_FORECAST_TARGET, instrumentId, modelVersion, timeframe, horizonBars, BARRIER_ATR_MULTIPLE, leadQuarterBars]);
+    const event = recordFirstTouchForecast(forecast, key, createdAt, fence);
+    const id = uid('forecast');
+    const payload = { target: FIRST_TOUCH_FORECAST_TARGET, referenceAt, referencePrice, modelVersion, instrumentId,
+      timeframe, horizonBars, barriers, probabilities, provenance: 'ENGINE_FIRST_TOUCH_RESEARCH', binaryProjection: 'UPSIDE_FIRST' };
+    run('INSERT INTO ditas_forecasts(id,dedupe_key,event_id,created_at,target_at,probability,cohort,payload) VALUES (?,?,?,?,?,?,?,?)',
+      id, key, event.id, createdAt, targetAt, probabilities.upsideFirst, cohort, J(payload));
+    return { id, cohort };
+  });
+}
+
 export function addOutcome(forecastId: string, observedPrice: number, observedAt: number, sourceReference: string) {
   const f = get<any>('SELECT * FROM ditas_forecasts WHERE id=?', forecastId), now = Date.now();
   if (!f) throw new Error('forecast not found');
   if (!Number.isFinite(observedPrice) || observedPrice <= 0 || observedAt !== f.target_at || observedAt > now || observedAt <= f.created_at) throw new Error('outcome must match the forecast target time and follow its recorded forecast');
   const prediction = P(f.payload);
-  if (prediction.target === DIRECTION_FORECAST_TARGET) throw new Error('engine research forecast requires independent venue settlement');
+  if (prediction.target === DIRECTION_FORECAST_TARGET || prediction.target === FIRST_TOUCH_FORECAST_TARGET) throw new Error('engine research forecast requires independent venue settlement');
   const outcome = observedPrice > prediction.referencePrice ? 1 : 0, id = uid('outcome');
   const payload = { observedPrice, observedAt, sourceReference, provenance: 'OWNER_REPORTED_UNVERIFIED', target: prediction.target, note: 'Operator-supplied observation, not independently verified exchange history.' };
   if (get('SELECT 1 FROM ditas_outcomes WHERE forecast_id=?', forecastId)) throw new Error('duplicate outcome: this forecast is already settled');

@@ -14,8 +14,9 @@ import { fingerprint } from './fingerprint.js';
 import type { ChoiceShadowRound } from '../choice/arbitration.js';
 import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import type { DirectionForecast } from './directionForecast.js';
+import type { FirstTouchForecast } from './firstTouchForecast.js';
 
-export type MemoryKind = 'NO_SIGNAL' | 'REJECTED' | 'PROPOSAL' | 'DECISION' | 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST';
+export type MemoryKind = 'NO_SIGNAL' | 'REJECTED' | 'PROPOSAL' | 'DECISION' | 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST' | 'FIRST_TOUCH_FORECAST';
 export interface MemoryEvent {
   id: string; kind: MemoryKind; instrumentId: string; strategyId: string | null; decisionId: string | null;
   createdAt: number; snapshotId: string | null; parentEventId: string | null; payload: any; hash: string;
@@ -65,7 +66,7 @@ function hashEvent(r: any) {
   return sha256(J([r.id, r.dedupe_key, r.created_at, r.kind, r.instrument, r.strategy, r.decision_id, r.snapshot_id, r.parent_event_id, r.payload, r.prev_hash]));
 }
 
-export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST'>; instrumentId: string; strategyId?: string; interval?: Interval; dedupeKey: string; reason: string; candidate?: Candidate; ctx?: WorkerContext; report?: DecisionReport; snapshotId?: string }) {
+export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST' | 'FIRST_TOUCH_FORECAST'>; instrumentId: string; strategyId?: string; interval?: Interval; dedupeKey: string; reason: string; candidate?: Candidate; ctx?: WorkerContext; report?: DecisionReport; snapshotId?: string }) {
   return atomic(() => {
     const exists = get<any>('SELECT * FROM ditas_events WHERE dedupe_key=?', input.dedupeKey);
     if (exists) return eventRow(exists);
@@ -102,7 +103,13 @@ export function recordDirectionForecast(forecast: DirectionForecast, key: string
     { reason: 'PROSPECTIVE_RESEARCH_FORECAST', forecast }, at);
 }
 
-function appendResearchEvent(kind: 'CHOICE_SHADOW' | 'DIRECTION_FORECAST', key: string, instrument: string,
+export function recordFirstTouchForecast(forecast: FirstTouchForecast, key: string, at: number, fence: LeaseFence): MemoryEvent {
+  assertWriteFence(fence);
+  return appendResearchEvent('FIRST_TOUCH_FORECAST', 'first-touch:' + key, forecast.instrumentId,
+    { reason: 'PROSPECTIVE_RESEARCH_FORECAST', forecast }, at);
+}
+
+function appendResearchEvent(kind: 'CHOICE_SHADOW' | 'DIRECTION_FORECAST' | 'FIRST_TOUCH_FORECAST', key: string, instrument: string,
   evidence: object, at: number): MemoryEvent {
   const existing = get<any>('SELECT * FROM ditas_events WHERE dedupe_key=?', key);
   if (existing) return eventRow(existing);
