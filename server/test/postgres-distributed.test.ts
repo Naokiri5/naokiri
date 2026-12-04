@@ -105,9 +105,10 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(await b('SELECT to_regnamespace($1)::text AS name', [target])).toEqual([{ name: null }]);
   }, 60_000);
 
-  it('grants the wallet preview role only owner session and redacted audit access', async () => {
-    const preview = 'mia_rehearsal_wallet_access';
-    const role = 'mia_wallet_preview';
+  it.each([
+    { label: 'preview', preview: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview', grants: 'privy-wallet-preview-grants.sql' },
+    { label: 'production', preview: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production', grants: 'privy-wallet-production-grants.sql' },
+  ])('grants the wallet $label role only owner session and redacted audit access', async ({ preview, role, grants }) => {
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
     const appId = 'cmtestprivyapp00000000001';
     const keys = await generateKeyPair('ES256');
@@ -123,7 +124,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       await importPostgresSnapshot(join(root!, 'stage'), preview, a);
       schemaCreated = true;
       await a(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
-      await a(readFileSync(new URL('../../scripts/privy-wallet-preview-grants.sql', import.meta.url), 'utf8'));
+      await a(readFileSync(new URL(`../../scripts/${grants}`, import.meta.url), 'utf8'));
       await b(`SET ROLE ${role}`);
       const sessions = new PostgresPrivySessions(new PostgresRehearsalSession(b, preview), owner.userId);
       expect(await sessions.sessionState()).toEqual({ linked: true, expiresAt: null });

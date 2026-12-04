@@ -153,6 +153,14 @@ scopes Neon access to settings, sessions and redacted audit writes. The PostgreS
 logout, and refusal of owner binding writes and ledger reads. The Privy dashboard must allow the exact preview
 origin before the owner can complete a real wallet challenge.
 
+**P3 Privy wallet sign-in on the production domain (owner-requested).** The same four identity routes may serve
+`MIA_PUBLIC_ORIGIN` (`https://www.miaai.trade`) only when `VERCEL_ENV=production` and `MIA_WALLET_PRODUCTION=1`,
+through a separate login role `mia_wallet_production` (`MIA_WALLET_DATABASE_URL`) and its own schema
+`mia_rehearsal_wallet_production`. `scripts/privy-wallet-production-grants.sql` is the preview grant file with only
+names changed, and a test keeps them identical. Preview credentials cannot enable production and vice versa. The
+session is wallet identity only: the dashboard, SSE, execution, MFA settings and every other /api path still answer
+the runtime gate's 503, and LIVE stays locked. The Privy dashboard must list the exact production origin.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below

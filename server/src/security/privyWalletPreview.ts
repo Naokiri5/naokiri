@@ -8,36 +8,61 @@ import { allowsApiOrigin } from './origins.js';
 import { PostgresPrivySessions } from './postgresPrivySessions.js';
 import { isPrivyUserId, privyClientConfig, privyEnabled, privySignInBody } from './privyToken.js';
 
-const PREVIEW_BRANCH = 'codex/mia-privy-wallet-preview';
-const PREVIEW_SCHEMA = 'mia_rehearsal_wallet_access';
-const PREVIEW_ROLE = 'mia_wallet_preview';
 const MAX_LOGIN_BYTES = 8192;
 const ROUTES = new Map([
   ['/api/auth/state', 'GET'], ['/api/auth/privy/config', 'GET'],
   ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'],
 ]);
 
-function previewDatabase(origin: URL) {
+/**
+ * The two deployments that may serve wallet identity routes. Each has its own switch, schema, login role and
+ * database variable so a preview credential can never reach production data and vice versa. Neither grants
+ * dashboard, execution or wallet-action authority: every other /api path stays behind the runtime gate.
+ */
+const DEPLOYMENTS = {
+  preview: { schema: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview',
+    databaseVar: 'MIA_WALLET_PREVIEW_DATABASE_URL', applicationName: 'mia_privy_wallet_preview' },
+  production: { schema: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production',
+    databaseVar: 'MIA_WALLET_DATABASE_URL', applicationName: 'mia_privy_wallet_production' },
+} as const;
+const PREVIEW_BRANCH = 'codex/mia-privy-wallet-preview';
+
+export type WalletDeployment = { owner: string; connectionString: string; schema: string; applicationName: string };
+
+/** Production serves only the exact configured canonical HTTPS origin; anything else falls through to the gate. */
+function productionOrigin(origin: URL) {
+  if (process.env.VERCEL_ENV !== 'production' || process.env.MIA_WALLET_PRODUCTION !== '1') return false;
+  const canonical = URL.parse(process.env.MIA_PUBLIC_ORIGIN?.trim() ?? '');
+  return !!canonical && canonical.protocol === 'https:' && canonical.pathname === '/' && !canonical.search &&
+    origin.protocol === 'https:' && origin.origin === canonical.origin;
+}
+
+function previewOrigin(origin: URL) {
   if (process.env.VERCEL_ENV !== 'preview' || process.env.VERCEL_GIT_COMMIT_REF !== PREVIEW_BRANCH ||
-      process.env.MIA_WALLET_PREVIEW !== '1') return null;
+      process.env.MIA_WALLET_PREVIEW !== '1') return false;
   const hosts = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL];
-  if (origin.protocol !== 'https:' || !/^[a-z0-9-]+\.vercel\.app$/.test(origin.host) || !hosts.includes(origin.host)) return null;
+  return origin.protocol === 'https:' && /^[a-z0-9-]+\.vercel\.app$/.test(origin.host) && hosts.includes(origin.host);
+}
+
+export function walletDeployment(origin: URL): WalletDeployment | null {
+  const target = productionOrigin(origin) ? DEPLOYMENTS.production : previewOrigin(origin) ? DEPLOYMENTS.preview : null;
+  if (!target) return null;
   const owner = process.env.MIA_PRIVY_OWNER_ID?.trim();
-  const credentials = URL.parse(process.env.MIA_WALLET_PREVIEW_DATABASE_URL ?? '');
+  const credentials = URL.parse(process.env[target.databaseVar] ?? '');
   if (!privyEnabled() || !isPrivyUserId(owner) || !credentials || credentials.protocol !== 'postgresql:' ||
-      credentials.username !== PREVIEW_ROLE || !credentials.password || !credentials.hostname.endsWith('.neon.tech')) return null;
+      credentials.username !== target.role || !credentials.password || !credentials.hostname.endsWith('.neon.tech')) return null;
   // Use Node's verified TLS defaults. Reject connection-string overrides of TLS files and verification.
   credentials.search = '';
   credentials.searchParams.set('sslmode', 'verify-full');
-  return { owner, connectionString: credentials.href };
+  return { owner, connectionString: credentials.href, schema: target.schema, applicationName: target.applicationName };
 }
 
 type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout'>;
-type WithSessions = <T>(config: { owner: string; connectionString: string }, work: (sessions: WalletSessions) => Promise<T>) => Promise<T>;
+type WithSessions = <T>(config: WalletDeployment, work: (sessions: WalletSessions) => Promise<T>) => Promise<T>;
 
-const withPreviewSessions: WithSessions = async ({ owner, connectionString }, work) => {
+const withWalletSessions: WithSessions = async ({ owner, connectionString, schema, applicationName }, work) => {
   const db = new pg.Client({ connectionString, connectionTimeoutMillis: 3500, statement_timeout: 10_000,
-    application_name: 'mia_privy_wallet_preview' });
+    application_name: applicationName });
   let connectionError: Error | undefined;
   db.on('error', error => { connectionError = error; });
   try {
@@ -46,7 +71,7 @@ const withPreviewSessions: WithSessions = async ({ owner, connectionString }, wo
       if (connectionError) throw connectionError;
       return (await db.query(sql, params)).rows;
     };
-    return await work(new PostgresPrivySessions(new PostgresRehearsalSession(query, PREVIEW_SCHEMA), owner));
+    return await work(new PostgresPrivySessions(new PostgresRehearsalSession(query, schema), owner));
   } finally {
     await db.end();
   }
@@ -84,16 +109,16 @@ async function loginProof(request: Request) {
 }
 
 /** Undefined hands the request back to the existing fail-closed Vercel gate. */
-export async function handlePrivyWalletPreview(request: Request, withSessions = withPreviewSessions): Promise<Response | undefined> {
+export async function handlePrivyWalletPreview(request: Request, withSessions = withWalletSessions): Promise<Response | undefined> {
   const url = new URL(request.url);
   if (ROUTES.get(url.pathname) !== request.method) return undefined;
-  const config = previewDatabase(url);
+  const config = walletDeployment(url);
   if (!config) return undefined;
 
   const origin = request.headers.get('origin');
   if (!allowsApiOrigin(Object.fromEntries(request.headers), 'https', url.origin) ||
       (request.method === 'POST' && (origin !== url.origin || request.headers.get('x-mia-csrf') !== '1'))) {
-    return json({ error: 'The request must come from this wallet preview.' }, 403);
+    return json({ error: 'The request must come from this MIA site.' }, 403);
   }
 
   try {
@@ -101,7 +126,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     if (url.pathname === '/api/auth/privy/login') {
       const accessToken = await loginProof(request);
       const ip = request.headers.get('x-vercel-forwarded-for');
-      if (!ip || !isIP(ip)) throw new AuthError('The preview could not verify the client address.', 503);
+      if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
       const session = await withSessions(config, sessions => sessions.signIn(accessToken, ip));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(session, true) });
     }
@@ -118,7 +143,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   } catch (error) {
     if (error instanceof RateLimitError) return json({ error: error.message }, 429, { 'retry-after': String(error.retryAfterSec) });
     if (error instanceof AuthError) return json({ error: error.message }, error.statusCode);
-    console.error('Privy wallet preview dependency failed', url.pathname);
+    console.error('Privy wallet sign-in dependency failed', url.pathname);
     return json({ error: 'The MIA wallet sign-in service is temporarily unavailable.' }, 503);
   }
 }
