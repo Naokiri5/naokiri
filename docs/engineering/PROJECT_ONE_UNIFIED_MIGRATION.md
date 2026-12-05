@@ -128,6 +128,12 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry and logout against canonical PostgreSQL rehearsal settings and sessions. | Rehearsal only. Vercel serves the wallet interface and its API remains gated. |
 
+**V22 allocation recovery check (Codex V1, #170 from `95a2718`):** the SQLite owner cancellation
+is an audit receipt. The PostgreSQL allocation rehearsal must consult the same receipt under
+its incumbent ledger and audit locks before replaying or applying an imported request. Scoped
+file claim for this package is `portfolio/postgresAllocation.ts` and its independent-connection
+verification. Claude retains the F1/F2 port and the writer switch. No PostgreSQL path is promoted.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
