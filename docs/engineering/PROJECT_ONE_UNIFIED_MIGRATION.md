@@ -173,6 +173,12 @@ mandates stop contributing samples even if the runtime is still draining. In-win
 samples remain visible. The regression exercises a completed encrypted snapshot through the
 existing verifier. See [PAPER observation mandate boundary](BRAINOS_SPEC_TRACEABILITY.md#paper-observation-mandate-boundary).
 
+**Track 1 PAPER receipt recovery (Codex V1, #161):** sync the candidate with the #140 PostgreSQL
+admission rehearsal. The existing PG16 evidence gate now requires recovery of the committed entry
+receipt after both a partial and a final exit on a separate connection. The test preserves the
+original debit, fill, stop lifecycle, journal, and exact cash across retries. It injects the lost
+acknowledgement after the database commits; protected execution and writer cutover remain R2/F2 work.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

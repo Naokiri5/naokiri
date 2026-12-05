@@ -476,6 +476,100 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     });
   }, 60_000);
 
+  it('recovers the original PAPER entry receipt after a lost acknowledgement and independent exits', async () => {
+    await withPaperAdmissionFixture(a, testUrl(), {}, async ({ target, observed, readState, requests: [request] }) => {
+      const client = new pg.Client({ connectionString: testUrl(), connectionTimeoutMillis: 5_000, statement_timeout: 20_000 });
+      try {
+        await client.connect();
+        const committedBuy: PgQuery = async (sql, params = []) => (await client.query(sql, params)).rows;
+        const backendIds = await Promise.all([committedBuy, a, b, observed].map(async query =>
+          (await query('SELECT pg_backend_pid() AS pid'))[0].pid));
+        expect(new Set(backendIds).size).toBe(4);
+
+        const before = await readState();
+        let unacknowledgedCommits = 0;
+        const lostAck: PgQuery = async (sql, params) => {
+          const rows = await committedBuy(sql, params);
+          if (sql === 'COMMIT') {
+            unacknowledgedCommits++;
+            throw new Error('injected acknowledgement loss after actual PostgreSQL entry COMMIT');
+          }
+          return rows;
+        };
+        const uncertain = new PostgresEntrySettlement(new PostgresRehearsalSession(lostAck, target));
+        await expect(uncertain.settle(request)).rejects.toThrow(/outcome unconfirmed/);
+        await expect(uncertain.settle(request)).rejects.toThrow(/discard this connection/);
+        expect(unacknowledgedCommits).toBe(1);
+
+        const opened = await readState();
+        const buy = opened.orders.find(order => order.client_order_id === `entry-${request.report.candidateId}`)!;
+        expect(buy).toMatchObject({ side: 'BUY', status: 'FILLED', decision_id: request.report.id });
+        const orderId = String(buy.id), positionId = String(buy.position_id);
+        const entryFill = opened.fills.find(fill => fill.order_id === orderId)!;
+        const entryDebits = opened.ledger.filter(row => row.ref === orderId);
+        expect(entryDebits.map(row => row.kind).sort()).toEqual(['BUY', 'FEE']);
+        const costUnits = toUnits(Number(entryFill.qty) * Number(entryFill.price)) + toUnits(Number(entryFill.fee));
+        expect(before.cash - opened.cash).toBe(BigInt(costUnits));
+
+        const recoverySession = new PostgresRehearsalSession(a, target);
+        const recovery = new PostgresEntrySettlement(recoverySession);
+        const exits = new PostgresExitSettlement(new PostgresRehearsalSession(b, target));
+        const checkpoints = () => observed(`SELECT * FROM "${target}".brainos_lane_checkpoints ORDER BY lane`);
+        const initialCheckpoints = await checkpoints();
+        expect(initialCheckpoints).toContainEqual(expect.objectContaining({ lane: 'protection', state: 'COMPLETED' }));
+        const neverPrice = vi.fn(() => { throw new Error('receipt recovery must not price a new fill'); });
+        const retry = {
+          ...request, priceEntry: neverPrice, authorization: { ...request.authorization, expiresAt: request.at },
+        };
+        const { id, stepSize, minQty } = market.instruments.get(request.report.instrumentId)!;
+        const steps = [
+          { reason: 'TP1', fraction: request.report.takeProfit[0].fraction, mid: request.report.takeProfit[0].price * 1.001, closed: false },
+          { reason: 'STOP', fraction: 1, mid: request.report.stopLoss * 0.999, closed: true },
+        ];
+
+        let previous = opened;
+        for (const { reason, fraction, mid, closed } of steps) {
+          const expectedQty = Number(previous.positions.find(position => position.id === positionId)!.qty);
+          const at = await postgresClock(observed);
+          setBook(id, mid, at);
+          const result = await exits.settle({
+            positionId, at, expectedQty, wantQty: expectedQty * fraction, reason, feeRate: DEFAULT_POLICY.feeRate,
+            fence: request.fence, lot: { stepSize, minQty },
+            priceExit(qty, _stopFillBufferPct, dbNow) {
+              const book = market.deep.get(id)?.book;
+              const fill = bookFreshForExecution(book, dbNow) ? walkBook(book, 'sell', qty) : null;
+              return fill?.filledFully ? { price: fill.avgPrice, impactBps: fill.impactBps, basis: 'BOOK' } : null;
+            },
+          });
+          expect(result).toMatchObject({ closed });
+          expect(result!.qty).toBeGreaterThan(0);
+          const after = await readState();
+          const position = after.positions.find(row => row.id === positionId)!;
+          expect(position.status).toBe(closed ? 'CLOSED' : 'OPEN');
+          expect(position.qty).toBeCloseTo(expectedQty - result!.qty, 10);
+          expect(after.orders.find(order => order.client_order_id === `stop-${positionId}`))
+            .toMatchObject(closed ? { status: 'CANCELLED' } : { status: 'ACTIVE', qty: position.qty });
+          expect(after.orders).toHaveLength(previous.orders.length + 1);
+          expect(after.fills).toHaveLength(previous.fills.length + 1);
+          expect(after.ledger).toHaveLength(previous.ledger.length + 2);
+          expect(after.audit).toHaveLength(previous.audit.length + 1);
+          const sell = after.fills.find(fill => fill.id === result!.fillId)!;
+          const proceeds = toUnits(Number(sell.qty) * Number(sell.price)) + toUnits(-Number(sell.fee));
+          expect(after.cash - previous.cash).toBe(BigInt(proceeds));
+          expect(after.fills.find(fill => fill.id === entryFill.id)).toEqual(entryFill);
+          expect(after.ledger.filter(row => row.ref === orderId)).toEqual(entryDebits);
+
+          expect(await recovery.settle(retry)).toEqual({ ok: true, orderId, positionId, costUnits });
+          expect(neverPrice).not.toHaveBeenCalled();
+          expect(await readState()).toEqual(after);
+          expect(await checkpoints()).toEqual(initialCheckpoints);
+          await verifyExitFixtureClean(recoverySession);
+          previous = after;
+        }
+      } finally { await client.end(); }
+    });
+  }, 60_000);
+
   it.each([
     { expiring: 'authority', reason: 'ENTRY_AUTHORITY_EXPIRED_DURING_SETTLEMENT' },
     { expiring: 'the executable book', reason: 'ENTRY_BOOK_EXPIRED_DURING_SETTLEMENT' },
