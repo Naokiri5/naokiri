@@ -544,6 +544,31 @@ Open before this port gains runtime authority: commit the latch inside the Postg
 deliver alerts through the durable dispatch outbox, because a lost COMMIT acknowledgement makes the retry report
 `alert=false` (F6.06). Independent trading-risk and security reviews found no blockers. LIVE remains locked.
 
+## Phase 6 / F6.04 PostgreSQL PAPER entry admission
+
+Component Implementation Plan slice B extends the existing `PostgresEntrySettlement` rehearsal. The financial
+transaction locks the engine epoch and lease, session, ledger and audit in the existing order. It reads owner control
+before sampling database time. It then rechecks current cash and mandate capital, structurally valid stops, unresolved
+orders, remaining position slots and aggregate open risk. Current position values use the same fresh executable
+sell depth and risk formulas as the SQLite gate. An automatic capacity denial leaves the order, fill and ledger
+unchanged. The final database-time check uses the original entry and valuation books. If their freshness or entry
+authority expires while settlement is staged, the entry and protective stop roll back together.
+
+Retrying a committed entry with the matching decision and actor returns the original order, position and exact cost
+after verifying the existing fill, ledger debits and audit evidence. The historical proof is read after financial
+locks are released. A retry starts with the current engine fence. The
+dedicated PG16 suite proves contention for a position slot and for aggregate open risk, recovery after a lost COMMIT
+acknowledgment, and transactional rollback when authority or book freshness expires. Paired SQLite and PostgreSQL
+tests cover receipt behavior.
+
+| Disposition | Integration |
+|---|---|
+| Reuse | `exec/postgresSettlement.ts`, the existing financial locks, the canonical PAPER order/fill records, the protection predicates, account valuation and risk calculations. |
+| Extend | Read current PG account capacity within the entry transaction and recover a committed receipt from existing financial evidence. |
+| Open | Full PostgreSQL risk, evidence and reconciliation parity, paired bundle replay, the F2 writer transition and R1/R2 hosted recovery. #157 carries the related architecture inventory and dispatch transport. |
+
+SQLite is the runtime writer. The rehearsed transaction is confined to the isolated PAPER store and the LIVE lock is in force.
+
 ## Phase 10 / release evidence, Autopilot telemetry and exact quantity increment
 
 Reconciled the ten new implementation briefs against the actual PR #140 head

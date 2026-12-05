@@ -1,7 +1,7 @@
 import { storageBlocksEntries, storageStatus } from '../ops/storage.js';
 import { currentPolicy, RiskPolicy } from './policy.js';
 import { normalizeEntryQty } from './quantity.js';
-import { exposureNotionalLimit, markedExposure } from './exposure.js';
+import { aggregateOpenRisk, entryLossPerUnit, exposureNotionalLimit, markedExposure, positionCapacityDenials } from './exposure.js';
 import { strategyQualification } from '../lab/evidence.js';
 import { evaluateEvidenceIntegrity } from '../ditas/evidenceIntegrity.js';
 import { accountState, openPositions, PAPER_ACCOUNT, type AccountState } from '../portfolio/ledger.js';
@@ -141,8 +141,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
     const until = (last?.closed_at ?? 0) + pol.cooldownMinutesAfterLossStreak * 60_000;
     if (nowTs < until) deny.push(`LOSS_STREAK_COOLDOWN until ${iso(until)}`); else review.push(`LOSS_STREAK_REVIEW (${acct.consecutiveLosses} consecutive losses)`);
   }
-  if (open.length >= pol.maxConcurrentPositions) deny.push(`MAX_CONCURRENT_POSITIONS ${open.length}`);
-  if (open.some((o) => o.instrument === p.instrumentId)) deny.push('DUPLICATE_INSTRUMENT_POSITION');
+  deny.push(...positionCapacityDenials(open, p.instrumentId, pol.maxConcurrentPositions));
   const pending = all("SELECT id FROM orders WHERE account=? AND instrument=? AND status='PENDING_APPROVAL' AND purpose='ENTRY' AND client_order_id<>?", account, p.instrumentId, p.idempotencyKey);
   if (pending.length) deny.push('PENDING_ENTRY_ORDER_EXISTS');
   if (all("SELECT id FROM orders WHERE client_order_id=? AND status<>'PENDING_APPROVAL'", p.idempotencyKey).length) deny.push('DUPLICATE_REQUEST (idempotency key reused)');
@@ -192,7 +191,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   // Size from the worst entry permitted by the slippage policy; actual fills are rechecked by the OMS.
   // The notional cap uses it too: the OMS enforces the cap at the executed price, which may be worse than the top ask.
   const worstPermittedEntry = estEntry * (1 + pol.maxSlippageBps / 10_000);
-  const perUnitLoss = worstPermittedEntry - conservativeStopFill + pol.feeRate * (worstPermittedEntry + conservativeStopFill);
+  const perUnitLoss = entryLossPerUnit(worstPermittedEntry, conservativeStopFill, pol.feeRate);
   // Reduce only; reuse persisted deposit-invariant high-water marks and loss streaks.
   let allocationMultiplier = 1;
   if (pol.adaptiveDrawdownSizing === true) {
@@ -313,10 +312,11 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   const maxEntryFee = qty * worstPermittedEntry * pol.feeRate;
   const maxCost = qty * worstPermittedEntry + maxEntryFee;
   if (!(maxCost <= acct.cash)) deny.push(`INSUFFICIENT_BUYING_POWER: worst-case cost ${maxCost.toFixed(2)} > cash ${acct.cash.toFixed(2)}`);
-  const remainingOpenRisk = acct.equity * (pol.maxOpenRiskPct / 100) - acct.openRiskUsd;
+  const { remaining: remainingOpenRisk, denial: aggregateDenial } =
+    aggregateOpenRisk(acct.equity, acct.openRiskUsd, plannedMaxLoss, pol.maxOpenRiskPct);
   // NaN compares false against every limit, so a non-finite input would otherwise slip through as ALLOW.
   if (![acct.equity, acct.cash, acct.dailyPnlPct, acct.weeklyPnlPct, acct.drawdownPct, estEntry, perUnitLoss, qty, notional, maxNotional, riskBudget, remainingOpenRisk, plannedMaxLoss].every(Number.isFinite)) deny.push('NON_FINITE_INPUT (risk cannot be computed)');
-  if (plannedMaxLoss > remainingOpenRisk + 1e-9) deny.push(`AGGREGATE_OPEN_RISK ${(((acct.openRiskUsd + plannedMaxLoss) / acct.equity) * 100).toFixed(2)}% > ${pol.maxOpenRiskPct}%`);
+  if (aggregateDenial !== null) deny.push(aggregateDenial);
   const imp = bookImpact(d?.book ?? null, 'buy', Math.max(notional, 1));
   const age = bookAge(d?.book, nowTs); ev.bookAgeMs = age;
   if (!imp || age == null) deny.push('NO_ORDER_BOOK (cannot estimate slippage)');
