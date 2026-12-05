@@ -53,10 +53,14 @@ class Bucket {
   }
 }
 const buckets = new Map<string, Bucket>();
+const rateLimits = new Map<string, number>();
 export function setRateLimit(id: string, perMin: number) {
   if (!Number.isFinite(perMin) || perMin < 1) throw new Error('INVALID_PROVIDER_RATE_LIMIT');
   buckets.set(id, new Bucket(perMin));
+  rateLimits.set(id, perMin);
 }
+/** Configured client-side request budget (requests per minute), or null when none is set. */
+export const providerRateLimit = (id: string) => rateLimits.get(id) ?? null;
 
 export class ProviderError extends Error { constructor(public providerId: string, msg: string, public status?: number) { super(`${providerId}: ${msg}`); } }
 

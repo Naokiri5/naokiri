@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { analyzeChart, type ChartReport } from '../chart/analysis.js';
 import { analyzeDeepScenarios, type DeepScenarioAnalysis } from '../chart/scenarios.js';
 import { buildDirectionForecast, type DirectionForecast } from '../ditas/directionForecast.js';
+import { assessAdaptiveInterval, type AdaptiveIntervalEvidence } from '../ditas/adaptiveEvidence.js';
 import { FeatureEngine } from '../features/indicators.js';
 import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FastRouteObservation, type FastSwapObservation,
   type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
@@ -79,6 +80,8 @@ export interface DeepFuturesResearchResult {
   chartEvidence: Record<'15m' | '1h' | '4h', ChartReport>;
   scenarioAnalysis: DeepScenarioAnalysis | null;
   directionForecasts: Partial<Record<'15m' | '1h' | '4h', DirectionForecast>>;
+  /** Shadow-only adaptive evidence per closed-bar interval (shock, falling-knife state, first-touch forecast). */
+  adaptiveEvidence: Partial<Record<'15m' | '1h' | '4h', AdaptiveIntervalEvidence>>;
   plan: null | {
     planId: string;
     strategyId: 'multi_timeframe_structure_research';
@@ -115,6 +118,12 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
     const forecast = buildDirectionForecast(id, interval, snapshot.candles[interval], snapshot.asOf);
     if (forecast) directionForecasts[interval] = forecast;
   }
+  const adaptiveEvidence: DeepFuturesResearchResult['adaptiveEvidence'] = {};
+  if (Object.values(chartEvidence).every((x) => x.status === 'VALID')) {
+    for (const interval of ['15m', '1h', '4h'] as const) {
+      adaptiveEvidence[interval] = assessAdaptiveInterval(id, interval, snapshot.candles[interval], snapshot.asOf);
+    }
+  }
   const common = {
     version: DUAL_RESEARCH_VERSION as typeof DUAL_RESEARCH_VERSION, lane: 'DEEP_FUTURES' as const,
     rolloutMode: 'RESEARCH_ONLY' as const, tradingAuthority: false as const,
@@ -122,6 +131,7 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
     source: snapshot.source, asOf: snapshot.asOf, chartEvidence, marketContext,
     scenarioAnalysis: analyzeDeepScenarios(chartEvidence),
     directionForecasts,
+    adaptiveEvidence,
   };
   if (Object.values(chartEvidence).some((x) => x.status !== 'VALID'))
     return { ...common, state: 'NO_TRADE', reason: 'INVALID_OR_INSUFFICIENT_CLOSED_CANDLES', plan: null };

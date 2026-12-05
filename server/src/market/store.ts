@@ -52,8 +52,12 @@ class MarketStore {
     const t = this.tickers.get(id); const d = this.deep.get(id);
     const book = d?.book;
     if (book && book.bids.length && book.asks.length && (!t || book.ts > t.receivedAt)) {
-      const bid = book.bids[0][0], ask = book.asks[0][0];
-      return { price: (bid + ask) / 2, bid, ask, ts: book.ts };
+      const bid = book.bids[0]?.[0], ask = book.asks[0]?.[0];
+      // A crossed, zero or non-finite top of book is not a price. Ignore it rather than let it mark positions
+      // or move a stop; the ticker (with its own freshness checks downstream) or null is used instead.
+      if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && bid < ask && Number.isFinite(book.ts)) {
+        return { price: (bid + ask) / 2, bid, ask, ts: book.ts };
+      }
     }
     if (!t) return null;
     return { price: t.last, bid: t.bid, ask: t.ask, ts: t.receivedAt };
