@@ -13,6 +13,8 @@ import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigrati
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { SESSION_MS } from '../src/security/authSession.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
+import { issueSetupCode, resetAuthenticator } from '../src/ops/privyMfaOperatorCli.js';
+import { base32Decode, STEP_SECONDS, totpAt } from '../src/security/totpCore.js';
 import { handlePrivyWalletPreview } from '../src/security/privyWalletPreview.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
 import { freshDb } from './helpers.js';
@@ -314,6 +316,120 @@ describe('PostgreSQL Privy session rehearsal', () => {
     } finally {
       await sessions.logout(token);
       for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value);
+    }
+  });
+
+  describe('server-verified owner authenticator', () => {
+    const rehearsal = () => new PostgresRehearsalSession(query, schema);
+    const code = (secret: string, stepsAhead = 0) => totpAt(base32Decode(secret), Date.now() + stepsAhead * STEP_SECONDS * 1000);
+    const mfaRow = async () => (await query(`SELECT value FROM "${schema}".settings WHERE key='privy_mfa_v1'`))[0];
+    const auditActions = async () => (await query(`SELECT action FROM "${schema}".audit_log ORDER BY id`)).map(row => row.action);
+    const cleanup = () => query(`DELETE FROM "${schema}".settings WHERE key IN
+      ('privy_mfa_v1','privy_mfa_enroll_v1','privy_mfa_throttle_v1','privy_auth_throttle_v1')`);
+
+    it('refuses a session without the operator setup code and accepts a valid code only once', async () => {
+      const token = await sessions.signIn(await proof(), 'mfa-client-1');
+      try {
+        await expect(sessions.mfa.beginEnrollment(token, {}, 'mfa-ip-1')).rejects.toMatchObject({ statusCode: 403 });
+        await expect(sessions.mfa.beginEnrollment(token, { enrollCode: 'AAAA-BBBB-CCCC-DDDD' }, 'mfa-ip-1'))
+          .rejects.toMatchObject({ statusCode: 403 });
+        expect(await auditActions()).toContain('auth.mfa.failed');
+        const setup = await rehearsal().transaction(q => issueSetupCode(q, Date.now()));
+        const begun = await sessions.mfa.beginEnrollment(token, { enrollCode: setup.toLowerCase() }, 'mfa-ip-1');
+        expect(begun.otpauth).toContain(`secret=${begun.secret}`);
+        // Single use: the stored grant is now only a consumed marker, without the hash.
+        await expect(sessions.mfa.beginEnrollment(token, { enrollCode: setup }, 'mfa-ip-1')).rejects.toMatchObject({ statusCode: 403 });
+        expect(String((await query(`SELECT value FROM "${schema}".settings WHERE key='privy_mfa_enroll_v1'`))[0].value))
+          .toMatch(/^\{"consumedAt":\d+\}$/);
+        expect((await sessions.sessionState(token) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: false, verified: false });
+      } finally { await sessions.logout(token); await cleanup(); }
+    });
+
+    it('enrolls, verifies per session, rejects replayed codes and drops verification with the session', async () => {
+      const first = await sessions.signIn(await proof(), 'mfa-client-2');
+      let second: string | undefined;
+      try {
+        const setup = await rehearsal().transaction(q => issueSetupCode(q, Date.now()));
+        const { secret } = await sessions.mfa.beginEnrollment(first, { enrollCode: setup }, 'mfa-ip-2');
+        await expect(sessions.mfa.confirmEnrollment(first, code(secret, 5), 'mfa-ip-2')).rejects.toMatchObject({ statusCode: 403 });
+        await sessions.mfa.confirmEnrollment(first, code(secret), 'mfa-ip-2');
+        expect((await sessions.sessionState(first) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: true });
+        await expect(rehearsal().transaction(q => issueSetupCode(q, Date.now()))).rejects.toThrow(/already enrolled/);
+
+        second = await sessions.signIn(await proof(), 'mfa-client-2b');
+        expect((await sessions.sessionState(second) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: false });
+        // The code that confirmed enrollment was consumed; only a newer step is accepted, and only once.
+        await expect(sessions.mfa.verify(second, code(secret), 'mfa-ip-2')).rejects.toMatchObject({ statusCode: 403 });
+        await sessions.mfa.verify(second, code(secret, 1), 'mfa-ip-2');
+        await expect(sessions.mfa.verify(second, code(secret, 1), 'mfa-ip-2')).rejects.toMatchObject({ statusCode: 403 });
+        expect((await sessions.sessionState(second) as { mfa?: { verified: boolean } }).mfa?.verified).toBe(true);
+
+        expect(await sessions.revokeOtherSessions(second)).toBeGreaterThanOrEqual(1);
+        await expect(sessions.mfa.verify(first, code(secret, 1), 'mfa-ip-2')).rejects.toMatchObject({ statusCode: 401 });
+        await sessions.logout(second);
+        const third = await sessions.signIn(await proof(), 'mfa-client-2c');
+        expect((await sessions.sessionState(third) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: false });
+        await sessions.logout(third);
+        expect(await auditActions()).toEqual(expect.arrayContaining(['auth.mfa.enroll.begin', 'auth.mfa.enrolled', 'auth.mfa.verified']));
+        expect(String((await mfaRow()).value)).not.toContain(first);
+      } finally {
+        await sessions.logout(first); await sessions.logout(second); await cleanup();
+      }
+    });
+
+    it('replaces an authenticator only with a current code and lets the operator reset it', async () => {
+      const token = await sessions.signIn(await proof(), 'mfa-client-3');
+      try {
+        const setup = await rehearsal().transaction(q => issueSetupCode(q, Date.now()));
+        const { secret } = await sessions.mfa.beginEnrollment(token, { enrollCode: setup }, 'mfa-ip-3');
+        await sessions.mfa.confirmEnrollment(token, code(secret), 'mfa-ip-3');
+        await expect(sessions.mfa.beginEnrollment(token, { enrollCode: setup }, 'mfa-ip-3')).rejects.toMatchObject({ statusCode: 403 });
+        const next = await sessions.mfa.beginEnrollment(token, { otp: code(secret, 1) }, 'mfa-ip-3');
+        expect(next.secret).not.toBe(secret);
+        expect(await rehearsal().transaction(resetAuthenticator)).toBeGreaterThanOrEqual(1);
+        expect(await mfaRow()).toBeUndefined();
+        expect((await sessions.sessionState(token) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: false, verified: false });
+        expect(await verifyAuditChainRows()).toBe(true);
+      } finally { await sessions.logout(token); await cleanup(); }
+    });
+
+    it('budgets code guessing separately from sign-in and never trusts a client MFA claim', async () => {
+      const origin = 'https://www.miaai.trade';
+      const env: Record<string, string> = {
+        VERCEL_ENV: 'production', MIA_WALLET_PRODUCTION: '1', MIA_PUBLIC_ORIGIN: origin, MIA_PRIVY_OWNER_ID: owner.userId,
+        MIA_WALLET_DATABASE_URL: 'postgresql://mia_wallet_production:fixture@db-fixture.neon.tech/fixture',
+      };
+      const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      const withSessions = async <T,>(config: { owner: string }, work: (session: PostgresPrivySessions) => Promise<T>) =>
+        work(new PostgresPrivySessions(new PostgresRehearsalSession(query, schema), config.owner));
+      const post = (path: string, token: string, body: unknown, csrf = true) => handlePrivyWalletPreview(new Request(origin + path, {
+        method: 'POST', body: JSON.stringify(body), headers: { cookie: 'mia_session=' + token, origin,
+          'content-type': 'application/json', 'x-vercel-forwarded-for': '203.0.113.9', ...(csrf ? { 'x-mia-csrf': '1' } : {}) },
+      }), withSessions);
+      const token = await sessions.signIn(await proof(), 'mfa-client-4');
+      try {
+        expect((await post('/api/auth/mfa/verify', token, { otp: '123456' }, false))?.status).toBe(403);
+        expect((await post('/api/auth/mfa/verify', token, { otp: '123456', mfaVerified: true }))?.status).toBe(400);
+        const statuses: number[] = [];
+        for (let i = 0; i < 12; i++) statuses.push((await post('/api/auth/mfa/enroll', token, { step: 'begin', enrollCode: 'WRONG-CODE-XXXX' }))!.status);
+        expect(statuses).toContain(429);
+        expect(await query(`SELECT 1 FROM "${schema}".settings WHERE key='privy_auth_throttle_v1' AND value LIKE '%203.0.113%'`)).toEqual([]);
+        // Sign-in is unaffected by the exhausted authenticator budget.
+        const again = await sessions.signIn(await proof(), '203.0.113.9');
+        await sessions.logout(again);
+        const state = await handlePrivyWalletPreview(new Request(origin + '/api/auth/state',
+          { headers: { cookie: 'mia_session=' + token } }), withSessions);
+        expect(await state?.json()).toMatchObject({ authenticated: true, mfaEnrolled: false, mfaVerified: false });
+      } finally {
+        await sessions.logout(token); await cleanup();
+        for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value);
+      }
+    });
+
+    async function verifyAuditChainRows() {
+      const chain = await query(`SELECT hash, prev_hash FROM "${schema}".audit_log ORDER BY id`);
+      return chain.every((row, i) => i === 0 || row.prev_hash === chain[i - 1].hash);
     }
   });
 });

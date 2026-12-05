@@ -25,6 +25,8 @@ import { updateControl } from '../src/core/mode.js';
 import { market } from '../src/market/store.js';
 import { walkBook } from '../src/market/quality.js';
 import type { DecisionReport } from '../src/decision/engine.js';
+import { issueSetupCode } from '../src/ops/privyMfaOperatorCli.js';
+import { base32Decode, totpAt } from '../src/security/totpCore.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
 import { reservePrivyAttempt, settlePrivyAttempt } from '../src/security/postgresPrivyThrottle.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
@@ -125,7 +127,9 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       await importPostgresSnapshot(join(root!, 'stage'), preview, a);
       schemaCreated = true;
       await a(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
-      await a(readFileSync(new URL(`../../scripts/${grants}`, import.meta.url), 'utf8'));
+      const grantSql = readFileSync(new URL(`../../scripts/${grants}`, import.meta.url), 'utf8');
+      await a(grantSql);
+      await a(grantSql); // Re-runnable: an existing environment picks up grant changes by applying the same script.
       await b(`SET ROLE ${role}`);
       const sessions = new PostgresPrivySessions(new PostgresRehearsalSession(b, preview), owner.userId);
       expect(await sessions.sessionState()).toEqual({ linked: true, expiresAt: null });
@@ -143,6 +147,17 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       expect(await sessions.revokeOtherSessions(token)).toBe(1);
       expect(await sessions.sessionState(other)).toEqual({ linked: true, expiresAt: null });
       expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 1 });
+      // Authenticator setup under RLS: only the operator (schema owner) can create a setup code; the runtime can
+      // consume it, enroll, verify, and never forge a new code.
+      const setup = await new PostgresRehearsalSession(a, preview).transaction(q => issueSetupCode(q, Date.now()));
+      await expect(b(`UPDATE ${preview}.settings SET value=$1 WHERE key='privy_mfa_enroll_v1'`,
+        [JSON.stringify({ codeHash: 'a'.repeat(64), expiresAt: Date.now() + 60_000 })])).rejects.toMatchObject({ code: '42501' });
+      await expect(b(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_mfa_enroll_v1','{}',0)`))
+        .rejects.toMatchObject({ code: '42501' });
+      const { secret } = await sessions.mfa.beginEnrollment(token, { enrollCode: setup }, '192.0.2.15');
+      await sessions.mfa.confirmEnrollment(token, totpAt(base32Decode(secret), Date.now()), '192.0.2.15');
+      expect((await sessions.sessionState(token) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: true });
+      expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.mfa.enrolled');
       await sessions.logout(token);
       expect(await sessions.sessionState(token)).toEqual({ linked: true, expiresAt: null });
     } finally {

@@ -1,4 +1,4 @@
-{
+    {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "cd .. && npm ci",
@@ -28,6 +28,14 @@
     },
     {
       "source": "/api/auth/sessions/revoke-others",
+      "destination": "/api/auth-gateway"
+    },
+    {
+      "source": "/api/auth/mfa/enroll",
+      "destination": "/api/auth-gateway"
+    },
+    {
+      "source": "/api/auth/mfa/verify",
       "destination": "/api/auth-gateway"
     },
     {

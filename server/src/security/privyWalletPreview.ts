@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import pg from 'pg';
+import { z } from 'zod';
 import { RateLimitError } from '../core/ratelimit.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
@@ -17,8 +18,14 @@ export function _resetAuthHealthCache() { healthCache = null; }
 const ROUTES = new Map([
   ['/api/auth/state', 'GET'], ['/api/auth/privy/config', 'GET'],
   ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'], ['/api/auth/health', 'GET'],
-  ['/api/auth/sessions/revoke-others', 'POST'],
+  ['/api/auth/sessions/revoke-others', 'POST'], ['/api/auth/mfa/enroll', 'POST'], ['/api/auth/mfa/verify', 'POST'],
 ]);
+const otpCode = z.string().regex(/^\d{6}$/);
+const mfaEnrollBody = z.discriminatedUnion('step', [
+  z.strictObject({ step: z.literal('begin'), enrollCode: z.string().min(8).max(64).optional(), otp: otpCode.optional() }),
+  z.strictObject({ step: z.literal('confirm'), otp: otpCode }),
+]);
+const mfaVerifyBody = z.strictObject({ otp: otpCode });
 
 /**
  * Each approved branch uses a distinct schema and login role with branch-scoped Preview bindings. Production
@@ -69,7 +76,7 @@ export function walletDeployment(origin: URL): WalletDeployment | null {
   return { owner, connectionString: credentials.href, schema: target.schema, applicationName: target.applicationName };
 }
 
-type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout' | 'revokeOtherSessions'>;
+type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout' | 'revokeOtherSessions' | 'mfa'>;
 type WithSessions = <T>(config: WalletDeployment, work: (sessions: WalletSessions) => Promise<T>) => Promise<T>;
 
 const withWalletSessions: WithSessions = async ({ owner, connectionString, schema, applicationName }, work) => {
@@ -95,13 +102,14 @@ function json(body: object, status = 200, headers?: Record<string, string>) {
   } });
 }
 
-async function loginProof(request: Request) {
+/** Reads a small JSON body with a hard byte limit, then validates it with the given schema. */
+async function jsonBody<T>(request: Request, schema: z.ZodType<T>, invalid: string): Promise<T> {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    throw new AuthError('The login body must be JSON.', 415);
+    throw new AuthError('The request body must be JSON.', 415);
   }
-  if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The login request is too large.', 413);
+  if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The request is too large.', 413);
   const reader = request.body?.getReader();
-  if (!reader) throw new AuthError('A valid Privy access token is required.', 400);
+  if (!reader) throw new AuthError(invalid, 400);
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
@@ -111,13 +119,20 @@ async function loginProof(request: Request) {
       bytes += value.byteLength;
       if (bytes > MAX_LOGIN_BYTES) {
         await reader.cancel().catch(() => {});
-        throw new AuthError('The login request is too large.', 413);
+        throw new AuthError('The request is too large.', 413);
       }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
-  try { return privySignInBody.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).accessToken; }
-  catch { throw new AuthError('A valid Privy access token is required.', 400); }
+  try { return schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+  catch { throw new AuthError(invalid, 400); }
+}
+
+/** Vercel's own forwarded address; the gateway refuses to rate-limit an unverifiable client. */
+function clientAddress(request: Request) {
+  const ip = request.headers.get('x-vercel-forwarded-for');
+  if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
+  return ip;
 }
 
 /** Undefined hands the request back to the existing fail-closed Vercel gate. */
@@ -148,11 +163,24 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   try {
     const token = readSessionCookie(request.headers.get('cookie') ?? undefined);
     if (url.pathname === '/api/auth/privy/login') {
-      const accessToken = await loginProof(request);
-      const ip = request.headers.get('x-vercel-forwarded-for');
-      if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
+      const { accessToken } = await jsonBody(request, privySignInBody, 'A valid Privy access token is required.');
+      const ip = clientAddress(request);
       const session = await withSessions(config, sessions => sessions.signIn(accessToken, ip));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(session, true) });
+    }
+    if (url.pathname === '/api/auth/mfa/enroll') {
+      const body = await jsonBody(request, mfaEnrollBody, 'A setup step and a 6-digit code are required.');
+      const ip = clientAddress(request);
+      // The secret is returned once, to the session that started the setup, and never again.
+      const result: object = await withSessions(config, async sessions => body.step === 'begin'
+        ? sessions.mfa.beginEnrollment(token, body, ip) : sessions.mfa.confirmEnrollment(token, body.otp, ip));
+      return json({ ok: true, ...result });
+    }
+    if (url.pathname === '/api/auth/mfa/verify') {
+      const { otp } = await jsonBody(request, mfaVerifyBody, 'A 6-digit authenticator code is required.');
+      const ip = clientAddress(request);
+      await withSessions(config, sessions => sessions.mfa.verify(token, otp, ip));
+      return json({ ok: true, verified: true });
     }
     if (url.pathname === '/api/auth/sessions/revoke-others') {
       const revoked = await withSessions(config, sessions => sessions.revokeOtherSessions(token));
@@ -169,6 +197,8 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
       mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
       ...(state.expiresAt !== null ? {
         sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
+        // Server-derived only: true after this session passed a fresh authenticator code.
+        mfaEnrolled: state.mfa.enrolled, mfaVerified: state.mfa.verified,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.
         ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
       } : {}),

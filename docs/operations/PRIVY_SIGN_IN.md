@@ -95,4 +95,38 @@ This increment builds on the identity gateway above. It does not add an executio
 
 - Session controls: the authenticated state reply includes `activeSessions`, the number of unexpired owner sessions. `POST /api/auth/sessions/revoke-others` is the sixth identity route; it needs the same-origin and `x-mia-csrf` checks as login and logout. It ends every owner session except the caller's, and only while the caller's own session is still live. Both use the existing restricted grants; the PostgreSQL 16 role test covers them for the preview, Privy One and production roles. Revocation is not written to the audit log yet, because the audit row policy only admits sign-in events.
 
-Still pending (not claimed by this increment): server-verified MFA, a per-session list with devices and times (needs a grant on `created_at`), audited revocation, security activity feed, scheduled auth workers (token refresh, session cleanup, wallet watchdog, suspicious-access review), and the production role, secret and switch on the canonical domain.
+Production status (5 Dec 2026): the role `mia_wallet_production`, the `MIA_WALLET_DATABASE_URL` secret and `MIA_WALLET_PRODUCTION=1` are set, and www.miaai.trade serves this branch's identity routes. `/api/auth/health` returns `ok`; every other `/api` path still returns the runtime gate's 503.
+
+## Server-verified owner MFA (authenticator app)
+
+A Privy token cannot prove that anyone just completed a challenge, so `mfaVerified` is decided only by the server.
+
+- **Code path:** `server/src/security/postgresPrivyMfa.ts` (state, enrollment, verification), `totpCore.ts` (RFC 6238 math shared with the SQLite step-up in `totp.ts`), routes `POST /api/auth/mfa/enroll` and `POST /api/auth/mfa/verify` in `privyWalletPreview.ts`, and the `AuthenticatorSetup` card in Security Center.
+- **First setup needs the operator.** A signed-in browser session alone can never add a second factor. From a trusted machine, as the identity schema OWNER (never the runtime role):
+
+  ```bash
+  MIA_MFA_ADMIN_DATABASE_URL='<owner connection>' npx tsx server/src/ops/privyMfaOperatorCli.ts issue mia_rehearsal_wallet_production
+  ```
+
+  It prints a single-use code that is valid for 30 minutes and stores only its hash. The owner enters it in Security Center, scans or types the secret into an authenticator app, and confirms with a 6-digit code.
+- **Replacing** the authenticator needs a current code from the old one. **Lost device:** run the same command with `reset` (it is audited), then issue a new code.
+- **Rules:**
+  - Codes are single use: the step must be newer than the last accepted one.
+  - Verification belongs to one session. It ends with that session's logout, revocation or expiry, and lasts at most 12 hours.
+  - Failures use their own throttle (`privy_mfa_throttle_v1`), so guessing codes cannot lock the owner out of signing in.
+  - Setup, enrollment, verification and failures are hash-chained in `audit_log`.
+- **Grants:** the three `scripts/privy-*-grants.sql` files are re-runnable. Apply the updated file as the schema owner to give an existing environment the MFA keys:
+  - the runtime can read and write `privy_mfa_v1` and `privy_mfa_throttle_v1`;
+  - the runtime can only overwrite `privy_mfa_enroll_v1` with a consumed marker;
+  - the runtime still cannot write `privy_link`.
+- **Known limit:**
+  - The authenticator secret is stored unencrypted in the identity schema, as in the SQLite design, and is readable by the restricted runtime role.
+  - A follow-up can encrypt it with a Vercel-held key.
+  - MFA unlocks nothing by itself. `paper:run` also needs certified dashboard and PAPER runtimes, which the Vercel runtime gate still refuses.
+
+Still pending (not claimed by this increment):
+- a per-session list with devices and times (needs a grant on `created_at`);
+- a security activity feed;
+- scheduled auth workers;
+- Google and email linking behind fresh MFA;
+- certifying a durable PAPER runtime under ADR-INFRA-001.

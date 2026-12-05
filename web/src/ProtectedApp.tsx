@@ -22,6 +22,7 @@ import './cockpit.css';
 type AuthReply = {
   mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
   stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number; activeSessions?: number;
+  mfaEnrolled?: boolean; mfaVerified?: boolean;
 };
 type AuthState = AuthReply & { sessionDeadline?: number };
 export default function ProtectedApp() {
@@ -107,12 +108,13 @@ function PrivyOwnerApp({ auth, load }: { auth: AuthState; load: () => Promise<vo
   };
   return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId}
     activeSessions={Number.isSafeInteger(auth.activeSessions) ? auth.activeSessions : undefined} onSessionsChanged={() => void load()}
+    mfaEnrolled={auth.mfaEnrolled === true} mfaVerified={auth.mfaVerified === true}
     sessionRemainingMs={auth.sessionDeadline === undefined ? undefined : Math.max(0, auth.sessionDeadline - performance.now())} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
 }
 
-function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs, activeSessions, onSessionsChanged }: {
+function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs, activeSessions, onSessionsChanged, mfaEnrolled, mfaVerified }: {
   onLogout: () => Promise<void>; ownerId?: string; sessionRemainingMs?: number;
-  activeSessions?: number; onSessionsChanged?: () => void;
+  activeSessions?: number; onSessionsChanged?: () => void; mfaEnrolled: boolean; mfaVerified: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,7 +126,7 @@ function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs, activeSessi
   };
   return <WalletAccess title="Signed in to MIA">
     <p>Your MIA owner session is active. The dashboard and trading services are locked.</p>
-    {ownerId ? <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }} sessionRemainingMs={sessionRemainingMs}
+    {ownerId ? <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified }} mfaEnrolled={mfaEnrolled} sessionRemainingMs={sessionRemainingMs}
       activeSessions={activeSessions} onSessionsChanged={onSessionsChanged} />
       : <p className="hint">Linked accounts appear on the canonical MIA domain.</p>}
     <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>

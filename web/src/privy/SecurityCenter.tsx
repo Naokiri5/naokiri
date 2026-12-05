@@ -3,6 +3,7 @@ import { usePrivy } from '@privy-io/react-auth';
 import { api } from '../api';
 import { CAPABILITIES, IDENTITY_ONLY_RUNTIME, canAccess, mayBeginLink, type AuthState, type Capability } from '../auth/access';
 import { ConnectedWallets } from './WalletLogin';
+import { AuthenticatorSetup } from './AuthenticatorSetup';
 
 const CAPABILITY_LABELS: Record<Capability, string> = {
   'dashboard:read': 'View the dashboard',
@@ -55,8 +56,8 @@ function OtherSessions({ activeSessions, onChanged }: { activeSessions?: number;
   </>;
 }
 
-export function SecurityCenter({ auth, sessionRemainingMs, activeSessions, onSessionsChanged }: {
-  auth: AuthState; sessionRemainingMs?: number; activeSessions?: number; onSessionsChanged?: () => void;
+export function SecurityCenter({ auth, mfaEnrolled = false, sessionRemainingMs, activeSessions, onSessionsChanged }: {
+  auth: AuthState; mfaEnrolled?: boolean; sessionRemainingMs?: number; activeSessions?: number; onSessionsChanged?: () => void;
 }) {
   const { ready, authenticated, user } = usePrivy();
   const matches = auth.kind === 'authenticated' && authenticated && user?.id === auth.ownerId;
@@ -67,9 +68,11 @@ export function SecurityCenter({ auth, sessionRemainingMs, activeSessions, onSes
     <section className="card"><div className="hd"><h2>Session</h2></div><div className="bd col">
       <div className="row"><strong>Owner identity</strong><span>{auth.kind === 'authenticated' ? 'Verified by MIA' : 'Not verified'}</span></div>
       <div className="row"><strong>Session expires in</strong><span>{minutes(sessionRemainingMs)}</span></div>
-      <div className="row"><strong>Server MFA check</strong><span>{mfaVerified ? 'Verified' : 'Not verified this session'}</span></div>
+      <div className="row"><strong>Server MFA check</strong><span>{mfaVerified ? 'Verified' : mfaEnrolled ? 'Not verified this session' : 'Authenticator not set up'}</span></div>
       {auth.kind === 'authenticated' && <OtherSessions activeSessions={activeSessions} onChanged={onSessionsChanged} />}
     </div></section>
+
+    {auth.kind === 'authenticated' && <AuthenticatorSetup enrolled={mfaEnrolled} verified={mfaVerified} onChanged={onSessionsChanged} />}
 
     <section className="card"><div className="hd"><h2>Sign-in methods</h2></div><div className="bd col">
       {!ready ? <p className="hint" role="status">Loading sign-in methods…</p>

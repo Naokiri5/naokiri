@@ -51,6 +51,15 @@ describe('Security Center', () => {
     expect(render(ownerId)).toMatch(/<button[^>]*disabled=""[^>]*>Sign out other sessions/);
   });
 
+  it('renders the authenticator card from server MFA state without enabling account linking', () => {
+    const card = (enrolled: boolean, verified: boolean) => renderToStaticMarkup(
+      <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: verified }} mfaEnrolled={enrolled} />);
+    expect(render(ownerId)).toContain('Operator setup code');
+    expect(card(true, false)).toContain('Verify session');
+    expect(card(true, true)).toContain('Verified for this session');
+    expect(card(true, false)).toMatch(/<button[^>]*disabled=""[^>]*>Link Google or email<\/button>/);
+  });
+
   it('ignores malformed linked-account metadata', () => {
     expect(linkedSignInMethods([null, 'x', { type: 'email' }, { type: 'google_oauth', email: 7 }])).toEqual([]);
   });
