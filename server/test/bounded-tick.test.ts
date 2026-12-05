@@ -13,7 +13,7 @@ import { laneCheckpoint } from '../src/ops/laneCheckpoint.js';
 import * as checkpoints from '../src/ops/laneCheckpoint.js';
 import { protectionMaxAgeMs } from '../src/ops/protectionHealth.js';
 import { _resetWatchdog } from '../src/ops/readiness.js';
-import { attachBoundedRuntime, botStatus, ENGINE_LEASE, MAX_TICK_BUDGET_MS, runBoundedTick, startBot, stopBot, _test } from '../src/bot/bot.js';
+import { attachBoundedRuntime, botStatus, drainBot, ENGINE_LEASE, MAX_TICK_BUDGET_MS, runBoundedTick, startBot, stopBot, _test } from '../src/bot/bot.js';
 import * as oms from '../src/exec/oms.js';
 import * as scanner from '../src/market/scanner.js';
 import type { DecisionReport } from '../src/decision/engine.js';
@@ -75,7 +75,13 @@ describe('bounded lane tick', () => {
     vi.mocked(checkpoints.finishLaneCheckpoint).mockClear();
     attachBoundedRuntime();
   });
-  afterEach(() => { stopBot(); vi.useRealTimers(); (config as any).offline = wasOffline; });
+  afterEach(async () => {
+    vi.useRealTimers();
+    // The timer-mode case starts lanes immediately. Finish them before a
+    // shuffled successor replaces the database and attaches a bounded runner.
+    try { expect(await drainBot()).toBe(true); }
+    finally { (config as any).offline = wasOffline; }
+  });
 
   it('runs every lane once, protective lanes first', async () => {
     const report = await runBoundedTick(30_000);
