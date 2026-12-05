@@ -127,6 +127,13 @@ effects, stop cancellation and reconciliation before releasing the combined tick
 test uses synthetic executable book data and isolated connections. Hosted market
 ingestion, protection deadlines and the canonical writer cutover remain release gates.
 
+**Track 1 protection under financial contention (Codex V1, #169):** an independent connection
+holds the PAPER position row until the database clock passes the protection lease expiry. The
+old attempt rolls back despite executable book pricing and loses settlement and dispatch authority.
+The successor records exactly one reconciled stop and completes a new protection checkpoint.
+This verifies takeover after the lock clears. Measuring a hosted deadline during contention still
+requires an approved runner and shared database test.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
