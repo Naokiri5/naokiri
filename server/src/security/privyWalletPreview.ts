@@ -127,12 +127,13 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   const config = walletDeployment(url);
   if (url.pathname === '/api/auth/health') {
     // Status only: booleans and a reachability probe. No session, owner id, address or secret is returned.
+    // Inactive origins must not read or populate an admitted deployment's health cache.
+    if (!config) return json(await authHealthTick(null), 503);
     // One probe per instance per HEALTH_CACHE_MS bounds database load from anonymous callers.
     const now = Date.now();
     if (!healthCache || now - healthCache.at >= HEALTH_CACHE_MS) {
-      healthCache = { at: now, health: authHealthTick(config
-        // An anonymous session-state read proves the restricted role can reach its schema and owner binding.
-        ? () => withSessions(config, async sessions => { await sessions.sessionState(undefined); }) : null) };
+      // An anonymous session-state read proves the restricted role can reach its schema.
+      healthCache = { at: now, health: authHealthTick(() => withSessions(config, async sessions => { await sessions.sessionState(undefined); })) };
     }
     const health = await healthCache.health;
     return json(health, health.status === 'ok' ? 200 : 503);
