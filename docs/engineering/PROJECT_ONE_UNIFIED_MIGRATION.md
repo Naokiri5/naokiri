@@ -113,7 +113,7 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
-| R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents; protection scheduled independently. | NOT STARTED (after R1) |
+| R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents. | PARTIAL: #157 contains the PostgreSQL lane transport. Domain wiring and independently scheduled protection depend on the shared writer and restart-safe runner. |
 | REFORGE X stabilization | Codex | PR #147. Shared-file scope covers queued approval limits in `exec/oms.ts`, fill reconciliation in `portfolio/` and integrity classification in `bot/bot.ts`. The acceptance cases for RFX-01 through RFX-04 are in the [BrainOS traceability tracker](BRAINOS_SPEC_TRACEABILITY.md#reforge-x-stabilization). | INTEGRATED into #140 (`0af9796`, Claude review + full gate) |
 | F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) portfolio marks (increment 4) and risk-policy persistence (PH05) done; risk gate/admission on PG state and bundles open |
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
@@ -226,18 +226,24 @@ against the existing packages, not new systems. Status at `d339476`+:
 | PH | Existing package | Status |
 |---|---|---|
 | PH01-PH02 inventory, PR reconciliation | section 4 register, AEGIS-100 gate | #147/#149 integrated; #148 superseded; older drafts per section 4 |
-| PH03 PostgreSQL risk admission | F1 (F6.04) | OPEN: gate still evaluated on SQLite state |
+| PH03 PostgreSQL risk admission | F1 (F6.04) | PARTIAL: rehearsal rechecks current open-risk and position capacity, canonical stops and unresolved orders. The broader risk and evidence gate still depends on the incumbent runtime. |
 | PH04 bundle settlement | F1 | OPEN |
 | PH05 risk-policy persistence | F1 (F6.02) | REHEARSAL PORTED (`risk/postgresPolicy.ts`, paired tests) |
 | PH06 capital reservation | F1 | PARTIAL: exact cash units and session ceiling under the ledger lock; no reservation table |
 | PH07 single-writer switch | F2 | NOT STARTED (owner approval) |
 | PH08 migration/restore rehearsal | F2, backup tooling | PARTIAL: encrypted backup/restore/import used by every paired test; hosted rehearsal blocked on provider |
-| PH09-PH12 runner identity, scheduling, fencing, checkpoints | R1/R2 | fencing done (lease epoch); R1/R2 NOT STARTED |
+| PH09-PH12 runner identity, scheduling, fencing, checkpoints | R1/R2 | Lease epoch fencing and checkpoint transport exist in rehearsal. Restart-safe runner identity and R2 domain wiring are open. |
 | PH13-PH15 REFLEX, watchdog, recovery | R2, existing protection lane | in-process; independent hosted protection blocked on runtime plan |
 | PH16 autonomous PAPER qualification | release gate | BLOCKED on PH07, R1/R2, hosting |
 | PH17-PH24 data and intelligence | SENTINEL/EVOLUTION (#149), NEXUS N09-N35 | causal candles/news/QCI freshness integrated; FAST/DEEP research-only |
 | PH25-PH32 website, API, Privy, security | interface N82-N89 | V29 v44 source still not supplied |
 | PH33-PH40 Vercel, PostgreSQL, Cloudflare, release | IN/R packages, owner decisions | one `miaai` project building; `/api` fail-closed; DNS and provider pending owner |
+
+**F1 change request from Codex V1 (Component Implementation Plan):** `codex/brainos-pg-paper-admission`, based
+on #140 at `94dd29e`, adds account-capacity admission and committed receipt recovery to the existing PostgreSQL
+PAPER entry transaction. The [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#phase-6--f604-postgresql-paper-entry-admission)
+records the lock order, PG16 assertions and remaining parity work. Claude owns F1/F2 and R1/R2. PostgreSQL
+execution stays in rehearsal. #157 covers the architecture documentation corrections and the lane transport.
 
 **TITAN Phase 15A (Codex V1, stacked on `ad9c5c6`):** 14 source briefs reconciled in
 [BRAINOS_SPEC_TRACEABILITY.md](BRAINOS_SPEC_TRACEABILITY.md#titan-phase-15a--independent-foundation-and-supervision-verification).

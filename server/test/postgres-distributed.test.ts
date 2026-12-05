@@ -7,10 +7,11 @@ import pg from 'pg';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { submitFixtureEntry } from './entryFixtures.js';
+import { stageExpiringFixtureBook, withPaperAdmissionFixture } from './postgresEntryFixture.js';
 import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, POSTGRES_REHEARSAL_MIGRATION_LOCK, type PgQuery } from '../src/ops/postgresMigration.js';
-import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { postgresClock, PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
@@ -19,7 +20,7 @@ import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconcilia
 import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal, toUnits } from '../src/portfolio/money.js';
-import { PostgresExitSettlement, type PostgresExitRequest } from '../src/exec/postgresSettlement.js';
+import { PostgresEntrySettlement, PostgresExitSettlement, type PostgresExitRequest } from '../src/exec/postgresSettlement.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { market } from '../src/market/store.js';
@@ -387,6 +388,137 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     } finally { await b(`DELETE FROM "${schema}".orders WHERE client_order_id=$1`, [key]); }
     expect(await new PostgresPaperReconciliation(sb).check()).toMatchObject({ok:true,unresolvedOrders:0});
   });
+
+  it.each([
+    { limit: 'last PAPER position slot', policy: { maxConcurrentPositions: 1 }, denial: /^MAX_CONCURRENT_POSITIONS / },
+    { limit: 'aggregate PAPER open risk', policy: { maxOpenRiskPct: 0.55 }, denial: /^AGGREGATE_OPEN_RISK / },
+  ])('serializes the $limit and recovers the exact entry receipt after a lost commit acknowledgement', async ({ policy, denial }) => {
+    await withPaperAdmissionFixture(a, testUrl(), policy, async ({ target, observed, readState, requests: [winning, losing] }) => {
+      const firstPid = (await a('SELECT pg_backend_pid() AS pid'))[0].pid;
+      const contenderPid = (await b('SELECT pg_backend_pid() AS pid'))[0].pid;
+      expect(firstPid).not.toBe(contenderPid);
+      const sessionA = new PostgresRehearsalSession(a, target), sessionB = new PostgresRehearsalSession(b, target);
+      const { fence, at, report: ethReport } = winning;
+      const before = await readState();
+      let reportLedgerLocked = () => {};
+      let releaseLedger = () => {};
+      const ledgerLocked = new Promise<void>(resolve => { reportLedgerLocked = resolve; });
+      const ledgerRelease = new Promise<void>(resolve => { releaseLedger = resolve; });
+      let committedWithoutAck = 0;
+      const lostAck: PgQuery = async (sql, params) => {
+        const rows = await a(sql, params);
+        if (sql === 'LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE') {
+          reportLedgerLocked();
+          await ledgerRelease;
+        }
+        if (sql === 'COMMIT') {
+          committedWithoutAck++;
+          throw new Error('injected acknowledgement loss after actual PostgreSQL entry COMMIT');
+        }
+        return rows;
+      };
+      const uncertain = new PostgresEntrySettlement(new PostgresRehearsalSession(lostAck, target));
+      const firstEntry = uncertain.settle(winning);
+      let contender: ReturnType<PostgresEntrySettlement['settle']> | undefined;
+      try {
+        await Promise.race([ledgerLocked, firstEntry]);
+        contender = new PostgresEntrySettlement(sessionB).settle(losing);
+        await expect.poll(async () => (await observed('SELECT $1::integer = ANY(pg_blocking_pids($2::integer)) AS blocked',
+          [firstPid, contenderPid]))[0].blocked, { timeout: 5_000, interval: 25 }).toBe(true);
+        expect(await readState()).toEqual(before);
+      } finally {
+        releaseLedger();
+        await Promise.allSettled([firstEntry, contender]);
+      }
+      await expect(firstEntry).rejects.toThrow(/outcome unconfirmed/);
+      await expect(uncertain.settle(winning)).rejects.toThrow(/discard this connection/);
+      expect(committedWithoutAck).toBe(1);
+      expect(await contender).toMatchObject({ ok: false, reason: expect.stringMatching(denial) });
+
+      const after = await readState();
+      const buy = after.orders.find(o => o.client_order_id === `entry-${ethReport.candidateId}`)!;
+      expect(buy).toMatchObject({ status: 'FILLED', side: 'BUY', decision_id: ethReport.id });
+      expect(after.orders).toHaveLength(before.orders.length + 2);
+      expect(after.orders.find(o => o.client_order_id === `stop-${buy.position_id}`)).toMatchObject({
+        status: 'ACTIVE', purpose: 'PROTECTIVE_STOP', side: 'SELL', qty: buy.qty,
+      });
+      expect(after.fills).toHaveLength(before.fills.length + 1);
+      expect(after.positions).toHaveLength(before.positions.length + 1);
+      expect(after.ledger).toHaveLength(before.ledger.length + 2);
+      expect(after.audit).toHaveLength(before.audit.length + 1);
+      const fill = after.fills.find(f => f.order_id === buy.id)!;
+      expect(after.ledger.filter(row => row.ref === buy.id).map(row => row.kind).sort()).toEqual(['BUY', 'FEE']);
+      const costUnits = toUnits(Number(fill.qty) * Number(fill.price)) + toUnits(Number(fill.fee));
+      expect(before.cash - after.cash).toBe(BigInt(costUnits));
+      expect(await new PostgresPaperReconciliation(sessionB).check()).toMatchObject({
+        ok: true, ledger: { ok: true, unitsMissing: 0, unitsDivergence: 0 },
+        missingProtection: 0, fillEvidenceMismatches: 0, auditIntact: true,
+      });
+
+      const neverPrice = vi.fn(() => { throw new Error('receipt recovery must not price a new fill'); });
+      const retry = { ...winning, priceEntry: neverPrice };
+      const independent = new PostgresEntrySettlement(sessionB);
+      const receipt = {
+        ok: true, orderId: buy.id, positionId: buy.position_id, costUnits,
+      };
+      expect(await independent.settle(retry)).toEqual(receipt);
+      expect(await independent.settle({ ...retry, authorization: { ...retry.authorization, expiresAt: at } })).toEqual(receipt);
+      expect(await independent.settle({ ...retry, actor: 'owner' })).toMatchObject({ ok: false });
+      expect(await independent.settle({ ...retry, report: { ...ethReport, stopLoss: ethReport.stopLoss * 0.99 } })).toMatchObject({ ok: false });
+      expect(neverPrice).not.toHaveBeenCalled();
+      expect(await readState()).toEqual(after);
+
+      expect(await new PostgresLeases(sessionA).release(fence)).toBe(true);
+      const successor = (await new PostgresLeases(sessionB).acquireOrRenew('engine', 'admission-successor', 60_000))!;
+      expect(successor.epoch).toBe(fence.epoch + 1);
+      await expect(new PostgresEntrySettlement(sessionA).settle(retry)).rejects.toThrow(/Engine lease lost/);
+      expect(await readState()).toEqual(after);
+    });
+  }, 60_000);
+
+  it.each([
+    { expiring: 'authority', reason: 'ENTRY_AUTHORITY_EXPIRED_DURING_SETTLEMENT' },
+    { expiring: 'the executable book', reason: 'ENTRY_BOOK_EXPIRED_DURING_SETTLEMENT' },
+  ])('rolls back all staged PAPER entry records when $expiring expires at the commit boundary', async ({ expiring, reason }) => {
+    await withPaperAdmissionFixture(a, testUrl(), {}, async ({ target, observed, readState, requests: [request] }) => {
+      const before = await readState();
+      const at = await postgresClock(observed);
+      const expiresAt = at + 1_500;
+      const expiringRequest = { ...request, at };
+      const refreshFixtureBook = expiring === 'the executable book'
+        ? stageExpiringFixtureBook(request.report.instrumentId, at, expiresAt)
+        : undefined;
+      if (refreshFixtureBook) {
+        expect(expiringRequest.authorization.expiresAt).toBeGreaterThan(expiresAt);
+        expect(Date.parse(expiringRequest.report.consensus.expiresAt)).toBeGreaterThan(expiresAt);
+      } else {
+        expiringRequest.authorization = { ...request.authorization, expiresAt };
+      }
+      let staged: Awaited<ReturnType<typeof readState>> | undefined;
+      const waitForExpiry: PgQuery = async (sql, params) => {
+        const rows = await a(sql, params);
+        if (sql.startsWith('INSERT INTO audit_log') && params?.[2] === 'fill.recorded.v1') {
+          staged = await readState(a);
+          expect(await readState()).toEqual(before);
+          await expect.poll(() => postgresClock(observed), { timeout: 5_000, interval: 25 }).toBeGreaterThan(expiresAt);
+          if (refreshFixtureBook) {
+            // A later book cannot extend the lifetime of the exact quote used for the staged fill.
+            refreshFixtureBook(await postgresClock(observed));
+          }
+        }
+        return rows;
+      };
+      const interrupted = new PostgresEntrySettlement(new PostgresRehearsalSession(waitForExpiry, target));
+      await expect(interrupted.settle(expiringRequest)).rejects.toThrow(reason);
+      expect(staged?.orders).toHaveLength(before.orders.length + 2);
+      expect(staged?.fills).toHaveLength(before.fills.length + 1);
+      expect(staged?.positions).toHaveLength(before.positions.length + 1);
+      expect(staged?.ledger).toHaveLength(before.ledger.length + 2);
+      expect(staged?.audit).toHaveLength(before.audit.length + 1);
+      expect(staged?.cash).toBeLessThan(before.cash);
+      expect(await readState()).toEqual(before);
+    });
+  }, 60_000);
 
   it('does not replay a consumed lane dispatch after a lost commit acknowledgement', async () => {
     const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);

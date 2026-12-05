@@ -1,13 +1,12 @@
 import { all, get, readSnapshot, run, tx } from '../db/db.js';
 import { uid } from '../core/util.js';
-import { market } from '../market/store.js';
-import { bookFreshForExecution, walkBook } from '../market/quality.js';
 import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import { toUnits, fromUnits, checkedUnits } from './money.js';
 import { setSetting } from '../core/settings.js';
 
 import { PAPER_ACCOUNT } from './accountIdentity.js';
-import { FUNDING_ORDER, marksKey, openQuantities, projectedMarks, valueOpenPositions, type PerformanceMarks, type StressTerms } from './marksContract.js';
+import { executablePortfolioMarks } from './executableMarks.js';
+import { FUNDING_ORDER, marksKey, projectedMarks, valueOpenPositions, type PerformanceMarks, type StressTerms } from './marksContract.js';
 export { PAPER_ACCOUNT } from './accountIdentity.js';
 export type LedgerKind = 'DEPOSIT' | 'WITHDRAW' | 'BUY' | 'SELL' | 'FEE';
 /** Single money write path. Dual-writes the REAL amount as passed and exact integer units; a bad amount throws (rolls back the caller's tx). */
@@ -41,14 +40,7 @@ export interface AccountState {
 
 function valuePortfolio(account: string, nowTs: number, stress?: StressTerms) {
   const cash = cashBalance(account), deposits = totalDeposits(account), pos = openPositions(account);
-  const executable = new Map<string, NonNullable<ReturnType<typeof walkBook>>>();
-  for (const [instrument, quantity] of openQuantities(pos)) {
-    const deep = market.deep.get(instrument);
-    if (deep?.instrument.id !== instrument || !bookFreshForExecution(deep.book, nowTs)) continue;
-    const mark = walkBook(deep.book, 'sell', quantity);
-    if (mark?.filledFully) executable.set(instrument, mark);
-  }
-  return valueOpenPositions(cash, deposits, pos, executable, stress);
+  return valueOpenPositions(cash, deposits, pos, executablePortfolioMarks(pos, nowTs), stress);
 }
 
 /**
