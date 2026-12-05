@@ -29,6 +29,10 @@ export function limiter(perMin: number, burst = perMin, maxKeys = 5_000) {
 }
 
 const PER_CLIENT = 5, PER_CLIENT_LOCK_MS = 60_000, GLOBAL = 20, GLOBAL_WINDOW_MS = 15 * 60_000, MAX_CLIENTS = 10_000;
+export const authFailurePolicy = Object.freeze({
+  perClient: PER_CLIENT, maxClients: MAX_CLIENTS, global: GLOBAL, globalWindowMs: GLOBAL_WINDOW_MS,
+  clientLockMs: (failures: number) => failures < PER_CLIENT ? 0 : Math.min(PER_CLIENT_LOCK_MS * 2 ** (failures - PER_CLIENT), 3_600_000),
+});
 const clients = new Map<string, { n: number; until: number }>();
 let globalFails: number[] = [];
 
@@ -45,7 +49,7 @@ export const failureGate = {
     const n = (clients.get(client)?.n ?? 0) + 1;
     if (!clients.has(client) && clients.size >= MAX_CLIENTS) clients.delete(clients.keys().next().value!);
     // Exponential backoff after the 5th miss: 1 min, 2 min, 4 min … capped at 1 h.
-    clients.set(client, { n, until: n >= PER_CLIENT ? nowTs + Math.min(PER_CLIENT_LOCK_MS * 2 ** (n - PER_CLIENT), 3_600_000) : 0 });
+    clients.set(client, { n, until: n >= PER_CLIENT ? nowTs + authFailurePolicy.clientLockMs(n) : 0 });
   },
   ok(client: string) { clients.delete(client); },
   reset() { clients.clear(); globalFails = []; },

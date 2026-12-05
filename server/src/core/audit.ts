@@ -1,12 +1,8 @@
 import { all, get, run, tx } from '../db/db.js';
 import { sha256, now } from './util.js';
+import { auditRecord } from './auditRecord.js';
 
-/** Preserve the original hash format across SQLite and explicit PostgreSQL repositories. */
-export function auditRecord(previousHash: string | null, ts: number, actor: string, action: string, detail?: unknown) {
-  const d = detail === undefined ? null : JSON.stringify(detail);
-  const hash = sha256(`${previousHash ?? 'GENESIS'}|${ts}|${actor}|${action}|${d ?? ''}`);
-  return { ts, actor, action, detail: d, prev_hash: previousHash, hash };
-}
+export { auditRecord } from './auditRecord.js';
 
 /** Append-only, hash-chained audit log (tamper-evident; Part 24.8 / 29.8). */
 export function audit(actor: string, action: string, detail?: unknown, ts?: number) {
