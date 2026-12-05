@@ -25,6 +25,8 @@ export interface DeepState {
 class MarketStore {
   instruments = new Map<string, Instrument>();
   tickers = new Map<string, TickerState>(); // by instrumentId
+  /** Conflicting normalized quotes at one source timestamp cannot be restored by replay of that timestamp. */
+  tickerConflicts = new Map<string, number>(); // instrumentId -> quarantined providerTs
   deep = new Map<string, DeepState>();
   universe: string[] = []; // instrumentIds in T2
   cg = new Map<string, CgMarket>(); // by symbol
@@ -58,6 +60,6 @@ class MarketStore {
     if (!t) return null;
     return { price: t.last, bid: t.bid, ask: t.ask, ts: t.receivedAt };
   }
-  reset() { this.instruments.clear(); this.tickers.clear(); this.deep.clear(); this.universe = []; this.cg.clear(); this.dex = []; this.fx = []; }
+  reset() { this.instruments.clear(); this.tickers.clear(); this.tickerConflicts.clear(); this.tickersFetchedAt = 0; this.deep.clear(); this.universe = []; this.cg.clear(); this.dex = []; this.fx = []; }
 }
 export const market = new MarketStore();

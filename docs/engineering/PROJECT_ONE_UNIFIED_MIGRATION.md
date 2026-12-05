@@ -258,6 +258,35 @@ owns both custom names. The wallet screen restores the compact MIA secure access
 Railway-era source at `a39ddaa`. The existing Privy modal and server session exchange are reused. The same card
 reports unavailable service when the Vercel API gate returns HTTP 503. This UI update does not bypass that gate.
 
+### SYNAPSE 16.1 / PHOENIX — recovery and connection increment (2026-12-04)
+
+Baseline: `94dd29e2f9c30f2f94bb9d3afa6b4fb02ce3a017` (#140). This is a small Codex stack, not a replacement
+for #140, the wallet stack #154/#155, or the ONE ORIGIN reconciliation manifest. Keep all existing authority gates.
+A fresh fetch found 147 PR head refs and 132 remote branch refs; 36 PR heads are direct ancestors of the baseline.
+The others need semantic review (squash/rewrite/overlap, not necessarily lost work). The earlier patch-equivalence
+check found #107 and #136 represented. #118 is also represented semantically: the present `UNFILLED_APPROVAL`
+transaction guards and `server/test/oms.test.ts` winning approve/cancel interleaving tests cover its two cases.
+Do not merge those old PR branches wholesale.
+
+| Workstream | Finding / ownership boundary | Next acceptance gate |
+|---|---|---|
+| SY-recovery / #114 | Recover only validated ticker ingress into existing Binance adapter + market fabric + quality + store; do not replace order-book or candle validation. Strict wire fields cannot coerce null/boolean/blank into zero. | Reject invalid, stale, future and conflicting/replayed provider observations; no false freshness advancement. Replay fence is process-local, not restart-durable. |
+| SY-events / #150 M1 | Wire completed DEEP S51 sample transitions to the existing browser invalidation path; research only. | Fenced sample commits notify once; expiry/TTL remains truthful; no change to risk, QCI, trades or polling cadence. |
+| SY-api | Stable JSON contract for existing API client; HTTP 200 with malformed/non-JSON payload must not look like a successful command. | Preserve 401/session expiry, abort and retry/error semantics; test both fetch and upload. |
+| SY-wallet | #153 is incorporated; #154 and #155 are separate active drafts (`a5363b4`, `77dcbd5`). #155 preview is identity-only with an owner binding, not production financial history. | Exact-head CI run 895 failed the unit/integration step; PostgreSQL 16 job succeeded, browser/evidence jobs skipped. Repair on the wallet stack, independent review, owner wallet confirmation, HTTPS origin and session verification. Retain endpoint gate for unqualified routes. |
+| SY-archive | ONE ORIGIN manifest at `b1f5079:docs/one-origin/RECONCILIATION_MANIFEST.md` is the existing legacy recovery record; do not fork a second manifest. | PHOENIX full-volume encrypted archive (15 files) is located and transfer hash matched per manifest; archive decryption and contents have not been qualified. Owner-controlled key stays off-repo. Compare isolated restore to earlier separately verified schema-6 export and choose a baseline with evidence. |
+| SY-storage | Orphan `862fef2` DITAS compression branch is absent (no `ditas_blobs` or v2 snapshots on #140). It addresses the old host's volume-growth incident. | Claude must reserve a next append-only schema (18 is current); do not reuse legacy migration 8. Adapt content-addressed chunks with immutable hashes, v1 compatibility, strict reader/backup verification, PG importer support, and real PG16 tests. Do not backdate market evidence via a shared scan timestamp across awaits. |
+| SY-outbox | #43 legacy outbox/relay is not in current code; current event contracts exist. `postgresIncidents.ts` explicitly records the lost-ack alert gap (F6.06). | Coordinate with F1/F2: transactional outbox with immutable event identity, relay checkpoint and consumer dedup; no second financial writer or historical schema overwrite. |
+| SY-mode | #92 test-environment preflight was not recovered; `exec/authorization.ts` permits PAPER only. | Recover preflight only after reconciliation; qualify separate TESTNET credentials, venue receipts and equivalent guards before any route opens. LIVE stays locked. |
+| SY-runtime | F1/F2 and R1/R2 remain the prerequisite to operating without an open browser. | Shared transaction and lease proof, restart-safe scheduler, independent REFLEX, watchdog and prospective PAPER evidence. |
+
+Production remained `ea8a2ec`; Vercel reported READY but external DNS still targeted the old host and the public
+site returned 503 maintenance. Production Privy configuration is now present, but no production database connection
+was listed; the wallet preview DB is separate. Preserve the existing source and encrypted backups until restored,
+reconciled and rollback-tested. No DNS, credentials, database, deployment promotion, LIVE or old-host retirement is
+performed by this stack. Existing `market.price()` still returns receipt time for ticker fallback; OMS/protection source-clock
+parity requires a separate owner-coordinated F1/REFLEX review and tests. Ingress validation alone does not qualify exits. Deploy only a protected preview on canonical `miaai`. Independent source review found no new execution authority; the source-clock issue above remains explicitly outside this scope. Local browser execution is blocked by absent Chromium; CI must qualify the browser regressions before integration.
+
 ## 8. Owner decisions required
 
 1. Approve a PostgreSQL 16+ provider (Vercel Marketplace or other) and plan; none is provisioned.
