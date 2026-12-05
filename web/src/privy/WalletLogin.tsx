@@ -1,9 +1,9 @@
 import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { PrivyProvider, useLogin, usePrivy } from '@privy-io/react-auth';
+import { PrivyProvider, useLogin, useModalStatus, usePrivy } from '@privy-io/react-auth';
 import { toSolanaWalletConnectors } from '@privy-io/react-auth/solana';
 import { api, ApiError } from '../api';
 import { WalletAccess } from './WalletAccess';
-import { requestPrivySignIn, takePrivySignIn, canExchangePrivySignIn, cancelPrivySignIn, requirePrivyLogout,
+import { requestPrivySignIn, takePrivySignIn, canExchangePrivySignIn, cancelPrivySignIn, handlePrivySignInError, requirePrivyLogout,
   completePrivyLogout, privyLogoutPending, withSessionMutation } from './browserSession';
 import { displayLinkedWallets } from './linkedWallets';
 
@@ -75,7 +75,9 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
   appId: string; onDone: () => void; loginMethods?: PrivyLoginMethod[]; sessionEnded?: boolean;
 }) {
   const { ready, authenticated, logout, getAccessToken } = usePrivy();
+  const { isOpen } = useModalStatus();
   const multipleMethods = loginMethods.length > 1;
+  const accountSignInAvailable = loginMethods.some(method => method === 'email' || method === 'google');
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -84,11 +86,21 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
   const [loggingOut, setLoggingOut] = useState(() => privyLogoutPending(appId));
   const [logoutAttempt, setLogoutAttempt] = useState(0);
   const exchanging = useRef(false);
+  const signInMethod = useRef<PrivyLoginMethod | null>(null);
   const { login } = useLogin({
     onError: (code) => {
-      cancelPrivySignIn(appId);
-      if (code !== 'exited_auth_flow' && code !== 'oauth_user_denied')
-        setError(multipleMethods ? 'Privy sign-in failed. Please try again.' : 'Privy could not verify this wallet. Please try again.');
+      const walletFlow = signInMethod.current === 'wallet';
+      if (!handlePrivySignInError(appId, code, walletFlow && isOpen)) {
+        signInMethod.current = null;
+        return;
+      }
+      if (!walletFlow) {
+        setError('Privy sign-in failed. Please try again.');
+      } else if (code === 'user_does_not_exist') {
+        setError('Privy could not find a MIA account for this wallet. Use your original MIA sign-in.');
+      } else {
+        setError('Privy could not verify the wallet. Approve the sign-in message in your wallet when you retry.');
+      }
     },
   });
 
@@ -142,6 +154,7 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
         setError('This sign-in was interrupted. Start sign-in again.');
         return;
       }
+      signInMethod.current = method ?? null;
       if (authenticated) setAttempt(value => value + 1);
       else if (method) login({ loginMethods: [method], disableSignup: true });
     } catch (e) { cancelPrivySignIn(appId); setError(friendly(e)); }
@@ -160,6 +173,7 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
             {method === 'wallet' && !ready ? 'Loading Privy…' : LOGIN_LABELS[method]}
           </button>)}
     </div>
+    {!authenticated && accountSignInAvailable && <p className="hint">For a wallet created by Privy, use the email or Google sign-in you originally used for MIA.</p>}
     {authenticated && !loggingOut &&
       <button className="ghost mia-wallet-button" disabled={busy || starting} onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>
         {multipleMethods ? 'Use another sign-in method' : 'Use another wallet'}</button>}

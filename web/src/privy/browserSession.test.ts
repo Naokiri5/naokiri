@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { canExchangePrivySignIn, recordPrivyLogout, requestPrivySignIn, takePrivySignIn } from './browserSession';
+import { canExchangePrivySignIn, handlePrivySignInError, recordPrivyLogout, requestPrivySignIn, takePrivySignIn } from './browserSession';
 
 const appId = 'cmtestprivyapp00000000001';
 
@@ -22,6 +22,25 @@ describe('sign-in intents and logout across tabs', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps the original sign-in intent for a retry inside the open Privy wallet dialog', async () => {
+    await expect(requestPrivySignIn(appId)).resolves.toBe(true);
+    expect(handlePrivySignInError(appId, 'unknown_auth_error', true)).toBe(true);
+    const intent = takePrivySignIn(appId);
+    expect(intent).not.toBeNull();
+    expect(canExchangePrivySignIn(appId, intent!)).toBe(true);
+    expect(takePrivySignIn(appId)).toBeNull();
+  });
+
+  it.each([
+    ['exited_auth_flow', true, false],
+    ['oauth_user_denied', false, false],
+    ['unknown_auth_error', false, true],
+  ] as const)('clears the sign-in intent after %s when there is no retry in progress', async (code, walletModalOpen, showError) => {
+    await expect(requestPrivySignIn(appId)).resolves.toBe(true);
+    expect(handlePrivySignInError(appId, code, walletModalOpen)).toBe(showError);
+    expect(takePrivySignIn(appId)).toBeNull();
   });
 
   it('discards a pre-logout OAuth intent after a tab returns to MIA', async () => {

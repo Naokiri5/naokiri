@@ -181,6 +181,8 @@ identity routes with `ba7192d` and added session revocation, authenticator setup
 Codex keeps the dashboard and execution readiness separate and restricts MFA to an explicitly enabled scope.
 The preview rehearsal uses the restricted MFA grants. Successful and rejected attempts acquire throttle and audit
 locks in the same order, and tab logout still refreshes other tabs when notification storage is full.
+Retry inside Privy's wallet dialog keeps the original sign-in attempt eligible for its remaining time. Closing
+the dialog clears that attempt. The sign-in card guides owners of Privy-created wallets to their original account login.
 The existing owner remains bound. The protected preview keeps its own role and displays no linked addresses.
 Google and email account linking need provider-enforced step-up or a supported server-mediated ceremony. The
 owner must complete the wallet, linked-provider and authenticator checks before this draft is promoted.

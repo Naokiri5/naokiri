@@ -98,6 +98,13 @@ export function cancelPrivySignIn(appId: string) {
   write(signInKey(appId));
 }
 
+/** Privy's open wallet dialog can retry without calling the MIA sign-in button again. */
+export function handlePrivySignInError(appId: string, code: string, walletModalOpen: boolean) {
+  const abandoned = code === 'exited_auth_flow' || code === 'oauth_user_denied';
+  if (abandoned || !walletModalOpen) cancelPrivySignIn(appId);
+  return !abandoned;
+}
+
 /** A same-origin notification to reread the server's cookie-backed state. */
 export function publishSessionChange(change: SessionChange) {
   try { localStorage.setItem(SESSION_CHANGE_KEY, `${change}:${crypto.randomUUID()}`); }

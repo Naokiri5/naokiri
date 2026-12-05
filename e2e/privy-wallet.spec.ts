@@ -39,6 +39,7 @@ test('configured Privy methods share the existing owner sign-in screen', async (
   await expect(page.getByText('Sign in with a method linked to your MIA owner account.', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Continue with email' })).toBeVisible();
+  await expect(page.getByText('For a wallet created by Privy, use the email or Google sign-in you originally used for MIA.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign in with a passkey' })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
 });
