@@ -172,6 +172,30 @@ describe('evidence integrity pauses new entries, never exits', () => {
     expect(integrityDenial(id, last)[0]).toMatch(/EVIDENCE_INTEGRITY_INVALID/);
   });
 
+  it.each([
+    { checkedAt: null, lastAttemptAt: 100, lastError: null },
+    { checkedAt: 101, lastAttemptAt: 100, lastError: 'scan interrupted' },
+    { checkedAt: 100, lastAttemptAt: 100, lastError: '' },
+    { checkedAt: 0, lastAttemptAt: 0, lastError: null },
+  ])('denies new risk on an inconsistent hash-check record %#', (clock) => {
+    setSetting(HASH_CHECK_KEY, { ...clock, checked: 0, tampered: [] });
+    expect(integrityDenial(id, last)[0]).toMatch(/EVIDENCE_INTEGRITY_INVALID/);
+  });
+
+  it('pauses new risk after a clock rollback until a new valid check, while protection can exit', () => {
+    const held = openTrade(id, last);
+    const now = Date.now();
+    setSetting(HASH_CHECK_KEY, { checkedAt: now + 60_000, lastAttemptAt: now + 60_000, checked: 0, tampered: [], lastError: null });
+    expect(integrityDenial(id, last, now)[0]).toMatch(/dated in the future/);
+
+    setBook(id, held.stop_price * 0.995);
+    monitorPositions();
+    expect(get<{ status: string }>('SELECT status FROM positions WHERE id=?', held.id)?.status).toBe('CLOSED');
+
+    refreshOutcomeHashCheck(now);
+    expect(integrityDenial(id, last, now)).toEqual([]);
+  });
+
   it('keeps protecting an open position while integrity is broken', () => {
     const { inst: { id: other }, last: otherLast } = seedInstrument('BTCUSDT', { seed: 3 }) as any;
     const held = openTrade(other, otherLast);

@@ -205,6 +205,26 @@ test('ending an owner session hides wallet details and returns to sign-in', asyn
   await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
 });
 
+test('a busy session check hides wallet details and automatically revalidates once', async ({ page }) => {
+  await page.clock.install();
+  let calls = 0;
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/auth/state', route => {
+    if (++calls === 2) return route.fulfill({ status: 429, headers: { 'retry-after': '2' }, json: { error: 'MIA is busy' } });
+    return route.fulfill({ json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true,
+      scope: 'wallet-only', walletOwnerId: 'did:privy:test_owner_01', sessionTtlMs: 30_000 } });
+  });
+  const details = page.getByRole('heading', { name: 'Privy linked wallets' });
+  await page.goto('/app/wallet');
+  await expect(details).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(details).toHaveCount(0);
+  expect(calls).toBe(2);
+  await page.clock.fastForward(2_001);
+  await expect(details).toBeVisible();
+  expect(calls).toBe(3);
+});
+
 test('an earlier session response cannot reopen wallet details after an unauthorized event', async ({ page }) => {
   const refresh = Promise.withResolvers<void>();
   let calls = 0;
