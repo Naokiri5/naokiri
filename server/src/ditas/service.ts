@@ -1,4 +1,5 @@
-import { all, get, run, tx, J, P } from '../db/db.js';
+import { setImmediate } from 'node:timers/promises';
+import { all, get, inTransaction, run, tx, J, P } from '../db/db.js';
 import { uid, sha256 } from '../core/util.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { getControl } from '../core/mode.js';
@@ -12,8 +13,11 @@ import { simulateTwin, type TwinAssumptions } from './twin.js';
 import { INTERVAL_MS, type Candle } from '../market/types.js';
 import { assertWriteFence, LeaseLostError, type LeaseFence } from '../ops/lease.js';
 import { futuresResearchSymbol } from '../providers/binanceFuturesResearch.js';
-import { DIRECTION_DEADBAND_BPS, DIRECTION_FORECAST_SOURCE, DIRECTION_FORECAST_TARGET, DIRECTION_MODEL_VERSION,
+import { DIRECTION_DEADBAND_BPS, DIRECTION_FORECAST_SOURCE, DIRECTION_FORECAST_TARGET, DIRECTION_MODEL_VERSION, DIRECTION_REGISTRATION_MAX_LAG_MS,
   type DirectionForecast } from './directionForecast.js';
+import { verifyObservedDirectionInput, type DirectionInputLineage } from './directionInput.js';
+import { directionClaimIdentity, readVerifiedDirectionClaim, type StoredDirectionForecastRow } from './directionClaim.js';
+import { verifyStoredDirectionOutcome } from './directionOutcomeEvidence.js';
 
 export const DITAS_COVERAGE = [
   { foundation: 'Market data truth', status: 'PARTIAL', detail: 'Strict timestamps, identities, quotes, books and closed-candle validation; polling crypto only. No WebSocket/session certification.' },
@@ -30,13 +34,13 @@ export const DITAS_COVERAGE = [
 ];
 const count = (table: string) => get<{ n: number }>(`SELECT COUNT(*) n FROM ${table}`)!.n;
 export function forecastCohorts() { return all<{ cohort: string; n: number }>('SELECT cohort,COUNT(*) n FROM ditas_forecasts GROUP BY cohort ORDER BY cohort'); }
-export function calibrationFor(cohort?: string) {
+export async function calibrationFor(cohort?: string) {
   if (!cohort) return { ...calibrationReport([]), cohort: null, cohorts: forecastCohorts(), note: 'Select an exact forecast cohort. Different strategies, versions, horizons and targets are never pooled.' };
-  const rows = all<{ probability: number; outcome: 0 | 1 }>('SELECT f.probability,o.outcome FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id WHERE f.cohort=? ORDER BY f.created_at', cohort);
-  // Keep historical combined metrics for API compatibility, but never label
-  // owner observations as independently verified or mix them into source-only drift.
-  const verified = sourceVerifiedCalibration(cohort);
-  return { ...calibrationReport(rows), cohort, cohorts: forecastCohorts(),
+  // Keep the historical spot metrics and their distinct provider-verified comparison.
+  const verified = await sourceVerifiedCalibration(cohort);
+  const metrics = verified.binaryProjection ? verified : calibrationReport(all<{ probability: number; outcome: 0 | 1 }>(
+    'SELECT f.probability,o.outcome FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id WHERE f.cohort=? ORDER BY f.created_at', cohort));
+  return { ...metrics, cohort, cohorts: forecastCohorts(),
     provenance: verified.binaryProjection ? 'Same-contract USD-M closed bars. Reliability bins evaluate the bullish outcome.'
       : 'Mixed or owner-reported observations; see sourceVerified for provider-backed outcomes only.',
     sourceVerified: verified };
@@ -45,36 +49,53 @@ export function calibrationFor(cohort?: string) {
  * Exact cohort includes model, strategy, target and horizon; never pool them.
  * Provider-backed outcome is not proof of a calibrated production model.
  */
-export function sourceVerifiedCalibration(cohort: string) {
+export async function sourceVerifiedCalibration(cohort: string) {
   const provenance = cohort.startsWith(`["${DIRECTION_FORECAST_TARGET}",`) ? DIRECTION_FORECAST_SOURCE : 'BINANCE_PUBLIC_CLOSED_BAR';
-  const rows = all<{ probability: number; outcome: 0 | 1; brier: number | null; logLoss: number | null }>(
-    `SELECT f.probability,o.outcome,json_extract(o.payload,'$.score.brierScore') brier,json_extract(o.payload,'$.score.logLoss') logLoss
+  const windowLimit = 200;
+  const direction = provenance === DIRECTION_FORECAST_SOURCE ? await verifiedDirectionCalibration(cohort, windowLimit) : undefined;
+  const rows = direction?.rows ?? all<{ probability: number; outcome: 0 | 1 }>(
+    `SELECT f.probability,o.outcome
     FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
-    WHERE f.cohort=? AND json_extract(o.payload,'$.provenance')=? AND f.created_at<f.target_at AND f.target_at<=o.created_at
-    ORDER BY f.target_at DESC,f.id DESC LIMIT 200`, cohort, provenance);
-  const direction = provenance === DIRECTION_FORECAST_SOURCE ? directionCalibration(rows) : undefined;
-  return { ...calibrationReport(rows), cohort, windowLimit: 200,
-    provenance, ...(direction ? { direction, binaryProjection: 'BULLISH' as const } : {}),
+    WHERE f.cohort=? AND CASE WHEN json_valid(o.payload) THEN json_extract(o.payload,'$.provenance') END=?
+      AND f.created_at<f.target_at AND f.target_at<=o.created_at
+    ORDER BY f.target_at DESC,f.id DESC LIMIT ?`, cohort, provenance, windowLimit);
+  return { ...calibrationReport(rows), cohort, windowLimit,
+    provenance, ...(direction ? { direction: direction.metrics, inputEvidence: direction.inputEvidence, binaryProjection: 'BULLISH' as const } : {}),
     tradingAuthority: false as const, automaticPromotion: false as const };
 }
 
-function directionCalibration(rows: readonly { brier: number | null; logLoss: number | null }[]) {
-  let sample = 0, brier = 0, logLoss = 0;
-  for (const row of rows) {
-    if (row.brier === null || row.logLoss === null || !Number.isFinite(row.brier) || !Number.isFinite(row.logLoss)) continue;
-    sample++;
-    brier += row.brier;
-    logLoss += row.logLoss;
+async function verifiedDirectionCalibration(cohort: string, windowLimit: number) {
+  const candidates = all<StoredDirectionForecastRow & { outcome: number; outcome_at: number; outcome_payload: string }>(
+    `SELECT f.*,o.outcome,o.created_at outcome_at,o.payload outcome_payload
+    FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
+    WHERE f.cohort=? ORDER BY f.target_at DESC,f.id DESC LIMIT ?`, cohort, windowLimit);
+  const rows: { probability: number; outcome: 0 | 1 }[] = [];
+  let brier = 0, logLoss = 0, locallyObserved = 0;
+  for (const [index, candidate] of candidates.entries()) {
+    // Yield between small replay batches so owner telemetry cannot monopolize the protection process.
+    if (index % 10 === 0) await setImmediate();
+    const claim = readVerifiedDirectionClaim(candidate);
+    if (!claim) continue;
+    const settled = verifyStoredDirectionOutcome(claim.forecast, claim.symbol, {
+      createdAt: candidate.outcome_at, outcome: candidate.outcome, payload: candidate.outcome_payload,
+    });
+    if (!settled) continue;
+    rows.push({ probability: claim.forecast.probabilities.BULLISH, outcome: settled.outcome });
+    brier += settled.score.brierScore;
+    logLoss += settled.score.logLoss;
+    if (claim.observedInput) locallyObserved++;
   }
-  return { sample, brierScore: sample ? brier / sample : null, logLoss: sample ? logLoss / sample : null };
+  const sample = rows.length;
+  return { rows, metrics: { sample, brierScore: sample ? brier / sample : null, logLoss: sample ? logLoss / sample : null },
+    inputEvidence: { locallyObserved, legacy: sample - locallyObserved, excluded: candidates.length - sample } };
 }
-export function ditasOverview(cohort?: string) {
+export async function ditasOverview(cohort?: string) {
   const events = memoryEvents(100);
   const twins = all<any>('SELECT * FROM ditas_twin_runs ORDER BY created_at DESC LIMIT 50').map(r => ({ id: r.id, eventId: r.event_id, createdAt: r.created_at, result: P(r.result) }));
   const positions = get<any>("SELECT COUNT(*) n,COALESCE(SUM(realized_pnl),0) pnl FROM positions WHERE status='CLOSED' AND account=?", PAPER_ACCOUNT)!;
   const fingerprints = all<any>(`SELECT e.id event_id,json_extract(s.payload,'$.fingerprint') fingerprint FROM ditas_events e JOIN ditas_snapshots s ON s.id=e.snapshot_id WHERE json_extract(s.payload,'$.fingerprint') IS NOT NULL ORDER BY e.seq DESC LIMIT 100`).map(r => ({ ...P(r.fingerprint), eventId: r.event_id }));
   return { counts: { snapshots: count('ditas_snapshots'), events: count('ditas_events'), twins: count('ditas_twin_runs'), forecasts: count('ditas_forecasts'), outcomes: count('ditas_outcomes') },
-    dataHealth: market.universe.slice(0, 100).map(instrumentId => ({ instrumentId, ...assessQuality(instrumentId) })), passports: strategyPassports(), events, twins, calibration: calibrationFor(cohort), fingerprints,
+    dataHealth: market.universe.slice(0, 100).map(instrumentId => ({ instrumentId, ...assessQuality(instrumentId) })), passports: strategyPassports(), events, twins, calibration: await calibrationFor(cohort), fingerprints,
     actual: { label: 'PAPER', orders: get<any>('SELECT COUNT(*) n FROM orders WHERE account=?', PAPER_ACCOUNT)!.n, fills: get<any>('SELECT COUNT(*) n FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.account=?', PAPER_ACCOUNT)!.n, closedPositions: positions.n, realizedPnl: positions.pnl, fees: get<any>('SELECT COALESCE(SUM(f.fee),0) n FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.account=?', PAPER_ACCOUNT)!.n },
     coverage: DITAS_COVERAGE, controls: getControl(), memoryIntegrity: { status: 'NOT_CHECKED', verificationEndpoint: '/api/ditas/verify' }, note: 'Research evidence only. Simulations are separate from the paper OMS; no live certification or automatic strategy changes.' };
 }
@@ -126,36 +147,49 @@ export function addForecast(eventId: string, probability: number, targetAt: numb
   return { id, eventId, createdAt: now, targetAt, probability, cohort, ...payload };
 }
 
+const DIRECTION_REGISTRATION_EXPIRED = Symbol('direction registration expired');
+
 /** Commit one prospective claim per instrument, horizon, model and next-close target. */
-export function registerDirectionForecast(forecast: DirectionForecast, fence: LeaseFence) {
+export function registerDirectionForecast(forecast: DirectionForecast, fence: LeaseFence, inputLineage?: DirectionInputLineage) {
   const { instrumentId, modelVersion, horizon: timeframe, asOf, referenceAt, referencePrice, targetAt, deadbandBps, probabilities } = forecast;
-  return tx(() => {
-    if (!fence || fence.name !== 'engine') throw new LeaseLostError();
-    assertWriteFence(fence);
-    const createdAt = Date.now();
-    if (targetAt <= createdAt || createdAt - asOf > 60_000) return null;
-    const width = INTERVAL_MS[timeframe];
-    if (!futuresResearchSymbol(instrumentId) || modelVersion !== DIRECTION_MODEL_VERSION ||
-        !Object.hasOwn(INTERVAL_MS, timeframe) || deadbandBps !== DIRECTION_DEADBAND_BPS[timeframe] ||
-        ![asOf, referenceAt, targetAt].every(Number.isSafeInteger) || targetAt % width !== 0 ||
-        referenceAt !== targetAt - width || referenceAt > asOf || asOf > createdAt ||
-        !Number.isFinite(referencePrice) || referencePrice <= 0 || forecast.tradingAuthority !== false) {
-      throw new Error('invalid prospective direction forecast');
-    }
-    scoreMulticlassForecast(probabilities, 'BULLISH');
-    const key = sha256(J([DIRECTION_FORECAST_TARGET, instrumentId, modelVersion, timeframe, deadbandBps, targetAt]));
-    const existing = get<{ id: string; cohort: string }>('SELECT id,cohort FROM ditas_forecasts WHERE dedupe_key=?', key);
-    if (existing) return existing;
-    const leadQuarterBars = Math.ceil((targetAt - createdAt) / (width / 4));
-    const cohort = J([DIRECTION_FORECAST_TARGET, instrumentId, modelVersion, timeframe, deadbandBps, leadQuarterBars]);
-    const event = recordDirectionForecast(forecast, key, createdAt, fence);
-    const id = uid('forecast');
-    const payload = { target: DIRECTION_FORECAST_TARGET, referenceAt, referencePrice, modelVersion, instrumentId,
-      timeframe, deadbandBps, probabilities, provenance: 'ENGINE_DIRECTION_RESEARCH', binaryProjection: 'BULLISH' };
-    run('INSERT INTO ditas_forecasts(id,dedupe_key,event_id,created_at,target_at,probability,cohort,payload) VALUES (?,?,?,?,?,?,?,?)',
-      id, key, event.id, createdAt, targetAt, probabilities.BULLISH, cohort, J(payload));
-    return { id, cohort };
-  });
+  const cutoff = inputLineage?.closedBarCutoffAt ?? asOf;
+  const expired = (at: number) => targetAt <= at || at - cutoff > DIRECTION_REGISTRATION_MAX_LAG_MS;
+  const joinedTransaction = inTransaction();
+  try {
+    return tx(() => {
+      if (!fence || fence.name !== 'engine') throw new LeaseLostError();
+      assertWriteFence(fence);
+      const createdAt = Date.now();
+      if (expired(createdAt)) return null;
+      const width = INTERVAL_MS[timeframe];
+      if (!futuresResearchSymbol(instrumentId) || modelVersion !== DIRECTION_MODEL_VERSION ||
+          !Object.hasOwn(INTERVAL_MS, timeframe) || deadbandBps !== DIRECTION_DEADBAND_BPS[timeframe] ||
+          ![asOf, referenceAt, targetAt].every(Number.isSafeInteger) || targetAt % width !== 0 ||
+          referenceAt !== targetAt - width || referenceAt > asOf || asOf > createdAt ||
+          !Number.isFinite(referencePrice) || referencePrice <= 0 || forecast.tradingAuthority !== false) {
+        throw new Error('invalid prospective direction forecast');
+      }
+      scoreMulticlassForecast(probabilities, 'BULLISH');
+      const { dedupeKey: key, cohort } = directionClaimIdentity(forecast, createdAt);
+      const existing = get<{ id: string; cohort: string }>('SELECT id,cohort FROM ditas_forecasts WHERE dedupe_key=?', key);
+      if (existing) return existing;
+      if (inputLineage !== undefined && !verifyObservedDirectionInput(forecast, inputLineage, createdAt))
+        throw new Error('invalid prospective direction input lineage');
+      const event = recordDirectionForecast(forecast, key, createdAt, fence, inputLineage);
+      const id = uid('forecast');
+      const payload = { target: DIRECTION_FORECAST_TARGET, referenceAt, referencePrice, modelVersion, instrumentId,
+        timeframe, deadbandBps, probabilities, provenance: 'ENGINE_DIRECTION_RESEARCH', binaryProjection: 'BULLISH' };
+      run('INSERT INTO ditas_forecasts(id,dedupe_key,event_id,created_at,target_at,probability,cohort,payload) VALUES (?,?,?,?,?,?,?,?)',
+        id, key, event.id, createdAt, targetAt, probabilities.BULLISH, cohort, J(payload));
+      assertWriteFence(fence);
+      const beforeCommit = Date.now();
+      if (beforeCommit < createdAt || expired(beforeCommit)) throw DIRECTION_REGISTRATION_EXPIRED;
+      return { id, cohort };
+    });
+  } catch (error) {
+    if (error === DIRECTION_REGISTRATION_EXPIRED && !joinedTransaction) return null;
+    throw error;
+  }
 }
 
 export function addOutcome(forecastId: string, observedPrice: number, observedAt: number, sourceReference: string) {
@@ -163,7 +197,9 @@ export function addOutcome(forecastId: string, observedPrice: number, observedAt
   if (!f) throw new Error('forecast not found');
   if (!Number.isFinite(observedPrice) || observedPrice <= 0 || observedAt !== f.target_at || observedAt > now || observedAt <= f.created_at) throw new Error('outcome must match the forecast target time and follow its recorded forecast');
   const prediction = P(f.payload);
-  if (prediction.target === DIRECTION_FORECAST_TARGET) throw new Error('engine research forecast requires independent venue settlement');
+  const event = get<{ kind: string }>('SELECT kind FROM ditas_events WHERE id=?', f.event_id);
+  if (prediction.target === DIRECTION_FORECAST_TARGET || event?.kind === 'DIRECTION_FORECAST')
+    throw new Error('engine research forecast requires independent venue settlement');
   const outcome = observedPrice > prediction.referencePrice ? 1 : 0, id = uid('outcome');
   const payload = { observedPrice, observedAt, sourceReference, provenance: 'OWNER_REPORTED_UNVERIFIED', target: prediction.target, note: 'Operator-supplied observation, not independently verified exchange history.' };
   if (get('SELECT 1 FROM ditas_outcomes WHERE forecast_id=?', forecastId)) throw new Error('duplicate outcome: this forecast is already settled');

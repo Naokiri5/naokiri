@@ -429,7 +429,7 @@ export async function routes(app: FastifyInstance) {
     try {
       if (config.offline) throw new Error('FUTURES_RESEARCH_OFFLINE');
       const snapshot = await fetchFuturesResearchSnapshot(symbol);
-      return reconstructDeepFuturesResearch(snapshot);
+      return reconstructDeepFuturesResearch(snapshot, Date.now());
     } catch (error: unknown) {
       return {
         version: 'mia-dual-research-v1' as const, lane: 'DEEP_FUTURES' as const,

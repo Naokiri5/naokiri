@@ -906,6 +906,25 @@ decision, risk and PAPER OMS owners. This increment does not deploy that runtime
 | P2 | Broader semantic memory and adaptive hypothesis selection. | Extend existing knowledge/research owners only after evidence and performance review; no autonomous relaxation of risk or self-promotion. |
 
 **Rollback:** revert the CORTEX-03 code commit through the normal PR workflow.
+
+### CORTEX observed forecast and review evidence
+
+**Baseline:** [#161](https://github.com/Naokiri5/naokiri/pull/161) `e888083`, stacked on #140.
+Earlier CORTEX-02 perception and CORTEX-03 recall entered this branch through #164.
+
+| Design boundary | Implementation and check | Status |
+|---|---|---|
+| C02/C03 original quote and working memory | The existing scanner captures one detached quote for the worker context and the optional DITAS seed. The existing QCI reader verifies the seed's scope, captured recall and quote clocks. `cortex-recall-runtime` covers late receipts, restart and subsequent market changes. | Implemented. Historical revisions, knowledge retrieval and fitted OOD references remain unavailable. |
+| C04 incumbent forecast | The bot research lane registers the observed Binance USD-M closed prefix through the existing DITAS lease. Local capture time and the closed-bar cutoff are distinct. The original event holds the replay input and its hash. The owner view exposes a compact receipt. `ditas-direction-lineage` covers prefix replay, late inputs, idempotency and transactional expiry. | Implemented for shadow market research. Historical provider vintage, fitted calibration and strategy use remain unqualified. |
+| C04 original claim and outcome joins | Forecast verification checks the original event and index before provider I/O and repeats the check under the settlement fence. Exact-cohort scores are recomputed from the verified claim and venue-bar evidence in batches. Reports distinguish locally observed, legacy and excluded samples. `ditas-direction-integrity` covers mismatch and pending-I/O changes. | Implemented. Legacy input lineage stays unavailable. Full-runtime replay and held-out model evaluation remain open. |
+| C05 outcome-review admission | The evaluation and strategy-review rollups share the closed PAPER outcome reader. It checks stored hashes, decoded fields and canonical position scope and clocks. `ditas-evaluation` covers mismatch, corrupt rows, evidence arriving after the cutoff and intact legacy outcomes. | Implemented. Full fill/ledger and original strategy-artifact review remain separate, along with proposal deduplication and trial accountability. |
+
+Keep #157's causal memory and target-semantics integration distinct. The evaluation reader draws on
+the compatible decoder in #162. Reconcile that shared decoder once if either later branch is integrated.
+For rollback, use an ordinary revert and retain stored evidence. Earlier readers can continue reading
+the original forecast and snapshot fields. Operational release depends on the canonical F1/F2/R1/R2,
+hosted protection timing, genuine prospective PAPER evidence and independent certification. Trader Joe
+remains advisory. PAPER and its protections are the default, TESTNET stays isolated and LIVE stays locked.
 No migration, dependency, provider, secret or deployment configuration changed.
 Keep stored outcomes/snapshots and their hashes; older code can read the additive
 snapshot field without rewriting history. Never delete memory or reconstruct

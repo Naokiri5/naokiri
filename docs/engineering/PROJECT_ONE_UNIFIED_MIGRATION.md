@@ -161,6 +161,14 @@ outcomes. The staged PAPER verifier checks entry fill evidence against the verif
 mandate before counting a closed position. See the [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#website-evidence-and-paper-cohort-scope)
 and #161 for evidence and rollback. Claude retains the F1/F2 financial writer and R1/R2 runtime packages.
 
+**CORTEX observed forecast and review evidence (Codex, extending #161 from `e888083`):** scanner
+and QCI own the pre-commit quote evidence. DITAS owns the original DEEP model input, claim,
+settlement and closed-PAPER review checks. The existing bot research lane and verifier are the
+runtime integration points. Independent engineering assignments cover scanner/memory, forecast
+settlement, trade-review decoding and risk review. The team leaves the Claude foundation/runtime
+package ownership in place. See the [CORTEX traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-observed-forecast-and-review-evidence)
+for verified boundaries, operational holds and the overlapping #157/#162 work.
+
 **Provider usage integration (Codex, extending #161 from `a164ad7`):** the existing provider
 transport records outbound dispatches and the Connections Hub displays process observations.
 Trader Joe and Academy share an optional Anthropic request admission cap in the existing

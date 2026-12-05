@@ -1,5 +1,6 @@
 /** Genuine, settled binary forecasts only. Evidence scores and worker votes are not probabilities. */
 export interface CalibrationRow { probability: number; outcome: 0 | 1 }
+export const DEFAULT_CALIBRATION_MIN_SAMPLES = 100;
 export interface CalibrationOptions {
   minSamples?: number; minBinSamples?: number; bins?: number; epsilon?: number;
 }
@@ -38,7 +39,7 @@ function wilson(successes: number, count: number): [number, number] {
  * provenance and observation timing. This pure function neither fits nor promotes a model.
  */
 export function calibrationReport(rows: readonly CalibrationRow[], options: CalibrationOptions = {}): CalibrationReport {
-  const minSamples = integerOption(options.minSamples ?? 100, 'minSamples', 10_000_000);
+  const minSamples = integerOption(options.minSamples ?? DEFAULT_CALIBRATION_MIN_SAMPLES, 'minSamples', 10_000_000);
   const minBinSamples = integerOption(options.minBinSamples ?? 20, 'minBinSamples', 10_000_000);
   const binCount = integerOption(options.bins ?? 10, 'bins', 100);
   const epsilon = options.epsilon ?? 1e-15;

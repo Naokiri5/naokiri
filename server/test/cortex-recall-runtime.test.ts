@@ -12,6 +12,7 @@ import { reconcile } from '../src/portfolio/calendar.js';
 import { executeExit, submitEntry } from '../src/exec/oms.js';
 import { decide, type DecisionReport } from '../src/decision/engine.js';
 import { memoryDetail, memoryEvents, recordOpportunity, verifyMemory } from '../src/ditas/memory.js';
+import { readCapturedWorkingMemory, readVerifiedWorkerContextSnapshot } from '../src/ditas/memoryEvidence.js';
 import { linkClosedTrades, tradeOutcomes } from '../src/ditas/tradeOutcomes.js';
 import type { recallPriorOutcomes } from '../src/ditas/recall.js';
 import { strategyById } from '../src/lab/strategies.js';
@@ -120,8 +121,9 @@ async function closedPaperTrade(at: number, label: string, link = true) {
   return { positionId: position.id, report, proposal, decision };
 }
 
-async function automatedProposal(at: number) {
+async function automatedProposal(at: number, quoteReceivedAt = at) {
   const { inst } = seedMarket(at);
+  market.tickers.get(inst.id)!.receivedAt = quoteReceivedAt;
   _scanTest.reset();
   const reports: DecisionReport[] = [];
   const result = await scanOnce(report => reports.push(report));
@@ -173,7 +175,22 @@ describe('CORTEX recall in the canonical PAPER runtime', () => {
       tradingAuthority: false, automaticPromotion: false, similarityIsProbability: false });
     expect(recall.episodes.map(episode => episode.positionId)).toEqual([source.positionId]);
     expect(recall.recallHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(consensusDetail(scanned.report.consensus.id)?.perception.frame?.recall).toEqual(recall);
+    const frame = consensusDetail(scanned.report.consensus.id)?.perception.frame;
+    expect(frame?.recall).toEqual(recall);
+    const seed = frame?.workingMemory;
+    expect(seed).toMatchObject({ schemaVersion: 'mia.ditas.working-memory.v1', cutoffMs: AT, quoteSampledAtMs: AT,
+      scope: { candidateId: scanned.report.candidateId, instrumentId: scanned.report.instrumentId,
+        strategyId: STRATEGY, strategyVersion: scanned.report.strategy.version, venue: 'binance', timeframe: '1h' },
+      capturedRecallHash: recall.recallHash, workerContextHash: frame?.contextHash, tradingAuthority: false,
+      quote: { state: 'CAPTURED', source: 'BINANCE_SPOT_TICKER', occurredAtMs: AT, receivedAtMs: AT,
+        workerInputHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
+    expect(seed).not.toHaveProperty('snapshotId');
+    const snapshot = readVerifiedWorkerContextSnapshot(scanned.snapshotId, scanned.report.instrumentId, frame?.contextHash);
+    if (!snapshot) throw new Error('Expected verified scanner snapshot');
+    expect(readCapturedWorkingMemory(snapshot, recall.recallHash)).toEqual(seed);
+    expect(readCapturedWorkingMemory(snapshot, 'a'.repeat(64))).toBeNull();
+    expect(readCapturedWorkingMemory({ ...snapshot, workingMemory: { ...seed, snapshotId: scanned.snapshotId } }, recall.recallHash)).toBeNull();
     expect(memoryDetail(scanned.decision.id)!.snapshot).toEqual(memoryDetail(scanned.proposal.id)!.snapshot);
     expect(() => updateControl('owner', { mode: 'BOUNDED_LIVE' })).toThrow(/BOUNDED_LIVE blocked/);
     expect(financialState()).toEqual(before);
@@ -181,6 +198,19 @@ describe('CORTEX recall in the canonical PAPER runtime', () => {
     expect(openPositions()).toEqual([]);
     expect(verifyMemory().ok).toBe(true);
     expect(verifyAuditChain().ok).toBe(true);
+  });
+
+  it('keeps late ticker receipts out of pre-QCI working memory', async () => {
+    const before = financialState();
+    const scanned = await automatedProposal(AT, AT + 1);
+    // The incumbent market clock skew tolerance still permits an observational QCI record.
+    // The working-memory source clock is stricter and cannot backdate the arrival of this same quote.
+    const frame = consensusDetail(scanned.report.consensus.id)?.perception.frame;
+    expect(frame?.workingMemory).toMatchObject({ cutoffMs: AT, quoteSampledAtMs: AT, tradingAuthority: false,
+      quote: { state: 'UNAVAILABLE', reason: 'QUOTE_AFTER_CAPTURE' },
+    });
+    expect(frame?.workingMemory?.quote).not.toHaveProperty('receivedAtMs');
+    expect(financialState()).toEqual(before);
   });
 
   it('keeps late-linked and later-closed trades out of captured recall across new scans, market changes, and a real WAL reopen', async () => {
@@ -201,6 +231,10 @@ describe('CORTEX recall in the canonical PAPER runtime', () => {
     const nextEvent = memoryEvents().find(event => event.decisionId === next.id)!;
     expect(snapshotRecall(nextEvent.snapshotId!).episodes.map(episode => episode.positionId).sort())
       .toEqual([available.positionId, late.positionId].sort());
+    expect(consensusDetail(next.consensus.id)?.perception.frame?.workingMemory).toMatchObject({
+      scope: { candidateId: next.candidateId }, cutoffMs: AT + 1_000, quoteSampledAtMs: AT + 1_000,
+      quote: { state: 'CAPTURED', occurredAtMs: AT, receivedAtMs: AT }, tradingAuthority: false,
+    });
     const beforeManualEntry = financialState();
     expect(submitEntry(next, 'bot')).toEqual({ ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' });
     expect(financialState()).toEqual(beforeManualEntry);

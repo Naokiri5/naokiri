@@ -3,6 +3,8 @@
 import { get, J } from '../db/db.js';
 import { canonical } from '../core/signing.js';
 import { sha256 } from '../core/util.js';
+import { REGIMES } from '../regime/regime.js';
+import { z } from 'zod';
 
 export interface MemoryEventContent {
   id: string; dedupe_key: string; created_at: number; kind: string; instrument: string;
@@ -16,13 +18,95 @@ export function memoryEventContentHash(row: MemoryEventContent): string {
     row.decision_id, row.snapshot_id, row.parent_event_id, row.payload, row.prev_hash]));
 }
 
+const token = z.string().min(1).max(128);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const clock = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const CandidateScope = z.object({
+  id: token, eventId: token, traceId: token, instrumentId: token, venue: token,
+  strategyId: token, strategyVersion: token, interval: z.enum(['15m', '1h', '4h']), createdAt: clock,
+  regime: z.enum(REGIMES), symbol: token, market: token, product: z.string().optional(),
+});
+const WorkerTicker = z.strictObject({
+  last: z.number().positive(), changePct: z.number().finite(), quoteVolume: z.number().nonnegative(),
+  trades: z.number().int().nonnegative(), high: z.number().positive(), low: z.number().positive(),
+});
+const ObservedTicker = z.object({
+  ...WorkerTicker.shape,
+  instrumentId: token, source: z.literal('binance'), providerTs: clock, receivedAt: clock,
+});
+const OriginalInputs = z.object({ candidate: CandidateScope, ticker: z.unknown() });
+
+function capturedSpotQuote(candidate: z.infer<typeof CandidateScope>, workerInput: unknown, source: unknown, at: number) {
+  const unavailable = (reason: 'QUOTE_MISSING' | 'QUOTE_SOURCE_UNVERIFIED' | 'QUOTE_AFTER_CAPTURE') =>
+    ({ state: 'UNAVAILABLE' as const, reason });
+  if (workerInput == null && source == null) return unavailable('QUOTE_MISSING');
+  const worker = WorkerTicker.safeParse(workerInput);
+  const ticker = ObservedTicker.safeParse(source);
+  if (!worker.success || !ticker.success) return unavailable('QUOTE_SOURCE_UNVERIFIED');
+  const { instrumentId, source: venue, providerTs, receivedAt, ...values } = ticker.data;
+  if (candidate.market !== 'crypto' || candidate.venue !== venue || candidate.instrumentId !== instrumentId ||
+      instrumentId !== `crypto:binance:${candidate.symbol}` || (candidate.product && candidate.product !== 'SPOT') ||
+      providerTs > receivedAt || canonical(worker.data) !== canonical(values)) return unavailable('QUOTE_SOURCE_UNVERIFIED');
+  if (receivedAt > at) return unavailable('QUOTE_AFTER_CAPTURE');
+  return {
+    state: 'CAPTURED' as const, source: 'BINANCE_SPOT_TICKER' as const,
+    occurredAtMs: providerTs, receivedAtMs: receivedAt, workerInputHash: sha256(canonical(worker.data)),
+  };
+}
+
+/** Capture one source revision the scanner actually observed, without retroactively dating other inputs.
+ * The snapshot id is assigned after these bytes are written and never appears in the seed. */
+export function buildWorkingMemorySeed(input: {
+  asOf: unknown; context: unknown; contextHash: string; capturedRecallHash: string | null;
+  ticker: unknown; quoteSampledAtMs: unknown;
+}) {
+  const cutoff = clock.safeParse(input.asOf);
+  const sampled = clock.safeParse(input.quoteSampledAtMs);
+  const context = OriginalInputs.safeParse(input.context);
+  if (!cutoff.success || !sampled.success || !context.success || sampled.data > cutoff.data ||
+      context.data.candidate.createdAt > sampled.data || !digest.safeParse(input.contextHash).success ||
+      (input.capturedRecallHash !== null && !digest.safeParse(input.capturedRecallHash).success)) return null;
+  const { id, eventId, traceId, instrumentId, venue, strategyId, strategyVersion, interval, regime } = context.data.candidate;
+  return {
+    schemaVersion: 'mia.ditas.working-memory.v1' as const,
+    scope: { candidateId: id, eventId, traceId, instrumentId, venue, strategyId, strategyVersion, timeframe: interval, regime },
+    cutoffMs: cutoff.data, quoteSampledAtMs: sampled.data, workerContextHash: input.contextHash,
+    capturedRecallHash: input.capturedRecallHash,
+    quote: capturedSpotQuote(context.data.candidate, context.data.ticker, input.ticker, sampled.data),
+    tradingAuthority: false as const,
+  };
+}
+
+export type WorkingMemorySeed = NonNullable<ReturnType<typeof buildWorkingMemorySeed>>;
+
+interface VerifiedWorkerContextSnapshot {
+  asOf: unknown; context: unknown; contextHash: string; fingerprint: unknown; recall: unknown;
+  ticker: unknown; workingMemory: unknown;
+}
+
+// Follow only the bounded shape of the reconstructed seed when comparing decoded stored JSON.
+function matchesSeed(actual: unknown, expected: unknown): boolean {
+  if (expected === null || typeof expected !== 'object') return actual === expected;
+  if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) return false;
+  const entries = Object.entries(expected);
+  const stored = actual as Record<string, unknown>;
+  return Object.keys(stored).length === entries.length &&
+    entries.every(([key, value]) => Object.hasOwn(stored, key) && matchesSeed(stored[key], value));
+}
+
+/** Verify only the stored seed against its immutable siblings and the independently decoded recall. */
+export function readCapturedWorkingMemory(snapshot: VerifiedWorkerContextSnapshot, capturedRecallHash: string | null): WorkingMemorySeed | null {
+  const raw = snapshot.workingMemory;
+  if (!raw || typeof raw !== 'object' || !('quoteSampledAtMs' in raw) || (snapshot.recall != null && capturedRecallHash === null)) return null;
+  const seed = buildWorkingMemorySeed({ ...snapshot, capturedRecallHash, quoteSampledAtMs: raw.quoteSampledAtMs });
+  return seed && matchesSeed(raw, seed) ? seed : null;
+}
+
 /** Verify immutable snapshot bytes and the versioned worker-input projection.
  * An expected hash additionally binds this snapshot to a committed QCI record.
  * Historical records without the projection remain readable elsewhere, but
  * cannot establish the inputs used in a new review. */
-export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrumentId: string, expectedHash?: string): {
-  asOf: unknown; context: unknown; contextHash: string; fingerprint: unknown; recall: unknown;
-} | null {
+export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrumentId: string, expectedHash?: string): VerifiedWorkerContextSnapshot | null {
   if (!/^snap_[a-f0-9]{64}$/.test(snapshotId) ||
       (expectedHash !== undefined && !/^[a-f0-9]{64}$/.test(expectedHash))) return null;
   // Storage faults must remain visible to the runtime. Only malformed evidence
@@ -38,7 +122,7 @@ export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrument
       /^[a-f0-9]{64}$/.test(contextHash) && (expectedHash === undefined || contextHash === expectedHash) &&
       evidence?.schemaVersion === 'mia.worker-context.v1' && evidence.context?.candidate?.instrumentId === instrumentId &&
       sha256(canonical(evidence)) === contextHash) return { asOf: payload.asOf, context: evidence.context,
-        contextHash, fingerprint: payload.fingerprint, recall: payload.recall };
+        contextHash, fingerprint: payload.fingerprint, recall: payload.recall, ticker: payload.ticker, workingMemory: payload.workingMemory };
     return null;
   } catch { return null; }
 }

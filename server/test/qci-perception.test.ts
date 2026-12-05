@@ -116,6 +116,7 @@ describe('CORTEX-02 perception', () => {
       expiresAt: result.expires_at, consensus: { state: result.state, weightedSupport: result.weighted_support,
         weightedOpposition: result.weighted_opposition },
     });
+    expect(diagnostic.frame).not.toHaveProperty('workingMemory');
     expect(diagnostic.tradingAuthority).toBe(false);
     expect(rowFor(result.consensus_id).record).toBe(row.record);
   });
