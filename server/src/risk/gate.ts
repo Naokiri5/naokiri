@@ -8,6 +8,7 @@ import { accountState, openPositions, PAPER_ACCOUNT, type AccountState } from '.
 import { controlAuthority } from '../core/mode.js';
 import { market } from '../market/store.js';
 import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
+import { entrySourceBlockers } from '../fabric/sourceRegistry.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { correlation } from '../portfolio/correlation.js';
 import { all, get } from '../db/db.js';
@@ -93,6 +94,9 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   if (!safety.eligibleForAutomation) deny.push(`ASSET_INELIGIBLE:${safety.status}`);
   const q = assessQuality(p.instrumentId, '1h', nowTs); ev.dataQuality = q.status;
   if (q.status === 'FAIL') deny.push(`DATA_QUALITY_FAIL:${q.issues.join('|')}`);
+  // SYNAPSE source registry: an unresolved sequence gap on the venue's stream means its data is not verifiably complete.
+  const sourceGaps = entrySourceBlockers(inst.venue, [inst.id, inst.symbol]); ev.sourceGaps = sourceGaps.length;
+  deny.push(...sourceGaps);
   const px = market.price(p.instrumentId);
   if (!px) { deny.push('NO_PRICE'); return out(); }
   const dev = (Math.abs(px.price - p.entryPrice) / p.entryPrice) * 100; ev.priceDeviationPct = round(dev, 4);
