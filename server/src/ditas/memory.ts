@@ -46,18 +46,25 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
 
 /** Verify the actual immutable snapshot bytes and the versioned worker-input projection.
  * Historical records without this projection remain readable, but are not a proof of new review. */
-export function verifyWorkerContextSnapshot(snapshotId: string, instrumentId: string, expectedHash: string): boolean {
+export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrumentId: string, expectedHash: string): {
+  asOf: unknown; context: unknown;
+} | null {
   try {
-    if (!/^snap_[a-f0-9]{64}$/.test(snapshotId) || !/^[a-f0-9]{64}$/.test(expectedHash)) return false;
+    if (!/^snap_[a-f0-9]{64}$/.test(snapshotId) || !/^[a-f0-9]{64}$/.test(expectedHash)) return null;
     const row = get<{ instrument: string; payload: string; hash: string }>(
       'SELECT instrument,payload,hash FROM ditas_snapshots WHERE id=?', snapshotId);
-    if (!row || row.instrument !== instrumentId || row.hash !== sha256(row.payload) || snapshotId !== `snap_${row.hash}`) return false;
+    if (!row || row.instrument !== instrumentId || row.hash !== sha256(row.payload) || snapshotId !== `snap_${row.hash}`) return null;
     const payload = JSON.parse(row.payload);
     const evidence = payload?.workerContextEvidence;
-    return payload?.instrumentId === instrumentId && payload?.workerContextHash === expectedHash &&
+    if (payload?.instrumentId === instrumentId && payload?.workerContextHash === expectedHash &&
       evidence?.schemaVersion === 'mia.worker-context.v1' && evidence.context?.candidate?.instrumentId === instrumentId &&
-      sha256(canonical(evidence)) === expectedHash;
-  } catch { return false; }
+      sha256(canonical(evidence)) === expectedHash) return { asOf: payload.asOf, context: evidence.context };
+    return null;
+  } catch { return null; }
+}
+
+export function verifyWorkerContextSnapshot(snapshotId: string, instrumentId: string, expectedHash: string): boolean {
+  return readVerifiedWorkerContextSnapshot(snapshotId, instrumentId, expectedHash) !== null;
 }
 
 function eventRow(r: any): MemoryEvent { return { id: r.id, kind: r.kind, instrumentId: r.instrument, strategyId: r.strategy, decisionId: r.decision_id, createdAt: r.created_at, snapshotId: r.snapshot_id, parentEventId: r.parent_event_id, payload: P(r.payload), hash: r.hash }; }

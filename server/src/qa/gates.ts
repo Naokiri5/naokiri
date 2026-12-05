@@ -69,6 +69,15 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) deduplicates concurrent identical work and signs the bounded context identity' },
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) does not refresh source age by finishing queued analysis later than its captured evidence' },
   { file: 'server/test/qci.test.ts', fullName: 'QCI (Part 29) discards a synchronous mandatory evaluator result that completes after its compute budget' },
+  ...[
+    'reads the frozen snapshot and real coordinator record without changing the receipt',
+    'preserves correlated evidence and dissent under packet permutation and future market updates',
+    'abstains on duplicate, future, expired, and cross-scope packet evidence',
+    'rejects packets dated before their snapshot and malformed v4 metadata',
+    'surfaces recorded mandatory failures, stale inputs and a veto with an unknown regime',
+    'refuses corrupt or compacted evidence while retaining historical receipt compatibility',
+    'serves owner-only perception without changing committed evidence',
+  ].map(title => ({ file: 'server/test/qci-perception.test.ts', fullName: `CORTEX-02 perception ${title}` })),
   { file: 'server/test/ops-lease-hardening.test.ts', fullName: 'engine lease hardening (additive to holdEngine) settles protective exits but refuses a late protection heartbeat until a timely pass recovers' },
   { file: 'server/test/ops-readiness.test.ts', fullName: 'readiness probe fails readiness after the start-to-observation protection deadline despite fresh completion' },
   ...[

@@ -811,3 +811,18 @@ No claim of quantum hardware, unreverse-engineerable software or guaranteed retu
 The CORTEX briefs are a responsibility map, not a second runtime. Reuse the existing PG16 rehearsal, NEXUS envelope, QCI coordinator and DITAS forecast/outcome records. PostgreSQL 18 / uuidv7, replacement schemas, a second replay ledger, and hot-path Monte Carlo are not adopted in this increment. The current F1/F2 and R1/R2 ownership and PAPER certification hold remain unchanged.
 
 This increment hardens `server/src/fabric/contracts.ts` at the actual shared PAPER fill producer and replay reader boundary (`server/src/exec/fillEvents.ts`): reject non-JSON descriptors and inherited shapes before schema parsing; compare the canonical raw and parsed envelope; preserve legacy optional undefined envelope fields and valid JSON hashes. Regression coverage: `server/test/fabric-contracts.test.ts`. No additional execution authority or new market feed; no claim of bit-exact full-runtime replay certification. CORTEX-02 grouping remains in QCI; CORTEX-03 memory belongs to DITAS; CORTEX-04 hypothesis scoring and CORTEX-05 calibration promotion are not activated pending foundation and prospective qualification. No database or release threshold changes.
+
+### CORTEX-02 / QCI perception evidence
+
+The owner-authenticated `GET /api/consensus/:id` includes `perception` alongside the existing record. The versioned frame uses the original QCI cutoff, intact v4 evidence and its hash-verified pre-QCI DITAS snapshot. It lists dependency groups, shared source IDs, opposing evidence, support discounts, mandatory failures, freshness and the frozen regime. Canonical weighted support and opposition come from QCI. Group counts describe the packets and carry no voting weight. The frame hash is stable under packet reordering and later market updates.
+
+`READY` describes the evidence at `frame.asOf`. `ABSTAIN` reports the observed blockers or unavailable evidence. Compaction, unsupported methods, inconsistent snapshot scope and malformed packets can make a frame unavailable. An unknown or high-volatility regime raises an advisory flag. An empirical out-of-distribution result is unavailable until a causal reference distribution qualifies.
+
+| Disposition | Existing owner and integration |
+|---|---|
+| Reuse | NEXUS canonical fill and replay boundary, frozen worker context, QCI aggregation and commit-receipt checks, DITAS snapshot verifier, regime classification, independent REFLEX, canonical decision and OMS, and the existing offline and PG16 verification. |
+| Extend | QCI's consensus detail with `mia.qci.perception.v1`. The projection validates recorded scope and times and exposes the evidence used by the original computation. `server/test/qci-perception.test.ts` runs in the existing P0 assertion inventory. |
+| Defer | CORTEX-03 working memory and point-in-time DITAS/knowledge recall, CORTEX-04 calibrated hypotheses and metacognition, and CORTEX-05 REFLECT attribution and qualification. Forecast, outcome, research and qualification components remain their integration points. Full-runtime replay and prospective PAPER certification require separate evidence. |
+| Reject | A second consensus calculation, separate memory database, replay ledger, financial writer or scheduler. |
+
+The frame carries no authorization receipt. The canonical QCI commitment deadline, F1/F2 and R1/R2, PAPER qualification, REFLEX and the LIVE lock retain their existing owners and gates.

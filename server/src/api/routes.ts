@@ -33,6 +33,8 @@ import { workerEffectiveness } from '../workers/effectiveness.js';
 import { workerReliability } from '../workers/reliability.js';
 import { activityFeed, overviewSnapshot } from '../dashboard/overview.js';
 import { QCI_POLICY, DOMAIN_WEIGHTS, OPPOSITION_DOMAIN_WEIGHTS } from '../qci/coordinator.js';
+import type { ConsensusRow } from '../qci/committedEvidence.js';
+import { readConsensusDetail } from '../qci/perception.js';
 import { providers } from '../providers/http.js';
 import { latencyReport, resetLatency } from '../core/latency.js';
 import { latencyTelemetrySnapshot, resetLoopDelay } from '../qhef/qhef.js';
@@ -477,7 +479,11 @@ export async function routes(app: FastifyInstance) {
       domains: DOMAINS.map((d) => ({ domain: d, weight: DOMAIN_WEIGHTS[d], oppositionWeight: OPPOSITION_DOMAIN_WEIGHTS[d], required: REQUIRED_DOMAINS.includes(d), workers: WORKERS.filter((w) => w.domain === d).length })), policy: QCI_POLICY, pool: POOL, consensus: recs,
       note: 'Workers are deterministic, versioned evaluators running in a bounded pool — not LLM agents. Confidence is NOT_CALIBRATED until walk-forward calibration is performed.' };
   });
-  app.get('/api/consensus/:id', async (req, reply) => { const r = get<any>('SELECT record FROM consensus_records WHERE id=?', idOf(req)); return r ? P(r.record) : bad(reply, 404, 'not found'); });
+  app.get('/api/consensus/:id', async (req, reply) => {
+    const row = get<ConsensusRow>('SELECT * FROM consensus_records WHERE id=?', idOf(req));
+    if (!row) return bad(reply, 404, 'not found');
+    return readConsensusDetail(row) ?? bad(reply, 500, 'consensus record unavailable');
+  });
   // Evidence integrity: entries pause while closed-trade evidence is broken; acknowledging re-enables risk, so step-up.
   app.get('/api/evidence-integrity', async () => evaluateEvidenceIntegrity());
   app.post('/api/evidence-integrity/acknowledge', async (req) => {

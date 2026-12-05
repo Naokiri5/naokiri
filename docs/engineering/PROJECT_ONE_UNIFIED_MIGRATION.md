@@ -128,6 +128,12 @@ parallel fabric, production credential, or hosting cutover. #156 and #157 remain
 Do not merge this stack without independent review and the full merged-head gate; withheld later
 phases remain blocked by the actual prospective PAPER window and canonical release controls.
 
+**CORTEX-02 perception (Codex, dependent on #161 at `ea9e9f2`):** `codex/cortex-02-perception` adds an owner-only
+historical evidence view in QCI, using the existing committed record and DITAS frozen snapshot verifier.
+The [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-02--qci-perception-evidence) defines the scope and gates.
+The package adds P0 coverage in the existing lifecycle. Review the stacked draft against #161 before integration.
+DITAS recall, calibrated reasoning and REFLECT learning remain separate packages.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
