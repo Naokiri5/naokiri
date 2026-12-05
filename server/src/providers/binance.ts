@@ -1,5 +1,5 @@
 import { fetchProvider, ProviderError, registerProvider, setRateLimit } from './http.js';
-import { INTERVAL_MS, type Candle, type Interval } from '../market/types.js';
+import { INTERVAL_MS, validCandleValues, type Candle, type Interval } from '../market/types.js';
 
 /** Binance public market-data mirror (data-api.binance.vision). Read-only, no key. */
 const BASE = 'https://data-api.binance.vision/api/v3';
@@ -51,14 +51,35 @@ export async function exchangeInfo(): Promise<SymbolRules[]> {
     };
   });
 }
+const UNSIGNED_DECIMAL = /^\d+(?:\.\d+)?$/;
+
+function klineDecimal(value: unknown): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  if (typeof value !== 'string' || !UNSIGNED_DECIMAL.test(value)) return NaN;
+  const parsed = Number(value);
+  // Only an observed decimal zero may decode as zero, even for out-of-range values.
+  return Number.isFinite(parsed) && (parsed !== 0 || !/[1-9]/.test(value)) ? parsed : NaN;
+}
+
+function decodeKline(row: readonly unknown[]): Candle {
+  const [t, o, h, l, c, v, closeTime] = row;
+  return { t: typeof t === 'number' && Number.isSafeInteger(t) ? t : NaN,
+    o: klineDecimal(o), h: klineDecimal(h), l: klineDecimal(l), c: klineDecimal(c), v: klineDecimal(v),
+    closeTime: typeof closeTime === 'number' && Number.isSafeInteger(closeTime) ? closeTime : NaN };
+}
+
 export async function klines(symbol: string, interval: string, limit = 300): Promise<Candle[]> {
-  const raw: any[] = await fetchProvider('binance', `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`);
-  return raw.map((k) => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5], qv: +k[7], n: +k[8], tbv: +k[9], closeTime: k[6] }));
+  const raw: unknown = await fetchProvider('binance', `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`);
+  if (!Array.isArray(raw)) return [];
+  // Keep invalid rows in place so the fabric invalidates the batch before updating indicators.
+  return raw.map((value: unknown) => {
+    const row: readonly unknown[] = Array.isArray(value) ? value : [];
+    return { ...decodeKline(row), qv: klineDecimal(row[7]), n: klineDecimal(row[8]), tbv: klineDecimal(row[9]) };
+  });
 }
 /** ts is stamped when the request STARTS (age is never understated by latency); lastUpdateId orders snapshots. */
 export interface Book { bids: [number, number][]; asks: [number, number][]; ts: number; lastUpdateId?: number }
 
-const DEPTH_DECIMAL = /^\d+(?:\.\d+)?$/;
 const MAX_DEPTH_LIMIT = 5_000;
 // Room for the snapshot envelope and two decimal strings per level, including JSON syntax.
 const DEPTH_ENVELOPE_BYTES = 1_024;
@@ -68,7 +89,7 @@ function parseDepthSide(rows: unknown, limit: number): Book['bids'] {
   const levels: Book['bids'] = [];
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== 2 ||
-        !row.every((value) => typeof value === 'string' && DEPTH_DECIMAL.test(value))) return [];
+        !row.every((value) => typeof value === 'string' && UNSIGNED_DECIMAL.test(value))) return [];
     const price = Number(row[0]), quantity = Number(row[1]);
     if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0) return [];
     levels.push([price, quantity]);
@@ -110,11 +131,8 @@ export async function closedKlineAt(symbol: string, interval: Interval, targetAt
     `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&startTime=${start}&endTime=${targetAt-1}&limit=1`,
     { timeoutMs: 5_000 });
   if (!Array.isArray(raw) || raw.length !== 1 || !Array.isArray(raw[0])) return null;
-  const k = raw[0];
-  if (k[0] !== start || k[6] !== targetAt - 1 ||
-      ![1,2,3,4,5].every(i => typeof k[i] === 'string' && k[i].trim() !== '')) return null;
-  const [o,h,l,c,v] = [1,2,3,4,5].map(i => Number(k[i]));
-  if (![o,h,l,c,v].every(Number.isFinite) || Math.min(o,h,l,c) <= 0 || v < 0 ||
-      h < Math.max(o,c,l) || l > Math.min(o,c,h)) return null;
-  return { t:start, closeTime:targetAt-1, o,h,l,c,v };
+  const row: readonly unknown[] = raw[0];
+  if (![1, 2, 3, 4, 5].every(i => typeof row[i] === 'string')) return null;
+  const candle = decodeKline(row);
+  return candle.t === start && candle.closeTime === targetAt - 1 && validCandleValues(candle) ? candle : null;
 }

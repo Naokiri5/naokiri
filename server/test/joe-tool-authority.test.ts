@@ -1,28 +1,38 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config.js';
 import { getControl } from '../src/core/mode.js';
-import { get, getDb, readOnlySnapshot, run, tx } from '../src/db/db.js';
+import { closeDb, get, getDb, readOnlySnapshot, run, tx } from '../src/db/db.js';
 import { askJoe, commandMode } from '../src/joe/joe.js';
 import { market } from '../src/market/store.js';
 import { acquireOrRenewLease } from '../src/ops/lease.js';
 import { accountState, checkpointPortfolioMarks } from '../src/portfolio/ledger.js';
+import { anthropicBudgetView } from '../src/providers/anthropicBudget.js';
 import { freshDb, seedInstrument } from './helpers.js';
 
-const { createMessage } = vi.hoisted(() => ({ createMessage: vi.fn() }));
-vi.mock('@anthropic-ai/sdk', () => ({ default: class {
-  static APIError = Error;
-  beta = { messages: { create: createMessage } };
-} }));
-
-const originalKey = config.anthropicApiKey;
+const createMessage = vi.fn();
+const original = { offline: config.offline, anthropicApiKey: config.anthropicApiKey,
+  anthropicDailyRequestLimit: config.anthropicDailyRequestLimit };
+let dir: string;
 
 beforeEach(() => {
-  freshDb();
+  dir = mkdtempSync(join(tmpdir(), 'mia-joe-authority-'));
+  freshDb(true, join(dir, 'mia.db'));
   market.reset();
+  config.offline = false;
   config.anthropicApiKey = 'test-only';
+  config.anthropicDailyRequestLimit = 20;
   createMessage.mockReset();
+  vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => Response.json(await createMessage(JSON.parse(String(init.body)))));
 });
-afterEach(() => { config.anthropicApiKey = originalKey; });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Object.assign(config, original);
+  closeDb();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 describe('Trader Joe tool authority', () => {
   it('treats news and model-proposed commands as evidence only', async () => {
@@ -79,8 +89,9 @@ describe('Trader Joe tool authority', () => {
     expect(JSON.parse(results[1].content)).toMatchObject({ status: 'UNAVAILABLE', reason: expect.stringContaining('No stored BrainOS decision') });
     expect(JSON.parse(results[2].content)).toHaveProperty('account.equity');
     expect(JSON.parse(results[3].content)).toHaveProperty('account.drawdownPct');
-    // The only persisted effects of this interaction are the two chat-history rows.
-    expect(get<{ changes: number }>('SELECT total_changes() AS changes')!.changes - changesBefore).toBe(2);
+    // Two chat-history rows plus one nonfinancial budget reservation for each model request.
+    expect(anthropicBudgetView()).toMatchObject({ used: 2 });
+    expect(get<{ changes: number }>('SELECT total_changes() AS changes')!.changes - changesBefore).toBe(4);
     const changesAfterChat = get<{ changes: number }>('SELECT total_changes() AS changes')!.changes;
     expect(await commandMode('analyze ETH')).toContain('Stored evidence:');
     expect(await commandMode('analyze BTC')).toContain('No stored BrainOS decision');
@@ -108,6 +119,7 @@ describe('Trader Joe tool authority', () => {
   it('handles a standalone owner pause without involving the model', async () => {
     await expect(askJoe('[viewing Risk Center] pause')).resolves.toMatchObject({ mode: 'COMMAND', reply: expect.stringContaining('New orders paused') });
     expect(createMessage).not.toHaveBeenCalled();
+    expect(anthropicBudgetView()).toMatchObject({ used: 0 });
     expect(getControl().pausedNewOrders).toBe(true);
   });
 });

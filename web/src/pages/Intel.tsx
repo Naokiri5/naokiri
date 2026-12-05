@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
+import { CortexEvidence } from '../components/CortexEvidence';
 import { Badge, Card, Chg, Empty, ErrorLine, Page, Tabs, useSort, Action, Freshness, Modal } from '../ui';
 import { StepUp } from './Trading';
 
@@ -44,7 +45,8 @@ export function DecisionTable({ rows }: { rows: any[] }) {
 }
 
 export function DecisionPage() {
-  const { id } = useParams(); const { data, error } = useApi(`/api/decisions/${id}`);
+  const { id } = useParams();
+  const { data, error } = useApi(id ? `/api/decisions/${encodeURIComponent(id)}` : null, { isolatePath: true });
   return <Page title="Decision record" sub="Part 8.3 trade explanation · Part 16.10 opportunity report · Part 29.6 consensus record"><ErrorLine e={error} />{data && <DecisionView report={data.report} consensus={data.consensus} />}</Page>;
 }
 export function DecisionView({ report: r, consensus }: { report: any; consensus?: any }) {
@@ -72,12 +74,23 @@ export function DecisionView({ report: r, consensus }: { report: any; consensus?
       </div></div>}
     {tab === 'Pipeline steps' && <Card flush><table><tbody>{r.steps.map((s: any) => <tr key={s.step}><td className="faint mono">{s.step}</td><td>{s.name}</td><td><Badge v={s.result} /></td><td className="muted">{s.detail}</td></tr>)}</tbody></table></Card>}
     {tab === 'Score factors' && <Card flush><table><thead><tr><th>Factor</th><th className="num">Weight</th><th className="num">Value</th><th>Basis</th></tr></thead><tbody>{r.opportunity.factors.map((f: any) => <tr key={f.factor}><td>{f.factor}{f.missing && <> <Badge v="MISSING" tone="b-warn" /></>}</td><td className="num">{(f.weight * 100).toFixed(0)}%</td><td className="num">{f.value}</td><td className="muted">{f.basis}</td></tr>)}</tbody></table></Card>}
-    {tab === 'QCI consensus' && (consensus ? <ConsensusView c={consensus} /> : <Empty>Consensus record {r.consensus.id} — open from Decisions page for full detail.</Empty>)}
+    {tab === 'QCI consensus' && (consensus ? <ConsensusView c={consensus} /> :
+      <Empty>{consensus === null ? 'No linked consensus record is available for this decision.' :
+        `Consensus record ${r.consensus.id} — open the saved decision for full detail.`}</Empty>)}
     {tab === 'Indicators' && <IndicatorGrid list={r.indicators} />}
   </div>;
 }
 export function ConsensusView({ c }: { c: any }) {
   const [domain, setDomain] = useState<string | null>(null);
+  const summaryAvailable = typeof c?.method?.id === 'string' && c.workers &&
+    Array.isArray(c.reason_codes) && c.reason_codes.every((reason: unknown) => typeof reason === 'string') &&
+    Array.isArray(c.domains) && c.domains.every((row: any) => typeof row?.domain === 'string') &&
+    Array.isArray(c.challenge) && c.challenge.every((row: any) => typeof row?.reviewer === 'string' &&
+      Array.isArray(row.findings) && row.findings.every((finding: unknown) => typeof finding === 'string')) &&
+    Array.isArray(c.missing_inputs) && c.missing_inputs.every((input: unknown) => typeof input === 'string');
+  if (!summaryAvailable) return <div className="col"><CortexEvidence perception={c?.perception} />
+    <Empty>Stored consensus summary is unavailable.</Empty></div>;
+  const packets = Array.isArray(c.packets) ? c.packets : null;
   return <div className="col" style={{ gap: 14 }}>
     <div className="grid g4">
       <div className="card stat"><div className="bd"><div className="k">State</div><div className="v" style={{ fontSize: 15 }}><Badge v={c.state} /></div><div className="s">expires {fmt.time(c.expires_at)}</div></div></div>
@@ -85,10 +98,11 @@ export function ConsensusView({ c }: { c: any }) {
       <div className="card stat"><div className="bd"><div className="k">Workers</div><div className="v">{c.workers.responding}/{c.workers.eligible}</div><div className="s">{c.workers.abstaining} abstain · {c.workers.failed} failed · {c.workers.rejected_packets} rejected</div></div></div>
       <div className="card stat"><div className="bd"><div className="k">Analysis time</div><div className="v">{c.analysis_ms} ms</div><div className="s">{c.dependency_groups} dependency groups</div></div></div>
     </div>
+    <CortexEvidence perception={c.perception} />
     <Card title="Reason codes"><ul style={{ margin: 0, paddingLeft: 18 }}>{c.reason_codes.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul></Card>
     <Card title="Evidence domains (dependency-capped)" flush><table><thead><tr><th>Domain</th><th>Required</th><th className="num">Weight</th><th className="num">Groups</th><th className="num">↑</th><th className="num">↓</th><th className="num">○</th><th className="num">Score</th><th /></tr></thead>
-      <tbody>{c.domains.map((d: any) => <tr key={d.domain} className="click" onClick={() => setDomain(domain === d.domain ? null : d.domain)}><td>{d.domain}</td><td>{d.required ? 'yes' : ''}</td><td className="num">{(d.weight * 100).toFixed(0)}%</td><td className="num">{d.groups}</td><td className="num up">{d.support}</td><td className="num down">{d.oppose}</td><td className="num faint">{d.abstain}</td><td className="num">{d.score == null ? '—' : d.score.toFixed(2)}</td><td className="faint">{c.packets ? 'packets ▾' : ''}</td></tr>)}</tbody></table>
-      {domain && c.packets && <div className="tablewrap" style={{ maxHeight: 300, borderTop: '1px solid var(--line)' }}><table><tbody>{c.packets.filter((p: any) => p.evidence_domain === domain).map((p: any) => <tr key={p.packet_id}><td className="mono faint">{p.worker_id}</td><td><Badge v={p.stance} /></td><td className="faint">{p.dependency_group}</td><td>{p.reason_codes.join('; ')}</td></tr>)}</tbody></table></div>}</Card>
+      <tbody>{c.domains.map((d: any) => <tr key={d.domain} className="click" onClick={() => setDomain(domain === d.domain ? null : d.domain)}><td>{d.domain}</td><td>{d.required ? 'yes' : ''}</td><td className="num">{(d.weight * 100).toFixed(0)}%</td><td className="num">{d.groups}</td><td className="num up">{d.support}</td><td className="num down">{d.oppose}</td><td className="num faint">{d.abstain}</td><td className="num">{fmt.num(d.score, 2)}</td><td className="faint">{packets ? 'packets ▾' : ''}</td></tr>)}</tbody></table>
+      {domain && packets && <div className="tablewrap" style={{ maxHeight: 300, borderTop: '1px solid var(--line)' }}><table><tbody>{packets.filter((p: any) => p?.evidence_domain === domain).map((p: any) => <tr key={p.packet_id}><td className="mono faint">{p.worker_id}</td><td><Badge v={p.stance} /></td><td className="faint">{p.dependency_group}</td><td>{Array.isArray(p.reason_codes) ? p.reason_codes.join('; ') : 'Unavailable'}</td></tr>)}</tbody></table></div>}</Card>
     <Card title="Challenge panel"><div className="grid g2">{c.challenge.map((x: any) => <div key={x.reviewer} className="card"><div className="bd"><div className="row between"><b>{x.reviewer.replace('_', ' ')}</b><span className="row"><Badge v={x.stance} />{x.critical && <Badge v="CRITICAL" />}</span></div><ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>{x.findings.map((f: string, i: number) => <li key={i} className="muted">{f}</li>)}</ul></div></div>)}</div></Card>
     {c.missing_inputs.length > 0 && <Card title="Missing inputs"><ul style={{ margin: 0, paddingLeft: 18 }}>{c.missing_inputs.map((x: string, i: number) => <li key={i} className="muted">{x}</li>)}</ul></Card>}
   </div>;
