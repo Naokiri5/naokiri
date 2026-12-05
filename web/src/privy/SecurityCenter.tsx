@@ -5,7 +5,7 @@ import { CAPABILITIES, IDENTITY_ONLY_RUNTIME, canAccess, mayBeginLink, type Auth
 import { ConnectedWallets } from './WalletLogin';
 
 const CAPABILITY_LABELS: Record<Capability, string> = {
-  'dashboard:read': 'View the dashboard',
+  'dashboard:read': 'Read BrainOS dashboard data',
   'paper:run': 'Run PAPER trading',
   'strategy:edit': 'Edit strategies',
   'wallet:sign': 'Sign with a wallet',
@@ -91,7 +91,7 @@ export function SecurityCenter({ auth, sessionRemainingMs, activeSessions, onSes
             <td>{allowed ? 'Allowed' : 'Locked'}</td></tr>;
         })}
       </tbody></table>
-      <p className="hint">Signing in proves who you are. It does not grant trading authority. The dashboard unlocks after the backend is certified; wallet signing and LIVE execution stay locked.</p>
+      <p className="hint">BrainOS data requires a certified runtime. Wallet signing and LIVE execution are locked.</p>
     </div></section>
   </div>;
 }

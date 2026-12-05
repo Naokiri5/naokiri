@@ -119,6 +119,45 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry, throttling and logout against canonical PostgreSQL rehearsal settings and sessions. | #153 integrated. Follow-up implements durable login throttling. Vercel serves the wallet interface and its API remains gated. |
+| Atelier V22 dashboard restoration | Codex | Starts at deployed wallet recovery `a866067` (#163), which already contains the #142 merge. Use the shared Atelier shell for verified owner sessions. Keep BrainOS requests scoped to the runtime and surface existing auth health, security checks, and release evidence in Guardian. | IMPLEMENTED (production-line review) |
+| Atelier operating readiness | Codex | Starts at `983461c` (#166). `web/src/pages/Trading.tsx`, `web/src/pages/AutopilotSession.tsx` and `web/src/status.ts` consolidate unavailable wallet-only panels into session readiness and show completed scan/protection times from the existing shell in full-runtime PAPER. `e2e/autopilot-operations.spec.ts` covers capability isolation and failed status refresh. | TESTED (workspace typecheck, 134 web unit and 11 focused browser cases passed) |
+
+**Autopilot current PAPER session (Codex, #166 from `66d86a8`):** the existing owner session response adds
+a query-only observation of the current Binance spot mandate, generation, entry checks, protection,
+account reconciliation and durable lifecycle events. The existing OMS inspection receives one as-of
+clock and reports the expiry of its quote and book evidence. This shared-file change is scoped to
+inspection. Protection and Run readiness expire independently of the recorded lifecycle and eligible Close.
+An owner API regression exercises one real simulated authorization, duplicate Run and Close requests, and
+the existing protection lane completing reconciliation. The account activity feed retains its account scope.
+Candidate and outcome attribution to this session needs durable links for each event.
+
+V1 reproduced the protection scheduling dependency locally. On #168 at `6c4777a`, a 15-second held book refresh
+prevented the real simulated stop monitor from running until the refresh completed. On #157 at
+`b15bf37`, a second PostgreSQL 16 connection observed the protection group queued while the book
+executor was held. Independent hosted protection remains an R2 release requirement.
+
+**Track 0 workspace capability contract (MIA-T0-01 / plan #10, Codex, #166):** the current
+Fastify and hosted Privy auth-state routes emit the same versioned workspace claim for an
+authenticated owner. The browser validates it before mounting runtime routes or starting
+the runtime stream. An expired session, invalid Privy app configuration, missing proof, or
+identity-only claim keeps runtime controls unavailable. This claim grants workspace access.
+PAPER admission still requires the existing session preflight and owner step-up.
+The shared Zod Mini contract runs directly on Node and the browser. The existing Atelier
+shell and route aliases consume it. Broader lifecycle DTO and UI-state consolidation remains
+separate work.
+
+**Roadmap #60, #72 and #83 (Codex, #166):** the existing Run and Close commands accept the
+session version observed by Autopilot. The server compares that version inside the mutation
+transaction, so a stale tab cannot apply its action to a replacement session. Autopilot tracks
+the response and refreshes the canonical session view after an uncertain outcome without
+automatically resubmitting. Portfolio distinguishes a pending read, confirmed empty records,
+and unavailable data. Failed or malformed reads hide unverified balances and position controls.
+
+**Wallet gateway request handling (Codex, #166):** the existing hosted Privy gateway from #155
+now cancels oversized, stalled or aborted login bodies before authentication. Malformed session
+cookies cannot reach the revocation database path. Logout clears the same secure cookie and uses
+PostgreSQL only when the request carries a well-formed token. This incorporates the focused #162
+defenses. Owner MFA and hosted trading verification remain separate release work.
 
 **Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
 make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit

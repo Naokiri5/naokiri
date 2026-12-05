@@ -1,4 +1,5 @@
-import { Link } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { fmt, useApi } from '../api';
 import { Badge, Card, Chg, Empty, ErrorLine, Page, Stat, Freshness, Meter } from '../ui';
 import { DecisionTable } from './Intel';
@@ -106,7 +107,11 @@ function DataHealth({ p }: { p: any }) {
 }
 
 function ActivityFeed({ items }: { items?: any[] }) {
-  return <Card title="Activity" right={<span className="hint">decisions · paper fills · rejections · alerts · incidents</span>} flush>
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === '#account-activity') document.getElementById('account-activity')?.focus();
+  }, [hash]);
+  return <Card id="account-activity" title="Activity" right={<span className="hint">decisions · paper fills · rejections · alerts · incidents</span>} flush>
     {items?.length ? <ul className="feed">{items.slice(0, 14).map((x, i) => {
       const body = <><div className="when">{clock(x.at)}</div><div className="what"><div className="row" style={{ gap: 6 }}><Badge v={x.kind} tone={KIND_BADGE[x.kind]} /><b className={TONE[x.tone]}>{x.title}</b>{x.count > 1 && <span className="hint" title={`first ${fmt.time(x.firstAt)}`}>×{x.count} since {clock(x.firstAt)}</span>}</div><div className="hint">{x.detail}</div></div></>;
       return <li key={`${x.kind}-${x.at}-${i}`}>{x.link ? <Link to={x.link} style={{ display: 'contents' }}>{body}</Link> : body}</li>;

@@ -12,6 +12,7 @@ import { analyzeChart } from '../chart/analysis.js';
 import { replayChart } from '../chart/replay.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { runtimeWorkspaceAccess } from '@mia/contracts/workspace-access';
 import * as auth from './auth.js';
 import * as privy from '../security/privy.js';
 import { readSessionCookie, sessionCookie } from '../security/authSession.js';
@@ -61,12 +62,13 @@ import { configuredWatchdogKey, observeWatchdogHealth } from '../ops/watchdogHea
 import { authorizeWatchdogRequest, signWatchdogHealth, watchdogRequestCredentials, WATCHDOG_PATH } from '../ops/watchdogProtocol.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
-import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
+import { SESSION_ENVIRONMENTS, SESSION_MINDS, sessionPreflight } from '../ops/sessionPreflight.js';
+import { isObservedPaperSpotSession, paperSpotSessionView } from '../ops/paperSpotSessionView.js';
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
-import { all, get, P, readSnapshot, tx } from '../db/db.js';
+import { all, get, isDbOpen, P, readSnapshot, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { config, inContainer } from '../config.js';
@@ -82,6 +84,7 @@ import { limiter, RateLimitError } from '../core/ratelimit.js';
 import { sha256 } from '../core/util.js';
 
 const tokenOf = (req: FastifyRequest) => readSessionCookie(req.headers.cookie);
+const PAPER_SPOT_SESSION_PATH = '/api/session/paper-spot';
 const bad = (reply: FastifyReply, code: number, msg: string) => reply.code(code).send({ error: msg });
 /** Step-up shares the login brute-force limits (per client + global), so it can no longer be guessed freely. */
 const stepUp = (req: FastifyRequest, body: any) => verifyStepUp(
@@ -96,12 +99,15 @@ const passphraseOnly = () => {
 };
 const PW = z.string().min(1).max(1024);
 const SESSION_STEP_UP = z.object({ password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional() }).strict();
+const EXPECTED_VERSION = z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional();
+const PAPER_SESSION_VERSION_CHANGED = 'PAPER_SESSION_VERSION_CHANGED';
 /** Run Session: step-up proof plus the owner's mandate (authorized capital and duration). */
-const SESSION_RUN = z.object({
-  password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional(),
+const SESSION_RUN = SESSION_STEP_UP.extend({
   capitalCeiling: z.number().finite().positive().max(1e12),
   durationHours: z.number().int().min(MANDATE_LIMITS.minDurationHours).max(MANDATE_LIMITS.maxDurationHours),
-}).strict();
+  expectedSessionVersion: EXPECTED_VERSION,
+});
+const SESSION_CLOSE = z.strictObject({ expectedSessionVersion: EXPECTED_VERSION });
 const INTERVAL = z.enum(['15m', '1h', '4h']);
 /** Path ids and short query tokens: one string, bounded. Repeated query keys (arrays) are rejected as 400, never bound to SQL. */
 const ID = z.string().min(1).max(150);
@@ -109,6 +115,28 @@ const idOf = (req: FastifyRequest) => z.object({ id: ID }).parse(req.params).id;
 const TOKEN = z.string().trim().min(1).max(60);
 const MONTH = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM');
 const httpError = (code: number, msg: string) => Object.assign(new Error(msg), { statusCode: code });
+
+/** An observed version protects owner commands from applying to a replacement session.
+ * Backward-compatible callers can omit it. The check and mutation share the writer transaction. */
+function withPaperSessionVersion<T>(expected: number | null | undefined, mutate: () => T): T {
+  if (expected === undefined) return mutate();
+  return tx(() => {
+    const current = durableSessionStatus();
+    if ((current?.version ?? null) !== expected || (current && !isObservedPaperSpotSession(current, Date.now()))) {
+      throw Object.assign(httpError(409, 'The PAPER session changed. Refresh its status before requesting another action.'),
+        { code: PAPER_SESSION_VERSION_CHANGED });
+    }
+    return mutate();
+  });
+}
+
+function publishSessionChange(req: FastifyRequest) {
+  try {
+    bus.publish('bot', botStatusView());
+  } catch (err) {
+    req.log.warn({ err }, 'PAPER session committed but bot status could not be published');
+  }
+}
 /** Programming/infrastructure faults: these are server errors (500, logged), never "bad request". */
 const isServerFault = (e: any) => e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError
   || /^ERR_SQLITE|^SQLITE/.test(String(e?.code ?? '')) || /SQLITE_|database is locked/i.test(String(e?.message ?? ''));
@@ -137,6 +165,8 @@ export async function routes(app: FastifyInstance) {
     }
     if (err instanceof oms.OmsError) return reply.code(409).send({ error: err.message });
     if (err instanceof IncidentError) return reply.code(err.statusCode).send({ error: err.message });
+    if (err?.statusCode === 409 && err.code === PAPER_SESSION_VERSION_CHANGED)
+      return reply.code(409).send({ error: err.message, code: PAPER_SESSION_VERSION_CHANGED });
     if (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 500) return reply.code(err.statusCode).send({ error: String(err.message ?? err) });
     if (isServerFault(err) || (Number.isInteger(err?.statusCode) && err.statusCode >= 500)) {
       req.log.error({ err }, 'unhandled server error');
@@ -166,6 +196,8 @@ export async function routes(app: FastifyInstance) {
     // The exact GET machine endpoint checks its independent challenge proof before
     // any database read. Never extend this exemption to HEAD, POST or other routes.
     if (route === WATCHDOG_PATH && req.method === 'GET' && req.raw.url === WATCHDOG_PATH) return;
+    // Owner-session lookup itself reads SQLite. For this observation, do not reopen missing storage to authenticate.
+    if (route === PAPER_SPOT_SESSION_PATH && !isDbOpen()) return bad(reply, 503, 'PAPER session observation unavailable');
     if (!publicRoutes.has(route) && !auth.validSession(tokenOf(req)))
       return bad(reply, 401, 'authentication required');
     if (req.method !== 'GET' && !csrfExemptSignIn.has(route) && req.headers['x-mia-csrf'] !== '1')
@@ -179,27 +211,28 @@ export async function routes(app: FastifyInstance) {
     const { mind, environment } = z.object({ mind: z.enum(SESSION_MINDS), environment: z.enum(SESSION_ENVIRONMENTS) }).strict().parse(req.query);
     return sessionPreflight(botStatus, mind, environment);
   });
-  app.get('/api/session/paper-spot', async (_req, reply) => {
+  app.get(PAPER_SPOT_SESSION_PATH, async (_req, reply) => {
     reply.header('cache-control', 'no-store');
-    return paperSpotSessionPreflight(botStatus);
+    return paperSpotSessionView(botStatus);
   });
   app.get('/api/session/paper-soak', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
     return paperSoakTelemetry();
   });
   app.post('/api/session/paper-spot/run', async (req) => {
-    const { capitalCeiling, durationHours, ...proof } = SESSION_RUN.parse(req.body ?? {});
+    const { capitalCeiling, durationHours, expectedSessionVersion, ...proof } = SESSION_RUN.parse(req.body ?? {});
     stepUp(req, proof);
     const fence = activeEngineFence();
     if (!fence) throw httpError(409, 'The active engine must authorize a paper session.');
-    const session = authorizePaperSpotSession(botStatus, fence, { capitalCeiling, durationHours, authorizedBy: `owner:${stepUpMethod()}` });
-    bus.publish('bot', botStatusView());
+    const session = withPaperSessionVersion(expectedSessionVersion, () =>
+      authorizePaperSpotSession(botStatus, fence, { capitalCeiling, durationHours, authorizedBy: `owner:${stepUpMethod()}` }));
+    publishSessionChange(req);
     return { state: session.state };
   });
   app.post('/api/session/paper-spot/close', async (req) => {
-    z.object({}).strict().parse(req.body ?? {});
-    const session = requestPaperSpotClose();
-    bus.publish('bot', botStatusView());
+    const { expectedSessionVersion } = SESSION_CLOSE.parse(req.body ?? {});
+    const session = withPaperSessionVersion(expectedSessionVersion, requestPaperSpotClose);
+    publishSessionChange(req);
     return { state: session?.state ?? 'CLOSED' };
   });
   // ── protection incidents (persistent; owner acknowledgement) ──
@@ -233,7 +266,8 @@ export async function routes(app: FastifyInstance) {
       const authenticated = sessionExpiresAt !== null;
       const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
       return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
-        ...(sessionExpiresAt === null ? {} : { stepUp: stepUpMethod(), sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
+        ...(sessionExpiresAt === null ? {} : { workspaceAccess: runtimeWorkspaceAccess, stepUp: stepUpMethod(),
+          sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
         ...(walletOwnerId ? { walletOwnerId } : {}) };
     });
   });

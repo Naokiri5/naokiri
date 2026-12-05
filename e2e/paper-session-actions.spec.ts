@@ -1,0 +1,181 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { PaperSessionSnapshot } from '../web/src/paperSessionSnapshot';
+
+const sessionPath = '**/api/session/paper-spot';
+const ownerPassphrase = 'e2e owner passphrase';
+
+async function signIn(page: Page) {
+  const auth = await (await page.request.get('/api/auth/state')).json();
+  const response = await page.request.post(auth.setup ? '/api/auth/login' : '/api/auth/setup', { data: { password: ownerPassphrase } });
+  expect(response.ok()).toBe(true);
+}
+
+function sessionFixture(session: PaperSessionSnapshot['session'], lifecycle: PaperSessionSnapshot['lifecycle'] = []) {
+  const observedAt = Date.now();
+  const expiry = observedAt + 45_000;
+  const state = session?.state ?? 'CLOSED';
+  const snapshot: PaperSessionSnapshot = {
+    environment: 'PAPER', marketScope: 'BINANCE_SPOT', observedAt, expiresAt: expiry, readinessExpiresAt: expiry,
+    session, lifecycle, runtimeGeneration: { epoch: 8, acquiredAt: observedAt - 15_000, expiresAt: expiry },
+    entry: { status: 'BLOCKED', reason: 'Review the recorded PAPER session.' },
+    protection: { status: 'CURRENT', lastCompletedAt: observedAt - 10, expiresAt: expiry, reason: 'A current protection pass is recorded.' },
+    reconciliation: { status: 'RECONCILED', reason: 'The PAPER account ledger reconciles.' },
+  };
+  return { state, snapshot, canRun: state === 'CLOSED', canClose: state !== 'CLOSED', checks: [],
+    authorization: { maxCapital: 1_000, minDurationHours: 1, maxDurationHours: 720 } };
+}
+
+async function openAuthorization(page: Page, session: Locator) {
+  await session.getByRole('button', { name: 'Run Session' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Authorized capital (USD)').fill('100');
+  await dialog.getByLabel('Owner passphrase for step-up authentication').fill(ownerPassphrase);
+  return dialog.getByRole('button', { name: /Swipe to authorize: swipe right, or press Enter/ });
+}
+
+test('a lost Run response and uncertain Close use only a fresh PAPER read to reconcile or enable deliberate re-review', async ({ page }) => {
+  await signIn(page);
+  await page.setViewportSize({ width: 375, height: 800 });
+  const heldRead = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const runBodies: unknown[] = [];
+  const closeBodies: unknown[] = [];
+  let held = false;
+  let openingAt: number | null = null;
+  let closedRequestedAt: number | null = null;
+  await page.route(sessionPath, async route => {
+    if (runBodies.length && openingAt === null && !held) {
+      held = true;
+      heldRead.resolve();
+      await release.promise;
+    }
+    if (openingAt === null) return route.fulfill({ json: sessionFixture(null) });
+    const lifecycle: PaperSessionSnapshot['lifecycle'] = [{ id: 'paper:1', version: 1, at: openingAt,
+      kind: 'OWNER_OPEN_SPOT_PAPER_SESSION', fromState: 'CLOSED', toState: 'RUNNING' }];
+    if (closedRequestedAt !== null) lifecycle.unshift({ id: 'paper:2', version: 2, at: closedRequestedAt,
+      kind: 'OWNER_CLOSE_REQUESTED', fromState: 'RUNNING', toState: 'CLOSING_DRAINING_ENTRIES' });
+    return route.fulfill({ json: sessionFixture({ id: 'paper', version: lifecycle[0].version, fenceEpoch: 1,
+      openedVersion: 1, startedAt: openingAt, state: lifecycle[0].toState }, lifecycle) });
+  });
+  await page.route(`${sessionPath}/run`, route => {
+    runBodies.push(route.request().postDataJSON());
+    return route.abort('failed');
+  });
+  await page.route(`${sessionPath}/close`, route => {
+    closeBodies.push(route.request().postDataJSON());
+    if (closeBodies.length === 1) return route.fulfill({ status: 408, json: { error: 'Request timed out' } });
+    closedRequestedAt ??= Date.now();
+    return route.fulfill({ json: { state: 'CLOSING_DRAINING_ENTRIES' } });
+  });
+
+  try {
+    await page.goto('/autopilot');
+    const session = page.getByRole('region', { name: 'Trading session' });
+    const feedback = session.getByRole('status', { name: 'PAPER session action' });
+    const run = session.getByRole('button', { name: 'Run Session' });
+    const close = session.getByRole('button', { name: 'Close Session' });
+    const check = session.getByRole('button', { name: 'Check outcome' });
+    const swipe = await openAuthorization(page, session);
+    await swipe.press('Enter');
+    await heldRead.promise;
+    await expect(feedback).toHaveText('Checking outcome…');
+    await expect(run).toBeDisabled();
+    await page.getByRole('button', { name: 'Live locked', exact: true }).click();
+    await page.getByRole('button', { name: 'Paper', exact: true }).click();
+    await expect(feedback).toHaveText('Checking outcome…');
+    await expect(run).toBeDisabled();
+    release.resolve();
+    await expect(feedback).toHaveText('The recorded session outcome is unconfirmed.');
+    await expect(run).toBeDisabled();
+    await expect(check).toBeEnabled();
+    expect(runBodies).toEqual([{ password: ownerPassphrase, capitalCeiling: 100, durationHours: 24, expectedSessionVersion: null }]);
+
+    openingAt = Date.now();
+    await check.click();
+    await expect(session.getByText('Paper session running', { exact: true })).toBeVisible();
+    await expect(feedback).toContainText('The Run Session response remains unconfirmed.');
+    await expect(feedback).not.toContainText('accepted');
+    await expect(close).toBeEnabled();
+
+    await close.dblclick();
+    await expect(feedback).toHaveText('The recorded session outcome is unconfirmed.');
+    await expect(close).toBeDisabled();
+    await expect(session.getByRole('link', { name: 'Emergency controls' })).toBeVisible();
+    expect(closeBodies).toEqual([{ expectedSessionVersion: 1 }]);
+    await check.click();
+    await expect(feedback).toContainText('The earlier Close Session response remains unconfirmed.');
+    await expect(close).toBeEnabled();
+    expect(closeBodies).toHaveLength(1);
+
+    await close.click();
+    await expect(session.getByText('Paper session closing', { exact: true })).toBeVisible();
+    await expect(feedback).toContainText('Close Session accepted.');
+    await expect(close).toBeEnabled();
+    await close.click();
+    await expect(feedback).toHaveText('The recorded PAPER session state was checked. Close Session accepted.');
+    await expect(check).toHaveCount(0);
+    expect(closeBodies).toEqual([{ expectedSessionVersion: 1 }, { expectedSessionVersion: 1 }, { expectedSessionVersion: 2 }]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  } finally { release.resolve(); }
+});
+
+test('a changed version requires a new Run authorization review and a definite server denial remains visible', async ({ page }) => {
+  await signIn(page);
+  await page.clock.install();
+  let hasCheckpoint = false;
+  const runBodies: unknown[] = [];
+  await page.route(sessionPath, route => route.fulfill({ json: sessionFixture(hasCheckpoint ? {
+    id: 'paper', version: 1, fenceEpoch: 0, openedVersion: null, startedAt: null, state: 'CLOSED',
+  } : null) }));
+  await page.route(`${sessionPath}/run`, route => {
+    runBodies.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: {
+      error: 'The PAPER session changed. Refresh its status before requesting another action.', code: 'PAPER_SESSION_VERSION_CHANGED',
+    } });
+  });
+  await page.goto('/autopilot');
+  const session = page.getByRole('region', { name: 'Trading session' });
+  const swipe = await openAuthorization(page, session);
+  hasCheckpoint = true;
+  await page.clock.fastForward(15_100);
+  await expect(page.getByText('The PAPER session changed during authorization. Reopen Run Session to review it.')).toBeVisible();
+  await expect(swipe).toBeDisabled();
+  expect(runBodies).toEqual([]);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await (await openAuthorization(page, session)).press('Enter');
+  await expect(session.getByRole('alert')).toHaveText('Run Session denied. The PAPER session changed. Refresh its status before requesting another action.');
+  expect(runBodies).toEqual([{ password: ownerPassphrase, capitalCeiling: 100, durationHours: 24, expectedSessionVersion: 1 }]);
+});
+
+test('a stalled Close becomes uncertain without resubmitting the command', async ({ page }) => {
+  await signIn(page);
+  await page.clock.install();
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let attempts = 0;
+  const startedAt = Date.now() - 1_000;
+  await page.route(sessionPath, route => route.fulfill({ json: sessionFixture({ id: 'paper', version: 1,
+    fenceEpoch: 1, openedVersion: 1, startedAt, state: 'RUNNING' }, [{ id: 'paper:1', version: 1, at: startedAt,
+    kind: 'OWNER_OPEN_SPOT_PAPER_SESSION', fromState: 'CLOSED', toState: 'RUNNING' }]) }));
+  await page.route(`${sessionPath}/close`, async route => {
+    attempts++;
+    requested.resolve();
+    await release.promise;
+    // The browser may already have aborted by the time the handler can respond.
+    await route.fulfill({ json: { state: 'CLOSING_DRAINING_ENTRIES' } }).catch(() => {});
+  });
+  try {
+    await page.goto('/autopilot');
+    const session = page.getByRole('region', { name: 'Trading session' });
+    const close = session.getByRole('button', { name: 'Close Session' });
+    const feedback = session.getByRole('status', { name: 'PAPER session action' });
+    await close.click();
+    await requested.promise;
+    await expect(feedback).toHaveText('Submitting Close Session…');
+    await page.clock.fastForward(12_050);
+    await expect(feedback).toHaveText('The recorded session outcome is unconfirmed.');
+    await expect(close).toBeDisabled();
+    await expect(session.getByRole('button', { name: 'Check outcome' })).toBeEnabled();
+    expect(attempts).toBe(1);
+  } finally { release.resolve(); }
+});

@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 /** Auth mode is fetched from MIA's existing server-owned session endpoint. */
 export const authInfo: { mode: 'privy' | 'passphrase' } = { mode: 'privy' };
 
-export class ApiError extends Error { constructor(public status: number, msg: string, public retryAfterSeconds?: number) { super(msg); } }
+export class ApiError extends Error {
+  constructor(public status: number, msg: string, public retryAfterSeconds?: number, public code?: string) { super(msg); }
+}
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; cache?: RequestCache } = {}): Promise<T> {
   const res = await fetch(path, { method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'), headers: { 'content-type': 'application/json', 'x-mia-csrf': '1' }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin', signal: opts.signal, cache: opts.cache });
   const data = await res.json().catch(() => ({}));
@@ -12,7 +14,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   if (!res.ok) {
     const retryAfter = res.headers.get('retry-after');
     const retryAfterSeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined;
-    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`, retryAfterSeconds);
+    throw new ApiError(res.status, typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`,
+      retryAfterSeconds, typeof data?.code === 'string' ? data.code : undefined);
   }
   return data as T;
 }
@@ -40,7 +43,16 @@ export function connectStream() {
   es.addEventListener('resync', () => { streamState.lastEventAt = Date.now(); for (const t of TOPICS) handlers.forEach((h) => h(t, null)); });
 }
 export function disconnectStream() { es?.close(); es = null; streamState.connected = false; }
-export function useStream(fn: Handler) { const ref = useRef(fn); ref.current = fn; useEffect(() => { const h: Handler = (t, p) => ref.current(t, p); handlers.add(h); return () => { handlers.delete(h); }; }, []); }
+export function useStream(fn: Handler, enabled = true) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!enabled) return;
+    const handler: Handler = (topic, payload) => ref.current(topic, payload);
+    handlers.add(handler);
+    return () => { handlers.delete(handler); };
+  }, [enabled]);
+}
 
 /** A serial poll must recover from a stalled request rather than suppress all future refreshes. */
 const SERIAL_API_TIMEOUT_MS = 15_000;
@@ -124,7 +136,7 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
       timer.current = null;
       void load('auto');
     }, 600);
-  });
+  }, !!path && !!opts.topics?.length);
   return {
     data: opts.isolatePath && dataPath !== path ? null : data,
     error: opts.isolatePath && errorPath !== path ? null : error,

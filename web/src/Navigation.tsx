@@ -1,5 +1,5 @@
-import { NavLink, useLocation } from 'react-router-dom';
-import { ALL_PAGES, NAV_GROUPS, groupForPath } from './nav';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { ALL_PAGES, NAV_GROUPS, groupForPath, type NavPage } from './nav';
 import { Icon, type IconName } from './brand';
 
 const sectionIcons: Record<string, IconName> = { autopilot: 'compass', 'trader-joe': 'message', 'smart-portfolio': 'pie', settings: 'settings' };
@@ -7,13 +7,13 @@ const sectionIcons: Record<string, IconName> = { autopilot: 'compass', 'trader-j
 export function PrimaryNav({ collapsed = false, onToggleCollapse }: { collapsed?: boolean; onToggleCollapse?: () => void }) {
   const current = groupForPath(useLocation().pathname);
   return <nav className="mia-primary-nav" aria-label="Main">
-    {NAV_GROUPS.map((group) => <NavLink key={group.id} to={group.pages[0].to} end
+    {NAV_GROUPS.map((group) => <Link key={group.id} to={group.pages[0].to}
       title={collapsed ? group.label : undefined}
       className={current?.id === group.id ? 'active' : undefined}
       aria-current={current?.id === group.id ? 'page' : undefined}>
       <Icon name={sectionIcons[group.id] ?? 'compass'} size={17} />
       <span className="mia-nav-label">{group.label}</span>
-    </NavLink>)}
+    </Link>)}
     {onToggleCollapse && <button type="button" className="ghost mia-rail-toggle" onClick={onToggleCollapse}
       aria-pressed={collapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
@@ -27,11 +27,11 @@ export function PrimaryNav({ collapsed = false, onToggleCollapse }: { collapsed?
  * top-level destinations. Derived from the existing page catalogue: no
  * duplicate screen registrations or hidden workspaces.
  */
-export function GroupTabs() {
+export function GroupTabs({ pages = ALL_PAGES }: { pages?: readonly NavPage[] } = {}) {
   const loc = useLocation();
   const group = groupForPath(loc.pathname);
   if (!group) return null;
-  const tools = ALL_PAGES.filter((page) =>
+  const tools = pages.filter((page) =>
     !group.pages.some((primary) => primary.to === page.to) &&
     groupForPath(page.to)?.id === group.id,
   );

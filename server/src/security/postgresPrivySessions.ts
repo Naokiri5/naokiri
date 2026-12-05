@@ -6,7 +6,7 @@ import { AuthError, createSessionToken, SESSION_MS } from './authSession.js';
 import { reservePrivyAttempt, settlePrivyAttempt } from './postgresPrivyThrottle.js';
 import { isPrivyUserId, privyAppId, verifyPrivyProof, type PrivyLink } from './privyToken.js';
 
-const SESSION_TOKEN = /^[a-f0-9]{64}$/;
+export const SESSION_TOKEN = /^[a-f0-9]{64}$/;
 type PrivySessionState =
   | { linked: boolean; expiresAt: null }
   | { linked: true; expiresAt: number; remainingMs: number; ownerId: string; activeSessions: number };

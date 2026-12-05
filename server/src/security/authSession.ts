@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
+import { WORKSPACE_SESSION_MAX_MS } from '@mia/contracts/workspace-access';
 
 export class AuthError extends Error {
   constructor(message: string, public statusCode = 401) { super(message); }
 }
 
-export const SESSION_MS = 12 * 3600_000;
+export const SESSION_MS = WORKSPACE_SESSION_MAX_MS;
 export const createSessionToken = () => randomBytes(32).toString('hex');
 
 const SESSION_COOKIE = 'mia_session=';

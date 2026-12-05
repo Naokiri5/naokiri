@@ -11,7 +11,11 @@ export interface Segment { id: SegmentId; label: string; value: string; tone: To
 export interface ShellDto {
   mode: 'OBSERVE' | 'PAPER' | 'APPROVAL' | 'BOUNDED_LIVE'; display: string;
   control: { emergency: boolean; pausedNewOrders: boolean };
-  bot: { running: boolean; cycles: number; lastScanAt: number; lastTickerAt: number; lastError: string | null; lastMonitorAt?: number; monitorFailing?: boolean };
+  bot: {
+    running: boolean; cycles: number; lastScanAt: number; lastTickerAt: number; lastError: string | null;
+    lastMonitorAt?: number; monitorFailing?: boolean;
+    lanes?: Partial<Record<'scan' | 'protection', { completedAt: number }>>;
+  };
   account: { equity: number; dailyPnlPct: number; weeklyPnlPct: number; drawdownPct: number; openRiskPct: number; openCount: number; deposits: number; consecutiveLosses: number; marksMissing: number };
   policyAccepted: boolean;
   riskLimits: { dailyLossPct: number; weeklyLossPct: number; drawdownWarnPct: number; drawdownHaltPct: number; maxOpenRiskPct: number; maxConsecutiveLosses: number } | null;
