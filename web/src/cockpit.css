@@ -183,10 +183,10 @@
   isolation: isolate;
   border: 1px solid var(--line);
   border-radius: var(--mia-radius-card);
-  background: var(--panel2);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--mia-cream) 26%, var(--panel2)), var(--panel2));
   box-shadow: var(--mia-shadow);
 }
-.mia-autopilot-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mia-autopilot-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .mia-autopilot-portrait > div {
   position: absolute;
   inset: auto 0 0;
@@ -263,13 +263,13 @@
 .mia-mandate-form label { display: grid; gap: 5px; }
 .mia-mandate-form :is(input, select) { width: 100%; }
 .mia-session-hero { padding: clamp(16px, 2.1vw, 28px) clamp(12px, 2.4vw, 28px) 16px; }
-.mia-session-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.mia-session-main { display: grid; gap: 13px; }
 .mia-session-copy h2 { color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 7px; }
 .mia-session-title { font: italic 400 clamp(29px, 3.9vw, 51px) / 1.04 var(--mia-display); letter-spacing: -.025em; }
 .mia-session-hero[data-verdict='hold'] .mia-session-title { color: var(--warn); }
 .mia-session-hero[data-verdict='halt'] .mia-session-title { color: var(--down); }
 .mia-session-copy p { color: var(--muted); margin: 8px 0 0; font-size: 13px; max-width: 56ch; }
-.mia-session-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px 8px; flex-wrap: wrap; }
+.mia-session-actions { display: flex; align-items: center; gap: 7px 8px; flex-wrap: wrap; }
 .mia-session-actions > button, .mia-session-actions > a { display: inline-flex; gap: 6px; align-items: center; justify-content: center; min-height: 42px; }
 .mia-session-actions > button:disabled {
   background: var(--bg2);
@@ -445,15 +445,13 @@
 }
 @media (min-width: 761px) and (max-width: 1100px) {
   .shell.mia-operator-shell { --mia-rail-width: 148px; }
-  .mia-session-main { grid-template-columns: minmax(0, 1fr); }
-  .mia-session-actions { justify-content: start; }
   .shell .mia-account-summary > .stat:nth-child(3) { border-inline-start: 0; }
   .shell .mia-account-summary > .stat:nth-child(n + 3) { border-top: 1px solid var(--line); }
 }
 @media (max-width: 920px) {
   .mia-autopilot-lead { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'controls' 'timeline' 'portrait'; }
   .mia-autopilot-portrait { min-height: 190px; }
-  .mia-autopilot-portrait img { object-position: center 45%; }
+  .mia-autopilot-portrait img { object-fit: cover; object-position: center 45%; }
 }
 @media (max-width: 760px) {
   .shell.mia-operator-shell {
@@ -491,8 +489,8 @@
   .mia-notices { margin-bottom: 13px; }
   .mia-portfolio-grid, .mia-joe-layout { grid-template-columns: minmax(0, 1fr); }
   .mia-cockpit-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'chart' 'positions' 'research'; }
-  .mia-session-main { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .mia-session-actions { justify-content: start; gap: 4px 7px; }
+  .mia-session-main { gap: 9px; }
+  .mia-session-actions { gap: 4px 7px; }
   .mia-account-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .shell .mia-account-summary > .stat:nth-child(3) { border-inline-start: 0; }
   .shell .mia-account-summary > .stat:nth-child(n + 3) { border-top: 1px solid var(--line); }
