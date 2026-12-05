@@ -1,3 +1,5 @@
+import { researchEvidenceRemainingMs } from './researchEvidenceTime';
+
 /** Projection of the existing DEEP research status contract, never an executable book. */
 export interface OrderFlowSample {
   symbol: string;
@@ -28,27 +30,30 @@ export interface OrderFlowSkill {
   reasons: readonly string[];
   financialAuthority: false;
   integrity: { sourceDigest: string | null; coveredSeconds: number; finalizedSeconds: number };
+  microstructure?: {
+    scope: 'BOUNDED_USDM_RESEARCH_SAMPLE';
+    book: { bestBidFp: string; bestAskFp: string; spreadMilliBps: number; depthSourceAgeMs: number; sourceAgeMs: number };
+    tape: { startMs: number; endMs: number; durationMs: number; aggregatePrints: number;
+      buyBaseFp: string; sellBaseFp: string; deltaBaseFp: string; takerImbalanceBps: number } | null;
+    cvdDivergence: null;
+    restingAbsorptionRatio: null;
+    oiFlushPct: null;
+    unavailableReasons: readonly string[];
+  } | null;
   features: {
     sampleCvd: readonly { startMs: number; endMs: number; cumulativeDeltaFp: string }[] | null;
     valueArea: { lowPriceFp: string; highPriceFp: string } | null;
   } | null;
 }
 
-/** Conservative expiry from server clock and monotonic time since request was sent.
- * Network latency can shorten but never extend the server-reported validity. */
 export function orderFlowRemainingMs(sample: OrderFlowSample | null | undefined,
   symbol: string | null | undefined, serverAsOf: number | undefined, requestedAt: number | null,
   now: number, monotonicNow: number): number {
   if (!sample || sample.symbol !== symbol || sample.status !== 'OBSERVED' ||
       sample.source !== 'binance-usdm-public-stream-sample' || sample.tradingAuthority !== false ||
-      !sample.evidence || !sample.evidence.depth || !Number.isSafeInteger(sample.observedAt) ||
-      !Number.isSafeInteger(sample.expiresAt) || !Number.isSafeInteger(serverAsOf) ||
-      serverAsOf === undefined || serverAsOf < sample.observedAt || requestedAt === null ||
-      !Number.isFinite(requestedAt) || !Number.isFinite(monotonicNow) || monotonicNow < requestedAt ||
-      !Number.isSafeInteger(now) || now < sample.observedAt || sample.expiresAt - sample.observedAt > 3_000)
-    return 0;
-  return Math.max(0, Math.min(sample.expiresAt - now,
-    sample.expiresAt - serverAsOf - (monotonicNow - requestedAt)));
+      !sample.evidence || !sample.evidence.depth) return 0;
+  return researchEvidenceRemainingMs(sample.observedAt, sample.expiresAt, 3_000,
+    serverAsOf, requestedAt, now, monotonicNow);
 }
 
 /** Render the exact 1e9 fixed-point wire values without IEEE-754 coercion. */

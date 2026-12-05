@@ -5,6 +5,8 @@ import { fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample, type OrderFlowSkill } from '../orderFlowEvidence';
 import { Badge, Card, Empty, ErrorLine, Freshness } from '../ui';
+import type { SmcStructureSample } from '../smcStructureEvidence';
+import { SmcStructureTelemetry } from './SmcStructureTelemetry';
 import type { Mind } from './AutopilotSession';
 import { CandleChart, type MarketCandle, type MarketPriceLevel } from './Markets';
 
@@ -69,6 +71,7 @@ type DeepResult = {
     relativeWeights: { bullish: number; sideways: number; bearish: number };
   } | null;
   directionForecasts?: Partial<Record<Timeframe, DirectionForecast>>;
+  smcEvidence?: SmcStructureSample | null;
   plan: {
     direction: string;
     entryTrigger: string;
@@ -155,6 +158,11 @@ function OrderFlowEvidence({ sample, skill, symbol, serverAsOf, requestedAt }: {
   const evidence = remaining > 0 && (!skill || currentSkill) ? sample?.evidence : null;
   const sampleCvd = currentSkill?.features?.sampleCvd;
   const valueArea = currentSkill?.features?.valueArea;
+  const matchedMicrostructure = currentSkill?.microstructure;
+  const microstructure = matchedMicrostructure?.scope === 'BOUNDED_USDM_RESEARCH_SAMPLE' && matchedMicrostructure.book &&
+    Number.isSafeInteger(matchedMicrostructure.book.sourceAgeMs) &&
+    (!matchedMicrostructure.tape || (Number.isSafeInteger(matchedMicrostructure.tape.durationMs) &&
+      Number.isSafeInteger(matchedMicrostructure.tape.aggregatePrints))) ? matchedMicrostructure : null;
   const expired = matchingSkill?.status === 'STALE' ||
     (sample?.symbol === symbol && sample?.status === 'OBSERVED' && remaining <= 0);
   const status = currentSkill?.status === 'WARMING_UP' ? 'Incomplete sample' : evidence ? 'Observed sample' :
@@ -197,8 +205,14 @@ function OrderFlowEvidence({ sample, skill, symbol, serverAsOf, requestedAt }: {
             </table></div>
           </details> : <div className="hint">Footprint unavailable: {reasonText(evidence.flow.profileStatus)}. No partial levels are presented.</div>}
       </> : <div className="hint">No completely observed finalized trade seconds in this sample.</div>}
+      {microstructure && <dl className="mia-facts">
+        <dt>Observed best bid / ask</dt><dd>{formatFlowFixed(microstructure.book.bestBidFp)} / {formatFlowFixed(microstructure.book.bestAskFp)} USDT</dd>
+        <dt>Oldest source age at projection</dt><dd>{fmt.num(microstructure.book.sourceAgeMs, 0)} ms</dd>
+        <dt>Complete sampled trade tape</dt><dd>{microstructure.tape ? `${fmt.num(microstructure.tape.durationMs, 0)} ms · ${microstructure.tape.aggregatePrints} prints` : 'Unavailable'}</dd>
+      </dl>}
       <div className="hint">Observed {fmt.time(sample?.observedAt)} · Binance USD-M · Research only{currentSkill && ' · Abstains'}. No executable liquidity or trading approval.</div>
     </>}
+    <div className="hint">SMC confirmation unavailable: continuous CVD divergence, matched passive absorption and historical OI flush require additional verified data.</div>
   </div>;
 }
 
@@ -210,6 +224,8 @@ function FuturesResearch({ research, requestedAt }: { research: ResearchSnapshot
   const row = instruments ? selection : research.deep;
   const result = row?.result;
   const now = Date.now();
+  const instrument = row?.symbol ? `futures:binance-usdm:${row.symbol}` : null;
+  const matchesInstrument = !selection || selection.instrumentId === instrument;
   const matchesMarket = result?.market === 'CRYPTO_PERPETUAL_FUTURES' && result.symbol === row?.symbol && result.tradingAuthority === false;
   const stale = row?.stale || (result && (result.asOf > now || (result.plan && result.plan.expiresAt <= now)));
   let status = 'Awaiting a futures research snapshot.';
@@ -223,6 +239,10 @@ function FuturesResearch({ research, requestedAt }: { research: ResearchSnapshot
       </select>
     </label> : null}
     {result && matchesMarket && !stale && !row?.error ? <DeepEvidence result={result} /> : <Empty>{status}</Empty>}
+    <SmcStructureTelemetry sample={result && matchesMarket && matchesInstrument && !stale && !row?.error &&
+      result.source === 'binance-usdm-public-klines' ? result.smcEvidence : null}
+      instrument={instrument}
+      resultAsOf={result?.asOf ?? 0} serverAsOf={research.asOf} requestedAt={requestedAt} />
     <OrderFlowEvidence sample={row?.marketTruth} skill={row?.orderFlow} symbol={row?.symbol} serverAsOf={research.asOf} requestedAt={requestedAt} />
   </details>;
 }

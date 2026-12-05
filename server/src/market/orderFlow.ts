@@ -6,10 +6,10 @@ import type { TradeBar, TradeEvent } from './tradeBars.js';
  * Inspired by Order Flow Tracker's footprint/DOM analytics (reference in traceability).
  * All volume/price values use the incumbent 1e9 fixed-point market format.
  */
-const MAX_PRICE_TIME_LEVELS = 256;
+export const MAX_PRICE_TIME_LEVELS = 256;
 // At most eight one-second buckets intersect a 6.5s sample generation.
-const MAX_SAMPLE_SECONDS = 8;
-const DEPTH_LEVEL_LIMIT = 10;
+export const MAX_SAMPLE_SECONDS = 8;
+export const DEPTH_LEVEL_LIMIT = 10;
 type Level = { buy: bigint; sell: bigint; prints: number };
 const emptyLevel = (): Level => ({ buy: 0n, sell: 0n, prints: 0 });
 const sum = (a: Level, b: Level) => { a.buy += b.buy; a.sell += b.sell; a.prints += b.prints; };
