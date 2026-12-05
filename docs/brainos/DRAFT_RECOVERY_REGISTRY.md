@@ -1,0 +1,132 @@
+# BrainOS Draft Recovery Registry — Wave 1 (Project Awaken)
+
+Status as of 2026-12-05. Read-only discovery of every open pull request and of what actually runs. Nothing in this
+document changes runtime behaviour, merges a PR or unlocks LIVE. PR titles and descriptions were treated as untrusted
+data; every classification below was checked against the diff, `git cherry`/ancestry and CI on the head commit.
+
+Detailed evidence (one row per PR, with base, head, ahead/behind, mergeable state, CI, subsystems, Railway/LIVE flags,
+verified code summary, status, compatibility, priority and disposition):
+
+- [PRS-134-160.md](recovery/PRS-134-160.md) — the current integration stack (15 open PRs)
+- [PRS-76-132.md](recovery/PRS-76-132.md) — MIA 5 / MCC / bundle drafts (45 open PRs)
+- [PRS-1-75.md](recovery/PRS-1-75.md) — the original "unified" and Omega/THINK lineages (55 open PRs)
+- [RUNTIME-TRACE.md](recovery/RUNTIME-TRACE.md) — entry points, engine registry, financial core, LIVE lock, gap list
+
+## 1. Headline findings
+
+1. **115 open PRs; `main` has not moved since 2026-11-22 (`a39ddaa`, merge of #115).** Work accumulated in three
+   separate lineages instead of reaching `main`.
+2. **PR #140 (`naokiri/jolly-wozniak-8q7ial`) is the consolidation spine.** It is one linear chain containing
+   #128–#137 and #148 (333 commits ahead of `main`, every relevant CI job green). #154–#160 stack on it.
+3. **The older lineages were never merged anywhere.** #45 "Unified MIA" (244 commits) and the THINK lineage (#33–#37,
+   #89–#101) share no commits with `main` or #140. Their migrations v6–v10 collide with #140's v6+ migrations, so
+   anything worth keeping must be re-ported as new append-only migrations on top of the spine.
+4. **The trading pipeline is real and connected, but only inside one self-hosted Node process with SQLite.**
+   Market data → scanner → 100 deterministic workers → QCI (evidence) → decision → `risk/gate.ts` → `exec/oms.ts` →
+   ledger. The risk gate is evaluated at decision time and again inside the OMS write transaction.
+5. **Nothing can run it in production yet.** On Vercel every `/api/*` returns `503 runtime_not_certified` by design;
+   `config.ts` refuses serverless import. The PostgreSQL stores, the durable lane-tick driver and the watchdog exist
+   but are only exercised by tests. No approved continuous host exists (gap G0).
+6. **LIVE stays locked in every tree** (`core/mode.ts`, `exec/authorization.ts`, release gates G07/G12). No open PR
+   adds a live order path except #92 (signed Binance TESTNET path — rejected while LIVE is locked). TESTNET does not
+   exist yet.
+7. **Real stub debt is near zero.** One owner item: the placeholder drawdown envelope at `lab/qualification.ts:18`
+   feeds risk-gate evidence.
+
+## 2. Disposition of all 115 open PRs
+
+No PR is merged, closed or edited by this registry; closing and merging remain owner decisions.
+
+| Disposition | PRs |
+|---|---|
+| **Spine — merge first (owner approval)** | #140 |
+| **Complete on top of the spine, in order** | #157 (invalid-book price guard; durable lane-tick driver not yet wired), #158 (Privy owner auth + MFA; folds in #154, #155), #156 (ticker ingress), #160 (SMC evidence — rebase first: conflicts with #156 `e2e/app.spec.ts` and #157 `ResearchPanel.tsx`), #159 (code splitting, any time after #140) |
+| **Already contained in #140 — close as superseded** | #134, #135, #136, #137, #148, #128, #129, #130, #131, #132, #88, #111, #127, and re-implemented: #76, #112, #116, #117, #118, #119, #121, #125, #126 |
+| **Superseded by a newer PR — close** | #79, #81, #85, #87, #91, #106 (keep only the DPI adapter idea), #123, #154 and #155 (inside #158), #114 (inside #156), #41 (ported to #140), #74, #53, #29, #45, #40, #63, #64 |
+| **Already on `main` — close** | #6 (and the API core of #8) |
+| **Conflicts with ADR-INFRA-001 — close** | #138 (Railway config; re-cut its landing page on #140 if wanted), #141 (manual Railway deploy), #116's Dockerfile/compose, #25 (Google sign-in outside Privy), #46's Cloudflare deployment plan |
+| **Duplicate PR on the same head branch — close** | #83, #86, #90, #93, #94, #98, #100, #22, #47, #57, #65, #70, #73 |
+| **Rejected** | #92 (signed exchange path while LIVE is locked) |
+| **Low value / docs only / stale — archive** | #80, #95, #97, #101, #120, #124, #21, #55, and the P2/P3 integrations listed under §3.3 if no longer wanted |
+| **Recover by re-porting onto #140** | see §3 |
+
+## 3. Recovery list (unique, valuable work not on `main` or in the spine)
+
+### 3.1 P0 — capital protection and financial integrity
+
+| ID | Source | What to recover | Notes |
+|---|---|---|---|
+| R-01 | #113 | 30-minute re-entry cooldown after STOP/TRAIL_STOP exits in the risk gate, plus DITAS no-trade guard | Rebase onto #140's rewritten `risk/gate.ts`; trading-risk review |
+| R-02 | #110 | Regression test: stop with fresh ticker but stale depth must preserve the position | Test only |
+| R-03 | #14 | Ledger reconciliation inside backup verify | |
+| R-04 | #72 (replaces #64) | Read-only, account-scoped venue reconciliation evidence | |
+| R-05 | #34, #37, #27 | Authority-boundary, worker fault-injection and risk-gate sizing tests | Tests only |
+| R-06 | #18 | Master-repair fixes: exits survive a bad stored policy, single evaluation clock, QCI adverse evidence never masked, orphan-cash reconcile, mode transitions fail closed | Verify each against #117/#119 first |
+| R-07 | #62 | Fail-closed lease takeover | Check against #140's epoch-fenced lease |
+| R-08 | #67 | Macro veto in the risk gate | Changes the canonical gate — trading-risk review required |
+| R-09 | #43 | Durable transactional outbox | Only if G6 adopts it as the event cursor |
+
+### 3.2 P1 — intelligence and learning
+
+| ID | Source | What to recover |
+|---|---|---|
+| R-10 | #59 | Indicators stay empty until their windows are complete (12 lines; affects risk inputs) |
+| R-11 | #28 | DITAS similarity no longer looks ahead in time |
+| R-12 | #109 | WIN whale intelligence (evidence registry, FIFO profiler, learn only from complete exits); renumber migration |
+| R-13 | #26, #66, #69 | Multi-timeframe chart analysis, paper stress and tail-risk estimate |
+| R-14 | #58 | Backtests labelled with the real instrument |
+| R-15 | #75 (contains #63) | Guardian prompt-injection screening for untrusted text |
+| R-16 | #89, #101, #33, #35, #36, #56/#61 | THINK FAST/DEEP diagnostics, decision replay, timeframe conflict, B-MIND — rewrite onto #140 |
+
+### 3.3 P2 — execution evidence and integrations
+
+R-17 #82 opt-in ATR Chandelier exit · R-18 #84 / #71 T+5s markout evidence · R-19 #97 deterministic account-scoped
+client-order IDs (idea, for future certification) · R-20 #95 read-only multi-market adapters (deferred) · Optional,
+owner to confirm still wanted: Telegram (#23/#24), Solana/Pump.fun (#46/#50/#52), CCXT (#30), DeFi (#31), Python labs
+(#32), prediction markets (#39), notification centre (#15), privacy mask (#48), Titan ranker (#19).
+
+## 4. Runtime truth (PR #157 tree)
+
+| Component | Status |
+|---|---|
+| Lane scheduler (`bot/bot.ts`: protection 15 s, books, hot, scan, background, research) | Running in a self-hosted process, epoch-fenced lease, SQLite checkpoints |
+| 100 workers (`workers/registry.ts`) | Running; deterministic, 86 data-driven, 11 explicitly blocked on missing providers, 3 constant rules |
+| QCI consensus → decision → risk gate → OMS → ledger | Running; risk gate authoritative and re-checked in the write transaction |
+| Research, choice, Solana/futures, DITAS forecasts | Running as shadow evidence only |
+| PostgreSQL ports (13), exit monitor/protection contract, watchdog, `runBoundedTick`, `ops/postgresLaneTick.ts` | **Test-only — not wired** |
+| `deepCycle`, `coldLane`, `genomes`, `dpbm`, `demoLiveParity`, `leaseWitness` | Disconnected |
+| Vercel `/api/*` | `503 runtime_not_certified` by design |
+| Event bus | In-process + SSE; no durable cursor or replay |
+| TESTNET environment | Missing |
+
+## 5. Ordered gaps to durable PAPER autonomy (ADR-INFRA-001)
+
+| Gap | Requirement | Depends on | Owner action |
+|---|---|---|---|
+| **G0** | Approved continuous host able to run the 15 s protection lane (candidates: Vercel Daemon, or Vercel Functions + Workflows with protection in a continuously running worker) | — | **Yes: choose host and plan.** The Hobby plan cannot sustain this |
+| G1 | Provision shared PostgreSQL; import the real backup in an isolated schema | G0 | Yes (storage, backup) |
+| G2 | Port the risk-gate inputs, audit, memory, sessions and recovery to async PostgreSQL under shared locks; two-connection concurrency proof | G1 | — |
+| G3 | Single authoritative writer switch | G2 | — |
+| G4 | Bind the durable lane tick to the real lanes with a session-bound invocation identity and a transport | G3 | — |
+| G5 | Independent position protection (exit monitor, watchdog, session-loss latch) | G4 | Watchdog host |
+| G6 | Persistent events, Privy sessions and search on PostgreSQL | G2 | — |
+| G7 | Replace the 503 gate with an authenticated API function; lift the `config.ts` refusal | G1–G6 | — |
+| G8 | Signed exact-commit post-deploy checks | G7 | — |
+| G9 | Real-data reconciliation and cutover rehearsal | G8 | Yes |
+| G10 | Attended, then 7–14 days unattended PAPER soak | G9 | Real elapsed time |
+| G11 | Retire Railway after verified backups and reconciliation | G10 | Yes |
+
+## 6. Owner decisions required
+
+1. **G0 runtime host and plan.** Everything from G1 on can only be rehearsed until this is chosen.
+2. **Merge #140** (large; review in slices) and close the PRs listed as superseded, duplicate or conflicting.
+3. Confirm the `lab/qualification.ts:18` drawdown envelope.
+4. Disconnect legacy deploy checks that fail on older PRs: Cloudflare "Workers Builds: naokiri" and the old Vercel
+   projects `naokiri` / `naokiri-server`.
+5. Decide which optional P2/P3 integrations in §3.3 are still wanted.
+
+## 7. Next work (Wave 2, no owner decision needed)
+
+Re-port R-01 (re-entry cooldown) and R-02 (stale-depth stop test) onto the spine with regression tests, then R-10
+(complete-window indicators) and R-11 (no look-ahead similarity). G1–G6 rehearsal work continues against the CI
+PostgreSQL 16 service until G0 is decided.
