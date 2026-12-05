@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { canonical } from '../core/signing.js';
 import { sha256 } from '../core/util.js';
 import { readVerifiedWorkerContextSnapshot } from '../ditas/memory.js';
+import { readCapturedRecall } from '../ditas/recall.js';
 import { REGIMES } from '../regime/regime.js';
 import { verifiedConsensusObservation, type ConsensusRow } from './committedEvidence.js';
 import { CONSENSUS_VALIDITY_MS, ConsensusState, DomainEnum, EVIDENCE_SCHEMA_VERSION, EvidencePacket } from './schemas.js';
@@ -31,6 +32,7 @@ const Summary = z.object({
 const Context = z.object({ candidate: z.object({
   id: token, eventId: token, instrumentId: token, strategyId: token, strategyVersion: token, traceId: token,
   venue: z.string().min(1).max(32), createdAt: z.number().int().positive(), regime: z.unknown(),
+  interval: z.enum(['15m', '1h', '4h']),
 }) });
 const Regime = z.enum(REGIMES);
 const MAX_RECORD_LENGTH = 512 * 1024;
@@ -126,6 +128,11 @@ function consensusPerception(row: ConsensusRow, record: unknown) {
     compare(b.evidence[0].availableAt, a.evidence[0].availableAt) || compare(a.domain, b.domain) || compare(a.groupId, b.groupId));
   const opposingDomains = new Set(views.filter(group => group.opposition > 0).map(group => group.domain));
   const regime = Regime.safeParse(candidate.regime).data ?? 'UNKNOWN';
+  // Show only the recall frozen before this QCI run. Re-querying today's
+  // outcomes here would leak later information into the historical decision.
+  const recall = readCapturedRecall(snapshot?.recall, { asOf: capturedAt,
+    instrumentId: summary.instrument_id, strategyId: summary.strategy_id,
+    strategyVersion: summary.strategy_version, timeframe: candidate.interval, regime });
   const frame = {
     version: 'mia.qci.perception.v1' as const,
     instrumentId: summary.instrument_id, strategyId: summary.strategy_id, strategyVersion: summary.strategy_version,
@@ -135,6 +142,8 @@ function consensusPerception(row: ConsensusRow, record: unknown) {
     regime, unusualRegime: regime === 'UNKNOWN' || regime === 'HIGH_VOLATILITY',
     // A rule-based regime flag does not establish an empirical feature distribution.
     outOfDistribution: null,
+    recall,
+    recallUnavailableReason: recall ? null : snapshot?.recall == null ? 'NOT_CAPTURED' : 'CAPTURED_RECALL_UNVERIFIED',
     consensus: { state: summary.state, weightedSupport: summary.weighted_support, weightedOpposition: summary.weighted_opposition },
     domains: summary.domains.sort((a, b) => compare(a.domain, b.domain)),
     groups: views,

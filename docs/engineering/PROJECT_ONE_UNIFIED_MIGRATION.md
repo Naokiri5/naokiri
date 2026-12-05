@@ -134,6 +134,26 @@ The [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-02--qci-perception-
 The package adds P0 coverage in the existing lifecycle. Review the stacked draft against #161 before integration.
 DITAS recall, calibrated reasoning and REFLECT learning remain separate packages.
 
+**CORTEX-03 automatic recall (Codex, extending related PR #164 at `5348053`):** claims
+`ditas/recall.ts`, `ditas/memoryEvidence.ts`, bounded capture in `ditas/memory.ts`, the existing
+`qci/perception.ts` projection, focused tests and QA/traceability documentation. Existing scanner
+proposal capture will persist verified prior PAPER outcome references at its original cutoff.
+No new worker, schema, financial writer, risk permission, scheduler or deployment. F1/F2 and R1/R2
+remain with their owners. Implementation/review and exact-revision gates are in progress; HOLD.
+
+Implementation uses the existing automatic scanner and immutable decision snapshots. The two new
+test suites exercise canonical PAPER settlement/linking, later scanner capture, restart, cutoff,
+corruption, deterministic boundary ties and payload limits. The integrated focused run passed
+39 assertions, including perception and P0 inventory validation; the existing memory/authority
+review also passed. Independent review corrected regime binding and preserved the required QCI
+hash verifier, and reduced source payload processing to 1 MiB per capture. A synthetic corpus of
+100 snapshots (24.28 MB) produced 20 complete proposal transactions at median 15.34 ms, p95 18.76 ms,
+maximum 19.01 ms; each returned four compact episodes and explicit budget exclusions. These are
+local measurements, not a hosted REFLEX or trading-performance certificate. No dependencies or
+migrations changed; high-severity audit passed with one existing low `minimatch` advisory.
+Full exact-revision, current-#140 compatibility and GitHub check results belong in the PR before
+integration. Keep the draft unmerged while those or its prerequisite stack remain incomplete.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

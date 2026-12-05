@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSession } from '../src/api/auth.js';
-import { get, J } from '../src/db/db.js';
-import { recordOpportunity } from '../src/ditas/memory.js';
+import { get, J, run } from '../src/db/db.js';
+import { sha256 } from '../src/core/util.js';
+import { recordOpportunity, verifyWorkerContextSnapshot } from '../src/ditas/memory.js';
 import { buildApp } from '../src/index.js';
 import { buildContext } from '../src/market/scanner.js';
 import { workerContextHash } from '../src/market/workerContext.js';
@@ -228,5 +229,31 @@ describe('CORTEX-02 perception', () => {
       expect(rowFor(row.id).record).toBe(row.record);
       expect(committedConsensus(row.id, CUTOFF, receipt)).toEqual(before);
     } finally { await app.close(); }
+  });
+
+  it('distinguishes absent historical recall from invalid captured memory without recomputing it', () => {
+    const ctx = capturedContext();
+    // The authorization verifier still requires an explicit, matching QCI hash.
+    expect(verifyWorkerContextSnapshot(ctx.memorySnapshotId, ctx.candidate.instrumentId,
+      undefined as unknown as string)).toBe(false);
+    expect(verifyWorkerContextSnapshot(ctx.memorySnapshotId, ctx.candidate.instrumentId, workerContextHash(ctx))).toBe(true);
+    const original = get<{ payload: string }>('SELECT payload FROM ditas_snapshots WHERE id=?', ctx.memorySnapshotId)!;
+    for (const kind of ['legacy', 'altered'] as const) {
+      const payload = JSON.parse(original.payload);
+      if (kind === 'legacy') delete payload.recall;
+      else payload.recall.recallHash = 'f'.repeat(64);
+      // Valid snapshot bytes alone must not turn malformed recall into verified memory.
+      const bytes = J(payload), hash = sha256(bytes), snapshotId = 'snap_' + hash;
+      run('INSERT INTO ditas_snapshots(id,created_at,instrument,payload,hash) VALUES (?,?,?,?,?)',
+        snapshotId, CAPTURED_AT, ctx.candidate.instrumentId, bytes, hash);
+      const historical = { ...ctx, memorySnapshotId: snapshotId };
+      const { row, receipt } = store(historical, 'qci-recall-' + kind, sample(historical));
+      const before = committedConsensus(row.id, CUTOFF, receipt);
+      expect(before).not.toBeNull();
+      expect(project(row)).toMatchObject({ status: 'READY', tradingAuthority: false,
+        frame: { recall: null, recallUnavailableReason: kind === 'legacy' ? 'NOT_CAPTURED' : 'CAPTURED_RECALL_UNVERIFIED' } });
+      expect(get<{ payload: string }>('SELECT payload FROM ditas_snapshots WHERE id=?', snapshotId)!.payload).toBe(bytes);
+      expect(committedConsensus(row.id, CUTOFF, receipt)).toEqual(before);
+    }
   });
 });
