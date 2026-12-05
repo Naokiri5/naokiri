@@ -2,3 +2,14 @@
 # (also present in the canonical knownQuotes set and existing quote/RPC tests).
 # This fingerprint is only the exact public-address test fixture in fb68489.
 fb68489d8ce58d2a9901081710f48ea269b45a0d:server/test/fast-bundle-rehearsal.test.ts:generic-api-key:8
+
+# Reviewed false positives: settings-row NAMES matched as `key = '...'` (privy_mfa_v1, privy_mfa_enroll_v1,
+# privy_mfa_throttle_v1), not credentials. Exact fingerprints for the owner MFA commits 4ef41a3 and 7de58c0 only.
+7de58c0adc818fcffb68ad8caefa4cb70f0b8f74:server/test/postgres-privy-sessions.test.ts:generic-api-key:421
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:server/test/postgres-distributed.test.ts:generic-api-key:153
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:server/src/security/postgresPrivyThrottle.ts:generic-api-key:12
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:scripts/privy-wallet-preview-grants.sql:generic-api-key:26
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:scripts/privy-wallet-production-grants.sql:generic-api-key:28
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:scripts/privy-one-preview-grants.sql:generic-api-key:26
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:server/test/postgres-privy-sessions.test.ts:generic-api-key:342
+4ef41a381957e3bc9d128f5a3167faab1a20de8a:server/src/security/postgresPrivyMfa.ts:generic-api-key:31
