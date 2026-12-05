@@ -6,6 +6,7 @@ import type { WorkerContext } from '../src/workers/types.js';
 import { freshDb, synthCandles } from './helpers.js';
 import { run, get, J } from '../src/db/db.js';
 import { strategyStats } from '../src/lab/lab.js';
+import { similarEnvironments } from '../src/ditas/service.js';
 
 const H = 3_600_000, T = 400 * H;
 function context(): WorkerContext {
@@ -50,6 +51,29 @@ describe('market DNA', () => {
     const f = fingerprint(context());
     expect(compareFingerprints(f, { ...f, timeframe: '4h' }).similarity).toBeNull();
     expect(compareFingerprints(f, { ...f, version: 'future' as any }).similarity).toBeNull();
+  });
+});
+
+// Recovered from PR #28: similar-environment search never looks ahead of the anchor event.
+describe('similar environments (no look-ahead)', () => {
+  beforeEach(() => freshDb());
+  const insert = (id: string, createdAt: number, asOf: unknown) => {
+    const fp = { ...fingerprint(context()), asOf };
+    run('INSERT INTO ditas_snapshots (id,created_at,instrument,payload,hash) VALUES (?,?,?,?,?)', `snap_${id}`, createdAt, fp.instrumentId, J({ fingerprint: fp }), 'h');
+    run('INSERT INTO ditas_events (id,dedupe_key,created_at,kind,instrument,snapshot_id,payload,prev_hash,hash) VALUES (?,?,?,?,?,?,?,?,?)', id, id, createdAt, 'OPPORTUNITY', fp.instrumentId, `snap_${id}`, '{}', 'p', 'h');
+  };
+  it('uses only earlier-sequenced events whose fingerprints were captured no later than the anchor', () => {
+    insert('earlier', T - 60_000, T - 60_000);
+    insert('stamped_later', T, T + 60_000);   // recorded before the anchor but captured after it
+    insert('anchor', T, T);
+    insert('same_ms_after', T, T);            // same millisecond, recorded after the anchor
+    insert('bad_asof', T - 1, 'not-a-time');
+    expect(similarEnvironments('anchor').map((r) => r.eventId)).toEqual(['earlier']);
+  });
+  it('returns nothing when the anchor fingerprint post-dates its own event', () => {
+    insert('earlier', T - 60_000, T - 60_000);
+    insert('anchor', T, T + 1);
+    expect(similarEnvironments('anchor')).toEqual([]);
   });
 });
 

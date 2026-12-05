@@ -30,6 +30,7 @@ import { acquireOrRenewLease, type LeaseFence } from '../src/ops/lease.js';
 import { readiness } from '../src/ops/readiness.js';
 import { config } from '../src/config.js';
 import { evaluateRisk } from '../src/risk/gate.js';
+import { sourceSequences } from '../src/fabric/sequence.js';
 
 function report(id: string, last: number, over: Partial<DecisionReport> = {}): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
@@ -743,6 +744,31 @@ describe('Order-book freshness and fill accounting', () => {
     monitorPositions();
     expect(openPositions()).toHaveLength(0);
     expect(reconcile().ok).toBe(true);
+  });
+  // SYNAPSE V2: a source gap that opens after the decision blocks the entry at execution, never the protection path.
+  it('refuses an approved entry at execution when the venue stream gap opened after the decision', () => {
+    const venue = market.instruments.get(id)!.venue; const stream = { providerId: venue, streamId: market.instruments.get(id)!.symbol };
+    try {
+      sourceSequences.observe(stream, '10'); sourceSequences.observe(stream, '14');
+      const result = submitFixtureEntry(report(id, last), 'bot');
+      expect(result).toMatchObject({ ok: false });
+      expect(result.reason).toMatch(/^LAST_MOMENT_RISK_DENY: .*SOURCE_SEQUENCE_GAP/);
+      expect(openPositions()).toHaveLength(0);
+      expect(all('SELECT id FROM fills')).toHaveLength(0);
+      expect(accountState().cash).toBe(10_000);
+    } finally { sourceSequences.reset(); }
+  });
+  it('still fires the protective stop while the venue stream has an open gap', () => {
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
+    const venue = market.instruments.get(id)!.venue; const stream = { providerId: venue, streamId: market.instruments.get(id)!.symbol };
+    try {
+      sourceSequences.observe(stream, '1'); sourceSequences.observe(stream, '9');
+      expect(sourceSequences.openGaps(venue)).toHaveLength(1);
+      setBook(id, last * 0.96); setTicker(last * 0.96);
+      monitorPositions();
+      expect(openPositions()).toHaveLength(0);
+      expect(reconcile().ok).toBe(true);
+    } finally { sourceSequences.reset(); }
   });
   it.each([
     ['monitor.preTx', 'EXIT_STOP'],

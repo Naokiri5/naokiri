@@ -70,8 +70,8 @@ No PR is merged, closed or edited by this registry; closing and merging remain o
 
 | ID | Source | What to recover |
 |---|---|---|
-| R-10 | #59 | Indicators stay empty until their windows are complete (12 lines; affects risk inputs) |
-| R-11 | #28 | DITAS similarity no longer looks ahead in time |
+| R-10 | #59 | Indicators stay empty until their windows are complete — **done in Wave 2** (`features/indicators.ts`, `features.test.ts`) |
+| R-11 | #28 | DITAS similarity no longer looks ahead in time — **done in Wave 2** (`ditas/service.ts`, `ditas-market.test.ts`); #28's twin-ladder edit was malformed and is not ported |
 | R-12 | #109 | WIN whale intelligence (evidence registry, FIFO profiler, learn only from complete exits); renumber migration |
 | R-13 | #26, #66, #69 | Multi-timeframe chart analysis, paper stress and tail-risk estimate |
 | R-14 | #58 | Backtests labelled with the real instrument |
@@ -128,6 +128,6 @@ owner to confirm still wanted: Telegram (#23/#24), Solana/Pump.fun (#46/#50/#52)
 
 ## 7. Next work (Wave 2, no owner decision needed)
 
-R-02 is done. Next: R-10
-(complete-window indicators) and R-11 (no look-ahead similarity). G1–G6 rehearsal work continues against the CI
-PostgreSQL 16 service until G0 is decided.
+Done: R-02, R-10, R-11, and the SYNAPSE V2 foundation (`SYNAPSE_V2.md`). Next: R-03 (ledger reconciliation inside
+backup verify), R-05 (authority-boundary, worker fault-injection and sizing tests), then R-06 item by item. G1–G6
+rehearsal work continues against the CI PostgreSQL 16 service until the Vercel Daemon host (G0) is provisioned.
