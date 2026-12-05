@@ -88,6 +88,32 @@ describe('PostgreSQL Privy session rehearsal', () => {
     expect((await rows()).map(row => row.token_hash)).toEqual(before);
   });
 
+  it('counts live owner sessions and signs out every other session only from a live session', async () => {
+    const first = await sessions.signIn(await proof(), client);
+    const second = await sessions.signIn(await proof(), client);
+    try {
+      expect(await sessions.sessionState(second)).toMatchObject({ activeSessions: expect.any(Number) });
+      const before = (await sessions.sessionState(second) as { activeSessions: number }).activeSessions;
+      expect(before).toBeGreaterThanOrEqual(2);
+      // A malformed, unknown or missing token cannot evict anyone.
+      for (const token of [undefined, 'nope', 'f'.repeat(64)])
+        await expect(sessions.revokeOtherSessions(token)).rejects.toMatchObject({ statusCode: 401 });
+      expect((await sessions.sessionState(second) as { activeSessions: number }).activeSessions).toBe(before);
+
+      expect(await sessions.revokeOtherSessions(second)).toBeGreaterThanOrEqual(1);
+      expect(await sessions.activeSessionExpiry(first)).toBeNull();
+      expect(await sessions.sessionState(second)).toMatchObject({ activeSessions: 1 });
+      // The ended session can no longer evict the survivor.
+      await expect(sessions.revokeOtherSessions(first)).rejects.toMatchObject({ statusCode: 401 });
+      expect(await sessions.activeSessionExpiry(second)).toBeGreaterThan(Date.now());
+    } finally {
+      await sessions.logout(first);
+      await sessions.logout(second);
+      // Leave the sign-in admission budget as later tests expect it.
+      await query(`DELETE FROM "${schema}".settings WHERE key='privy_auth_throttle_v1'`);
+    }
+  });
+
   it('refuses foreign proofs and an absent or malformed owner binding without writing sessions', async () => {
     const before = await rows();
     const foreign = await proof(stranger);

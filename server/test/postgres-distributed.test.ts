@@ -137,6 +137,12 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       await b(`UPDATE ${preview}.audit_log SET action='fixture'`);
       expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.login');
       await expect(b(`DELETE FROM ${preview}.audit_log`)).rejects.toMatchObject({ code: '42501' });
+      // Security Center session controls work under the restricted grants: count and sign out other sessions.
+      const other = await sessions.signIn(signed, '192.0.2.16');
+      expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 2 });
+      expect(await sessions.revokeOtherSessions(token)).toBe(1);
+      expect(await sessions.sessionState(other)).toEqual({ linked: true, expiresAt: null });
+      expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 1 });
       await sessions.logout(token);
       expect(await sessions.sessionState(token)).toEqual({ linked: true, expiresAt: null });
     } finally {

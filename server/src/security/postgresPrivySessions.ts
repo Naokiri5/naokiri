@@ -9,7 +9,7 @@ import { isPrivyUserId, privyAppId, verifyPrivyProof, type PrivyLink } from './p
 const SESSION_TOKEN = /^[a-f0-9]{64}$/;
 type PrivySessionState =
   | { linked: boolean; expiresAt: null }
-  | { linked: true; expiresAt: number; remainingMs: number; ownerId: string };
+  | { linked: true; expiresAt: number; remainingMs: number; ownerId: string; activeSessions: number };
 
 /** Scope opaque tokens to one provider app and binding, separate from imported SQLite hashes. */
 const sessionHash = (appId: string, owner: PrivyLink, token: string) =>
@@ -92,10 +92,30 @@ export class PostgresPrivySessions {
       const row = (await query('SELECT expires_at::text FROM sessions WHERE token_hash=$1', [sessionHash(appId, owner, token)]))[0];
       if (!row) return { linked: true, expiresAt: null };
       const expiresAt = postgresInteger(row.expires_at);
-      const remainingMs = expiresAt - await postgresClock(query);
-      return remainingMs > 0
-        ? { linked: true, expiresAt, remainingMs, ownerId: owner.userId }
-        : { linked: true, expiresAt: null };
+      const now = await postgresClock(query);
+      const remainingMs = expiresAt - now;
+      if (remainingMs <= 0) return { linked: true, expiresAt: null };
+      // MIA has one owner, so every unexpired session row belongs to that owner.
+      const active = (await query('SELECT count(*)::text AS n FROM sessions WHERE expires_at > $1', [now]))[0];
+      return { linked: true, expiresAt, remainingMs, ownerId: owner.userId, activeSessions: postgresInteger(active.n) };
+    });
+  }
+
+  /**
+   * Ends every owner session except the caller's live one. Refuses (401) unless the caller's session is still active,
+   * so a stolen-but-expired token cannot evict the owner. Returns how many sessions were ended.
+   */
+  async revokeOtherSessions(token?: string): Promise<number> {
+    const appId = privyAppId();
+    if (!appId || !token || !SESSION_TOKEN.test(token)) throw new AuthError('An active MIA owner session is required.');
+    return this.db.transaction(async query => {
+      const owner = await readOwner(query, true, this.expectedOwner);
+      if (!owner) throw new AuthError('An active MIA owner session is required.');
+      const current = sessionHash(appId, owner, token);
+      const now = await postgresClock(query);
+      const live = await query('SELECT token_hash FROM sessions WHERE token_hash=$1 AND expires_at > $2', [current, now]);
+      if (live.length !== 1) throw new AuthError('An active MIA owner session is required.');
+      return (await query('DELETE FROM sessions WHERE token_hash <> $1 RETURNING token_hash', [current])).length;
     });
   }
 

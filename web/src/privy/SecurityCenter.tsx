@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { usePrivy } from '@privy-io/react-auth';
+import { api } from '../api';
 import { CAPABILITIES, IDENTITY_ONLY_RUNTIME, canAccess, mayBeginLink, type AuthState, type Capability } from '../auth/access';
 import { ConnectedWallets } from './WalletLogin';
 
@@ -32,7 +34,30 @@ function minutes(ms?: number) {
  * Wallet Nexus V2 Security Center for the identity-only deployment. It reports what the owner session can do and
  * what remains locked. Account linking and MFA enrollment stay disabled until the server verifies MFA.
  */
-export function SecurityCenter({ auth, sessionRemainingMs }: { auth: AuthState; sessionRemainingMs?: number }) {
+function OtherSessions({ activeSessions, onChanged }: { activeSessions?: number; onChanged?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const others = activeSessions === undefined ? undefined : Math.max(0, activeSessions - 1);
+  const revoke = async () => {
+    setBusy(true); setMessage('');
+    try {
+      const { revoked } = await api<{ revoked: number }>('/api/auth/sessions/revoke-others', { body: {} });
+      setMessage(revoked === 1 ? 'Signed out 1 other session.' : `Signed out ${revoked} other sessions.`);
+      onChanged?.();
+    } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'Could not sign out other sessions.'); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <div className="row"><strong>Other active sessions</strong><span>{others === undefined ? 'unknown' : String(others)}</span></div>
+    <button type="button" className="ghost" onClick={() => void revoke()} disabled={busy || !others}>
+      {busy ? 'Signing out other sessions…' : 'Sign out other sessions'}</button>
+    {message && <span className="hint" role="status">{message}</span>}
+  </>;
+}
+
+export function SecurityCenter({ auth, sessionRemainingMs, activeSessions, onSessionsChanged }: {
+  auth: AuthState; sessionRemainingMs?: number; activeSessions?: number; onSessionsChanged?: () => void;
+}) {
   const { ready, authenticated, user } = usePrivy();
   const matches = auth.kind === 'authenticated' && authenticated && user?.id === auth.ownerId;
   const methods = matches ? linkedSignInMethods(user?.linkedAccounts ?? []) : [];
@@ -43,6 +68,7 @@ export function SecurityCenter({ auth, sessionRemainingMs }: { auth: AuthState; 
       <div className="row"><strong>Owner identity</strong><span>{auth.kind === 'authenticated' ? 'Verified by MIA' : 'Not verified'}</span></div>
       <div className="row"><strong>Session expires in</strong><span>{minutes(sessionRemainingMs)}</span></div>
       <div className="row"><strong>Server MFA check</strong><span>{mfaVerified ? 'Verified' : 'Not verified this session'}</span></div>
+      {auth.kind === 'authenticated' && <OtherSessions activeSessions={activeSessions} onChanged={onSessionsChanged} />}
     </div></section>
 
     <section className="card"><div className="hd"><h2>Sign-in methods</h2></div><div className="bd col">

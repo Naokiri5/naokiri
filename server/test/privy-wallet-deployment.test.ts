@@ -103,4 +103,16 @@ describe('wallet sign-in deployment selection', () => {
     expect((await login({ origin: SITE }))?.status).toBe(403);
     expect(open).not.toHaveBeenCalled();
   });
+
+  it('requires same-origin CSRF before signing out other sessions', async () => {
+    stub(production);
+    const open = vi.fn();
+    const revoke = (headers: Record<string, string>) => handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others', {
+      method: 'POST', headers: { cookie: 'mia_session=' + 'a'.repeat(64), ...headers },
+    }), open as never);
+    expect((await revoke({ origin: 'https://evil.example', 'x-mia-csrf': '1' }))?.status).toBe(403);
+    expect((await revoke({ origin: SITE }))?.status).toBe(403);
+    expect(await handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others'), open as never)).toBeUndefined();
+    expect(open).not.toHaveBeenCalled();
+  });
 });

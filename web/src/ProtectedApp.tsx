@@ -21,7 +21,7 @@ import './cockpit.css';
 
 type AuthReply = {
   mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
-  stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number;
+  stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number; activeSessions?: number;
 };
 type AuthState = AuthReply & { sessionDeadline?: number };
 export default function ProtectedApp() {
@@ -106,11 +106,13 @@ function PrivyOwnerApp({ auth, load }: { auth: AuthState; load: () => Promise<vo
     await load();
   };
   return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId}
+    activeSessions={Number.isSafeInteger(auth.activeSessions) ? auth.activeSessions : undefined} onSessionsChanged={() => void load()}
     sessionRemainingMs={auth.sessionDeadline === undefined ? undefined : Math.max(0, auth.sessionDeadline - performance.now())} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
 }
 
-function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs }: {
+function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs, activeSessions, onSessionsChanged }: {
   onLogout: () => Promise<void>; ownerId?: string; sessionRemainingMs?: number;
+  activeSessions?: number; onSessionsChanged?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,7 +124,8 @@ function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs }: {
   };
   return <WalletAccess title="Signed in to MIA">
     <p>Your MIA owner session is active. The dashboard and trading services are locked.</p>
-    {ownerId ? <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }} sessionRemainingMs={sessionRemainingMs} />
+    {ownerId ? <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }} sessionRemainingMs={sessionRemainingMs}
+      activeSessions={activeSessions} onSessionsChanged={onSessionsChanged} />
       : <p className="hint">Linked accounts appear on the canonical MIA domain.</p>}
     <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>
     {error && <div className="banner stale" role="alert">{error}</div>}

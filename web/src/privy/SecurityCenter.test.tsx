@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SecurityCenter, linkedSignInMethods } from './SecurityCenter';
 
 vi.mock('@privy-io/react-auth', () => ({ usePrivy: vi.fn() }));
+vi.mock('../api', () => ({ api: vi.fn() }));
 
 const ownerId = 'did:privy:test_owner_01';
 const accounts = [
@@ -12,11 +13,11 @@ const accounts = [
   { type: 'wallet', chainType: 'ethereum', walletClientType: 'metamask', address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' },
 ];
 
-function render(sdkId: string) {
+function render(sdkId: string, activeSessions?: number) {
   vi.mocked(usePrivy).mockReturnValue({
     ready: true, authenticated: true, user: { id: sdkId, linkedAccounts: accounts, mfaMethods: [] },
   } as unknown as ReturnType<typeof usePrivy>);
-  return renderToStaticMarkup(<SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }} sessionRemainingMs={30 * 60_000} />);
+  return renderToStaticMarkup(<SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }} sessionRemainingMs={30 * 60_000} activeSessions={activeSessions} />);
 }
 
 describe('Security Center', () => {
@@ -41,6 +42,13 @@ describe('Security Center', () => {
 
   it('keeps account linking disabled without a server-verified MFA session', () => {
     expect(render(ownerId)).toMatch(/<button[^>]*disabled=""[^>]*>Link Google or email<\/button>/);
+  });
+
+  it('offers to sign out other sessions only when another session is active', () => {
+    expect(render(ownerId, 3)).toMatch(/<button[^>]*>Sign out other sessions<\/button>/);
+    expect(render(ownerId, 3)).not.toMatch(/<button[^>]*disabled=""[^>]*>Sign out other sessions/);
+    expect(render(ownerId, 1)).toMatch(/<button[^>]*disabled=""[^>]*>Sign out other sessions/);
+    expect(render(ownerId)).toMatch(/<button[^>]*disabled=""[^>]*>Sign out other sessions/);
   });
 
   it('ignores malformed linked-account metadata', () => {

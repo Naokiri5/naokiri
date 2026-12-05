@@ -38,10 +38,11 @@ test('ignored builds use only the verified documentation-only preview helper', (
   assert.match(config.ignoreCommand, /exit 1/);
 });
 
-test('only the five exact identity routes precede the API fallback', () => {
-  const [authState, authConfig, authLogin, authLogout, authHealth, api, spa, ...rest] = config.rewrites;
-  assert.deepEqual([authState, authConfig, authLogin, authLogout, authHealth],
-    ['/api/auth/state', '/api/auth/privy/config', '/api/auth/privy/login', '/api/auth/logout', '/api/auth/health']
+test('only the six exact identity routes precede the API fallback', () => {
+  const [authState, authConfig, authLogin, authLogout, authHealth, authRevoke, api, spa, ...rest] = config.rewrites;
+  assert.deepEqual([authState, authConfig, authLogin, authLogout, authHealth, authRevoke],
+    ['/api/auth/state', '/api/auth/privy/config', '/api/auth/privy/login', '/api/auth/logout', '/api/auth/health',
+      '/api/auth/sessions/revoke-others']
       .map(source => ({ source, destination: '/api/auth-gateway' })));
   assert.deepEqual(api, { source: '/api/:path*', destination: '/api/runtime-gate' });
   assert.equal(spa.destination, '/index.html');
@@ -52,7 +53,7 @@ test('only the five exact identity routes precede the API fallback', () => {
   // `/api` alone is safe only because the API rewrite is first and `:path*` accepts zero segments (queries are ignored).
   const apiPattern = /^\/api(?:\/.*)?$/;
   for (const path of ['/api', '/api/', '/api/a/b']) assert.ok(apiPattern.test(path), path);
-  assert.equal(config.rewrites.indexOf(api), 5);
+  assert.equal(config.rewrites.indexOf(api), 6);
   const apiHeaders = config.headers.find((entry) => entry.source === '/api/(.*)').headers;
   assert.ok(apiHeaders.some(({ key, value }) => key === 'Cache-Control' && /no-store/.test(value)));
 });

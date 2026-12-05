@@ -17,6 +17,7 @@ export function _resetAuthHealthCache() { healthCache = null; }
 const ROUTES = new Map([
   ['/api/auth/state', 'GET'], ['/api/auth/privy/config', 'GET'],
   ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'], ['/api/auth/health', 'GET'],
+  ['/api/auth/sessions/revoke-others', 'POST'],
 ]);
 
 /**
@@ -68,7 +69,7 @@ export function walletDeployment(origin: URL): WalletDeployment | null {
   return { owner, connectionString: credentials.href, schema: target.schema, applicationName: target.applicationName };
 }
 
-type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout'>;
+type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout' | 'revokeOtherSessions'>;
 type WithSessions = <T>(config: WalletDeployment, work: (sessions: WalletSessions) => Promise<T>) => Promise<T>;
 
 const withWalletSessions: WithSessions = async ({ owner, connectionString, schema, applicationName }, work) => {
@@ -153,6 +154,10 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
       const session = await withSessions(config, sessions => sessions.signIn(accessToken, ip));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(session, true) });
     }
+    if (url.pathname === '/api/auth/sessions/revoke-others') {
+      const revoked = await withSessions(config, sessions => sessions.revokeOtherSessions(token));
+      return json({ ok: true, revoked });
+    }
     if (url.pathname === '/api/auth/logout') {
       await withSessions(config, sessions => sessions.logout(token));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(undefined, true) });
@@ -163,7 +168,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     return json(url.pathname === '/api/auth/privy/config' ? privy : {
       mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
       ...(state.expiresAt !== null ? {
-        sessionTtlMs: state.remainingMs,
+        sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.
         ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
       } : {}),

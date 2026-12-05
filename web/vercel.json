@@ -27,6 +27,10 @@
       "destination": "/api/auth-gateway"
     },
     {
+      "source": "/api/auth/sessions/revoke-others",
+      "destination": "/api/auth-gateway"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/runtime-gate"
     },
