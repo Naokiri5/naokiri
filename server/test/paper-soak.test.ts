@@ -244,9 +244,9 @@ describe('fenced PAPER soak observation writer', () => {
   it.each<{ mismatch: string; change: (event: FabricEvent) => void }>([
     { mismatch: 'a different policy version', change: event => { event.policyVersion = 999; } },
     { mismatch: 'no policy version', change: event => { delete event.policyVersion; } },
-    { mismatch: 'a strategy version outside the opening mandate', change: event => { event.strategyVersion = '9.0.0'; } },
+    { mismatch: 'an unapproved strategy version', change: event => { event.strategyVersion = '9.0.0'; } },
     { mismatch: 'no strategy version', change: event => { delete event.strategyVersion; } },
-    { mismatch: 'a strategy ID different from the position', change: event => { event.payload.strategy = 'donchian_breakout'; } },
+    { mismatch: 'a mismatched strategy ID', change: event => { event.payload.strategy = 'donchian_breakout'; } },
   ])('excludes BUY evidence with $mismatch from the closed-trade cohort', ({ change }) => {
     settledSessionTrade();
     rewriteFixtureFillEvidence('BUY', change);
