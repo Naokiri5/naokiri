@@ -187,6 +187,14 @@ The existing owner remains bound. The protected preview keeps its own role and d
 Google and email account linking need provider-enforced step-up or a supported server-mediated ceremony. The
 owner must complete the wallet, linked-provider and authenticator checks before this draft is promoted.
 
+**AEGIS Omega automatic defense.** Codex owns the changes stacked on #158 for controls 003/019,
+038/044 and 056/092. The identity gateway bounds body reads and protects its database connection budget.
+The owner interface hides wallet details on a throttled check and revalidates once. The root build blocks
+credential matches in both generated output directories. DITAS excludes invalid outcomes and denies new PAPER
+exposure on invalid hash-check evidence through the existing risk gate. The background check and protective
+exit path handle recovery. Hosted release verification and the requirements for an independent REFLEX worker
+remain with the existing Vercel cutover gates.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below

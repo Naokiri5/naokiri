@@ -10,6 +10,13 @@ const production = {
 };
 const stub = (env: Record<string, string>) => { for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v); };
 const at = (origin: string) => walletDeployment(new URL(origin + '/api/auth/state'));
+const mutationHeaders = { origin: SITE, 'x-mia-csrf': '1', 'content-type': 'application/json', 'x-vercel-forwarded-for': '192.0.2.10' };
+const cookie = 'mia_session=' + 'a'.repeat(64);
+
+function streamedLogin(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+  const init: RequestInit & { duplex: 'half' } = { method: 'POST', headers: mutationHeaders, body, signal, duplex: 'half' };
+  return new Request(SITE + '/api/auth/privy/login', init);
+}
 
 describe('wallet sign-in deployment selection', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -124,5 +131,129 @@ describe('wallet sign-in deployment selection', () => {
     expect((await revoke({ origin: SITE }))?.status).toBe(403);
     expect(await handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others'), open as never)).toBeUndefined();
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe('wallet gateway resource limits', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+  it('processes a complete, bounded JSON body and issues the normal session cookie', async () => {
+    stub(production);
+    const accessToken = 'f'.repeat(40);
+    const signIn = vi.fn(async () => 'a'.repeat(64));
+    const open = vi.fn(async (_config: unknown, work: (s: unknown) => Promise<unknown>) => work({ signIn }));
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"accessToken":'));
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(accessToken) + '}'));
+      controller.close();
+    } });
+    const response = await handlePrivyWalletPreview(streamedLogin(stream), open as never);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('set-cookie')).toContain(cookie);
+    expect(signIn).toHaveBeenCalledExactlyOnceWith(accessToken, '192.0.2.10');
+  });
+
+  it('rejects an oversized body before opening a session even when source cleanup is pending', async () => {
+    stub(production);
+    const open = vi.fn();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new Uint8Array(4_096));
+      controller.enqueue(new Uint8Array(4_097));
+    }, cancel });
+    expect((await handlePrivyWalletPreview(streamedLogin(stream), open as never))?.status).toBe(413);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting for an incomplete body at the total deadline', async () => {
+    stub(production);
+    vi.useFakeTimers();
+    const open = vi.fn();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const pending = handlePrivyWalletPreview(streamedLogin(new ReadableStream<Uint8Array>({ cancel })), open as never);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await pending)?.status).toBe(408);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('stops reading when the request is aborted', async () => {
+    stub(production);
+    const open = vi.fn();
+    const cancel = vi.fn();
+    const abort = new AbortController();
+    const pending = handlePrivyWalletPreview(streamedLogin(new ReadableStream<Uint8Array>({ cancel }), abort.signal), open as never);
+    abort.abort();
+    expect((await pending)?.status).toBe(408);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('skips the database on malformed session mutations and clears unusable logout cookies', async () => {
+    stub({ ...production, MIA_WALLET_PRODUCTION_MFA: '1' });
+    const open = vi.fn();
+    const post = (path: string) => handlePrivyWalletPreview(new Request(SITE + path, {
+      method: 'POST', headers: { ...mutationHeaders, cookie: 'mia_session=invalid' },
+    }), open as never);
+    for (const path of ['/api/auth/sessions/revoke-others', '/api/auth/mfa/enroll', '/api/auth/mfa/verify'])
+      expect((await post(path))?.status).toBe(401);
+    const logout = await post('/api/auth/logout');
+    expect(logout?.status).toBe(200);
+    expect(logout?.headers.get('set-cookie')).toMatch(/^mia_session=;.*Max-Age=0$/);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('coalesces anonymous reads without sharing a verified owner session or another app binding', async () => {
+    stub(production);
+    let signedIn = true;
+    const sessionState = vi.fn(async (token?: string) => token && signedIn
+      ? { linked: true, ownerId: owner, expiresAt: 50, remainingMs: 40, activeSessions: 1, mfa: { enrolled: false, verified: false } }
+      : { linked: true, expiresAt: null });
+    const open = vi.fn(async (_config: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState }));
+    const state = (headers?: HeadersInit) => handlePrivyWalletPreview(new Request(SITE + '/api/auth/state', { headers }), open as never);
+    const config = () => handlePrivyWalletPreview(new Request(SITE + '/api/auth/privy/config', { headers: { cookie } }), open as never);
+
+    const [anonymous, , publicConfig] = await Promise.all([state(), state(), config()]);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(sessionState).toHaveBeenCalledExactlyOnceWith(undefined, false);
+    expect(anonymous?.headers.get('cache-control')).toContain('no-store');
+    expect(await anonymous?.json()).toMatchObject({ setup: true, authenticated: false });
+    expect(await publicConfig?.json()).not.toHaveProperty('walletOwnerId');
+    expect(await (await state({ cookie }))?.json()).toMatchObject({ authenticated: true, walletOwnerId: owner });
+    signedIn = false;
+    expect(await (await state({ cookie }))?.json()).toMatchObject({ authenticated: false });
+    expect(open).toHaveBeenCalledTimes(3);
+
+    stub({ ...production, MIA_PRIVY_APP_ID: 'cmtestprivyapp00000000002' });
+    await state();
+    expect(open).toHaveBeenCalledTimes(4);
+  });
+
+  it('bounds each client and the instance, then admits new reads after the current ones finish', async () => {
+    stub(production);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const sessionState = vi.fn(async () => { await held; return { linked: true, expiresAt: null }; });
+    const open = vi.fn(async (_config: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState }));
+    const state = (client: string) => handlePrivyWalletPreview(new Request(SITE + '/api/auth/state', {
+      headers: { cookie, 'x-vercel-forwarded-for': client },
+    }), open as never);
+    const pending = Array.from({ length: 3 }, () => state('192.0.2.10'));
+    try {
+      const clientLimited = state('192.0.2.10');
+      expect(open).toHaveBeenCalledTimes(3);
+      expect((await clientLimited)?.status).toBe(429);
+      for (let n = 11; n <= 15; n++) pending.push(state(`192.0.2.${n}`));
+      const instanceLimited = state('192.0.2.16');
+      expect(open).toHaveBeenCalledTimes(8);
+      const response = await instanceLimited;
+      expect(response?.status).toBe(429);
+      expect(response?.headers.get('retry-after')).toBe('2');
+    } finally {
+      release();
+      await Promise.all(pending);
+    }
+    expect((await state('192.0.2.10'))?.status).toBe(200);
   });
 });

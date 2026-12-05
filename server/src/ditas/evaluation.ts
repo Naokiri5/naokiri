@@ -6,9 +6,8 @@
  * labelled a probability of profit. PAPER only; backtest, TESTNET and LIVE results are never mixed in. Read-only: no
  * area changes strategy state, sizing or authority.
  */
-import { all, P } from '../db/db.js';
 import { forecastCohorts, sourceVerifiedCalibration } from './service.js';
-import { MIN_OUTCOME_SAMPLE, type TradeOutcomePayload } from './tradeOutcomes.js';
+import { MIN_OUTCOME_SAMPLE, verifiedTradeOutcomeEvidence } from './tradeOutcomes.js';
 
 export type EvaluationStatus = 'MEASURED' | 'NEEDS_EVIDENCE';
 export interface EvaluationArea<M> {
@@ -36,11 +35,8 @@ function area<M>(name: string, question: string, sample: number, minimumSample: 
   return { area: name, question, status: measured ? 'MEASURED' : 'NEEDS_EVIDENCE', sample, minimumSample, metrics: measured ? metrics() : null, note };
 }
 
-interface Row { closed_at: number; net_r: number | null; net_pnl: number; payload: string }
-
 export function intelligenceEvaluation() {
-  const rows = all<Row>("SELECT closed_at, net_r, net_pnl, payload FROM ditas_trade_outcomes WHERE settlement='VERIFIED' ORDER BY closed_at, position_id");
-  const trades = rows.map((r) => ({ closedAt: r.closed_at, netR: r.net_r, netPnl: r.net_pnl, payload: P<TradeOutcomePayload>(r.payload) }));
+  const { trades } = verifiedTradeOutcomeEvidence();
   const min = MIN_OUTCOME_SAMPLE;
 
   const directional = area('DIRECTIONAL', 'Did price move in the trade direction, before costs?', trades.length, min, () => {

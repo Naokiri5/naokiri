@@ -2,15 +2,21 @@ import { isIP } from 'node:net';
 import pg from 'pg';
 import { z } from 'zod';
 import { RateLimitError } from '../core/ratelimit.js';
+import { sha256 } from '../core/util.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { AuthError, readSessionCookie, sessionCookie } from './authSession.js';
 import { authHealthTick, type AuthHealth } from './authHealth.js';
 import { allowsApiOrigin } from './origins.js';
+import { SESSION_TOKEN } from './postgresPrivyOwner.js';
 import { PostgresPrivySessions } from './postgresPrivySessions.js';
-import { isPrivyUserId, privyClientConfig, privyEnabled, privySignInBody } from './privyToken.js';
+import { isPrivyUserId, privyAppId, privyClientConfig, privyEnabled, privySignInBody } from './privyToken.js';
 
-const MAX_LOGIN_BYTES = 8192;
+const MAX_AUTH_BODY_BYTES = 8192;
+const AUTH_BODY_TIMEOUT_MS = 5_000;
+const PUBLIC_BINDING_CACHE_MS = 3_000;
+const MAX_CONCURRENT_SESSION_READS = 8;
+const MAX_SESSION_READS_PER_CLIENT = 3;
 const HEALTH_CACHE_MS = 30_000;
 let healthCache: { at: number; health: Promise<AuthHealth> } | null = null;
 /** Test hook. */
@@ -86,6 +92,11 @@ export function walletDeployment(origin: URL): WalletDeployment | null {
 type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout' | 'revokeOtherSessions' | 'mfa'>;
 type WithSessions = <T>(config: WalletDeployment, work: (sessions: WalletSessions) => Promise<T>) => Promise<T>;
 
+type PublicOwnerProbe = { key: string; read: WithSessions; expiresAt: number; linked: Promise<boolean> };
+let publicOwnerProbe: PublicOwnerProbe | undefined;
+let activeSessionReads = 0;
+const clientSessionReads = new Map<string, number>();
+
 const withWalletSessions: WithSessions = async ({ owner, connectionString, schema, applicationName }, work) => {
   const db = new pg.Client({ connectionString, connectionTimeoutMillis: 3500, statement_timeout: 10_000,
     application_name: applicationName });
@@ -103,42 +114,95 @@ const withWalletSessions: WithSessions = async ({ owner, connectionString, schem
   }
 };
 
+/** Share anonymous binding checks within one instance. Never cache a session or an authorization decision. */
+function publicOwnerLinked(config: WalletDeployment, withSessions: WithSessions) {
+  const key = sha256(JSON.stringify([config.schema, config.connectionString, config.owner, privyAppId()]));
+  if (publicOwnerProbe?.key === key && publicOwnerProbe.read === withSessions && performance.now() < publicOwnerProbe.expiresAt)
+    return publicOwnerProbe.linked;
+
+  const probe: PublicOwnerProbe = {
+    key, read: withSessions, expiresAt: Infinity,
+    linked: withSessions(config, async (sessions) => (await sessions.sessionState(undefined, false)).linked)
+      .finally(() => { probe.expiresAt = performance.now() + PUBLIC_BINDING_CACHE_MS; }),
+  };
+  publicOwnerProbe = probe;
+  return probe.linked;
+}
+
+/** A public state endpoint must not monopolize the instance's database connections. */
+async function readOwnerSession(config: WalletDeployment, withSessions: WithSessions, token: string, includeMfa: boolean, client: string) {
+  const clientReads = clientSessionReads.get(client) ?? 0;
+  if (activeSessionReads >= MAX_CONCURRENT_SESSION_READS || clientReads >= MAX_SESSION_READS_PER_CLIENT)
+    throw new RateLimitError('Too many MIA session checks. Try again shortly.', 2);
+  activeSessionReads++;
+  clientSessionReads.set(client, clientReads + 1);
+  try { return await withSessions(config, (sessions) => sessions.sessionState(token, includeMfa)); }
+  finally {
+    activeSessionReads--;
+    const remaining = (clientSessionReads.get(client) ?? 1) - 1;
+    if (remaining > 0) clientSessionReads.set(client, remaining);
+    else clientSessionReads.delete(client);
+  }
+}
+
 function json(body: object, status = 200, headers?: Record<string, string>) {
   return Response.json(body, { status, headers: {
     'cache-control': 'no-store, max-age=0', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex', ...headers,
   } });
 }
 
-/** Reads a small JSON body with a hard byte limit, then validates it with the given schema. */
+/** Bound the total time and bytes spent before any database or provider call. */
 async function jsonBody<T>(request: Request, schema: z.ZodType<T>, invalid: string): Promise<T> {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new AuthError('The request body must be JSON.', 415);
   }
-  if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The request is too large.', 413);
+  if (Number(request.headers.get('content-length')) > MAX_AUTH_BODY_BYTES) throw new AuthError('The request is too large.', 413);
   const reader = request.body?.getReader();
   if (!reader) throw new AuthError(invalid, 400);
+  const timeout = new AuthError('The MIA request body did not arrive in time.', 408);
+  let interrupted = false;
+  const interrupt = () => {
+    interrupted = true;
+    // Cancelling closes the reader immediately even if the source's cleanup is still pending.
+    void reader.cancel().catch(() => {});
+  };
+  const deadline = performance.now() + AUTH_BODY_TIMEOUT_MS;
+  const timer = setTimeout(interrupt, AUTH_BODY_TIMEOUT_MS);
+  request.signal.addEventListener('abort', interrupt, { once: true });
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
+    if (request.signal.aborted) throw timeout;
     for (;;) {
       const { done, value } = await reader.read();
+      if (interrupted || performance.now() >= deadline) throw timeout;
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_LOGIN_BYTES) {
-        await reader.cancel().catch(() => {});
-        throw new AuthError('The request is too large.', 413);
-      }
-      chunks.push(value);
+      if (bytes > MAX_AUTH_BODY_BYTES) throw new AuthError('The request is too large.', 413);
+      if (value.byteLength) chunks.push(value);
     }
-  } finally { reader.releaseLock(); }
-  try { return schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-  catch { throw new AuthError(invalid, 400); }
+    return schema.parse(JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')));
+  } catch (error) {
+    // The underlying source may never finish cancelling. The response must still be bounded.
+    if (!interrupted) void reader.cancel().catch(() => {});
+    if (error instanceof AuthError) throw error;
+    throw new AuthError(invalid, 400);
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener('abort', interrupt);
+    reader.releaseLock();
+  }
 }
 
 /** Vercel's own forwarded address; the gateway refuses to rate-limit an unverifiable client. */
-function clientAddress(request: Request) {
+function forwardedClientAddress(request: Request) {
   const ip = request.headers.get('x-vercel-forwarded-for');
-  if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
+  return ip && isIP(ip) ? ip : undefined;
+}
+
+function clientAddress(request: Request) {
+  const ip = forwardedClientAddress(request);
+  if (!ip) throw new AuthError('MIA could not verify the client address.', 503);
   return ip;
 }
 
@@ -176,24 +240,29 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   }
 
   try {
-    const token = readSessionCookie(request.headers.get('cookie') ?? undefined);
     if (url.pathname === '/api/auth/privy/login') {
-      const { accessToken } = await jsonBody(request, privySignInBody, 'A valid Privy access token is required.');
       const ip = clientAddress(request);
+      const { accessToken } = await jsonBody(request, privySignInBody, 'A valid Privy access token is required.');
       const session = await withSessions(config, sessions => sessions.signIn(accessToken, ip));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(session, true) });
     }
+
+    const cookie = readSessionCookie(request.headers.get('cookie') ?? undefined);
+    const token = cookie && SESSION_TOKEN.test(cookie) ? cookie : undefined;
+    if (!token && (url.pathname.startsWith('/api/auth/mfa/') || url.pathname === '/api/auth/sessions/revoke-others'))
+      throw new AuthError('An active MIA owner session is required.');
+
     if (url.pathname === '/api/auth/mfa/enroll') {
-      const body = await jsonBody(request, mfaEnrollBody, 'A setup step and a 6-digit code are required.');
       const ip = clientAddress(request);
+      const body = await jsonBody(request, mfaEnrollBody, 'A setup step and a 6-digit code are required.');
       // The secret is returned once, to the session that started the setup, and never again.
       const result: object = await withSessions(config, async sessions => body.step === 'begin'
         ? sessions.mfa.beginEnrollment(token, body, ip) : sessions.mfa.confirmEnrollment(token, body.otp, ip));
       return json({ ok: true, ...result });
     }
     if (url.pathname === '/api/auth/mfa/verify') {
-      const { otp } = await jsonBody(request, mfaVerifyBody, 'A 6-digit authenticator code is required.');
       const ip = clientAddress(request);
+      const { otp } = await jsonBody(request, mfaVerifyBody, 'A 6-digit authenticator code is required.');
       await withSessions(config, sessions => sessions.mfa.verify(token, otp, ip));
       return json({ ok: true, verified: true });
     }
@@ -202,21 +271,23 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
       return json({ ok: true, revoked });
     }
     if (url.pathname === '/api/auth/logout') {
-      await withSessions(config, sessions => sessions.logout(token));
+      if (token) await withSessions(config, sessions => sessions.logout(token));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(undefined, true) });
     }
 
-    const state = await withSessions(config, sessions => sessions.sessionState(token, mfaEnabled));
-    const privy = privyClientConfig(state.linked);
-    return json(url.pathname === '/api/auth/privy/config' ? privy : {
-      mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
+    if (url.pathname === '/api/auth/privy/config') return json(privyClientConfig(await publicOwnerLinked(config, withSessions)));
+    const state = token ? await readOwnerSession(config, withSessions, token, mfaEnabled, forwardedClientAddress(request) ?? 'unknown') : null;
+    const linked = state ? state.linked : await publicOwnerLinked(config, withSessions);
+    const session = state && state.expiresAt !== null ? state : null;
+    return json({
+      mode: 'privy', scope: 'wallet-only', setup: linked, authenticated: session !== null, privy: privyClientConfig(linked),
       readiness: IDENTITY_READINESS,
-      ...(state.expiresAt !== null ? {
-        sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
+      ...(session ? {
+        sessionTtlMs: session.remainingMs, activeSessions: session.activeSessions,
         // Server-derived only: true after this session passed a fresh authenticator code.
-        mfaEnabled, mfaEnrolled: mfaEnabled && state.mfa.enrolled, mfaVerified: mfaEnabled && state.mfa.verified,
+        mfaEnabled, mfaEnrolled: mfaEnabled && session.mfa.enrolled, mfaVerified: mfaEnabled && session.mfa.verified,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.
-        ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
+        ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: session.ownerId } : {}),
       } : {}),
     });
   } catch (error) {

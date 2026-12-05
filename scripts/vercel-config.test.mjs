@@ -17,6 +17,7 @@ test('builds both workspaces from the monorepo root and serves the Vite output',
   const rootScripts = JSON.parse(read('package.json')).scripts;
   assert.match(rootScripts.build, /-w web/);
   assert.match(rootScripts.build, /-w server/);
+  assert.match(rootScripts.build, /npm run scan:secrets -- --artifacts$/);
   assert.equal(config.outputDirectory, 'dist');
 });
 

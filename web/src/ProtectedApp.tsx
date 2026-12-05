@@ -34,6 +34,19 @@ function withoutOwnerSession(auth: AuthState | null, sessionEnded: boolean): Aut
     mfaEnabled: undefined, mfaEnrolled: undefined, mfaVerified: undefined, sessionEnded };
 }
 
+function waitForAuthRetry(delayMs: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, delayMs);
+    if (signal.aborted) finish();
+    else signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 export default function ProtectedApp() {
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,13 +56,28 @@ export default function ProtectedApp() {
   const currentAppId = useRef<string | null>(null);
   const load = useCallback(async () => {
     const id = ++requestId.current;
-    const started = performance.now();
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), AUTH_STATE_TIMEOUT_MS);
+    let started = performance.now();
+    const read = () => api<Partial<AuthReply>>('/api/auth/state', { signal: controller.signal, cache: 'no-store' });
     try {
-      const raw = await api<Partial<AuthReply>>('/api/auth/state', { signal: controller.signal, cache: 'no-store' });
+      let raw: Partial<AuthReply>;
+      try { raw = await read(); }
+      catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 429) throw error;
+        const seconds = error.retryAfterSeconds ?? 2;
+        if (seconds > 5) throw error;
+        if (id !== requestId.current || id <= lastUnauthorizedRequest.current) return;
+        setAuth(previous => withoutOwnerSession(previous, previous?.sessionEnded ?? false));
+        setError(null);
+        await waitForAuthRetry(Math.max(1, seconds) * 1_000, controller.signal);
+        controller.signal.throwIfAborted();
+        if (id !== requestId.current || id <= lastUnauthorizedRequest.current) return;
+        started = performance.now();
+        raw = await read();
+      }
       if (id !== requestId.current || id <= lastUnauthorizedRequest.current) return;
       if ((raw.mode !== 'privy' && raw.mode !== 'passphrase') ||
           typeof raw.authenticated !== 'boolean' || typeof raw.setup !== 'boolean')

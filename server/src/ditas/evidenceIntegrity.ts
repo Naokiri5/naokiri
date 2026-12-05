@@ -7,7 +7,7 @@
  *  - a ledger settlement that disagrees with its fills or recorded PnL (outcome settlement MISMATCH);
  *  - a closed paper position still unlinked to an outcome record after LINK_GRACE_MS, or closed without a close time;
  *  - an outcome record whose content no longer matches its stored hash (tampering or corruption);
- *  - the background hash check failing on its last attempt (a check that cannot run is not a clean result).
+ *  - an invalid, stale or failed background hash check (a check that cannot run is not a clean result).
  *
  * Settlement and linking are cheap and computed inline on every gate evaluation, so they cannot be stale. The full hash
  * check reads every record, so the background lane runs it and stores the result; flagged records are re-hashed inline.
@@ -53,10 +53,16 @@ export interface EvidenceIntegrity {
 
 const str = (v: unknown) => typeof v === 'string';
 const time = (v: unknown) => Number.isSafeInteger(v);
+const positiveTime = (v: unknown): v is number => typeof v === 'number' && time(v) && v > 0;
 const isAck = (v: any): v is Acknowledgement => !!v && typeof v === 'object' && str(v.positionId) && (v.kind === 'MISMATCH' || v.kind === 'TAMPERED')
   && str(v.storedHash) && (v.contentHash === null || str(v.contentHash)) && time(v.acknowledgedAt);
-const isHashCheck = (v: any): v is HashCheck => !!v && typeof v === 'object' && (v.checkedAt === null || time(v.checkedAt)) && time(v.checked)
-  && Array.isArray(v.tampered) && v.tampered.every(str) && time(v.lastAttemptAt) && (v.lastError === null || str(v.lastError));
+function isHashCheck(v: any): v is HashCheck {
+  if (!v || typeof v !== 'object' || !positiveTime(v.lastAttemptAt) || !time(v.checked) || v.checked < 0 ||
+      !Array.isArray(v.tampered) || v.tampered.length > v.checked || !v.tampered.every(str)) return false;
+  if (v.lastError === null) return v.checkedAt === v.lastAttemptAt;
+  return str(v.lastError) && v.lastError.length > 0 &&
+    (v.checkedAt === null || (positiveTime(v.checkedAt) && v.checkedAt <= v.lastAttemptAt));
+}
 
 const readSetting = readValidatedSetting;
 
@@ -71,7 +77,7 @@ function finding(positionId: string, kind: FindingKind): Finding | null {
 const sameVersion = (a: Finding, b: Finding) => a.positionId === b.positionId && a.kind === b.kind && a.storedHash === b.storedHash && a.contentHash === b.contentHash;
 
 export function evaluateEvidenceIntegrity(nowTs = Date.now()): EvidenceIntegrity {
-  if (!Number.isSafeInteger(nowTs) || nowTs <= 0) throw new Error('INVALID_INTEGRITY_TIME');
+  if (!positiveTime(nowTs)) throw new Error('INVALID_INTEGRITY_TIME');
   const reasons: string[] = [];
   const acks = readSetting(ACK_KEY, (v): v is Acknowledgement[] => Array.isArray(v) && v.every(isAck));
   const check = readSetting(HASH_CHECK_KEY, isHashCheck);
@@ -92,7 +98,9 @@ export function evaluateEvidenceIntegrity(nowTs = Date.now()): EvidenceIntegrity
   if (vanished.length) reasons.push(`TAMPERED_RECORD_MISSING: ${vanished.length} flagged outcome record(s) no longer exist`);
   if (tampered.length) reasons.push(`OUTCOME_RECORDS_ALTERED: ${tampered.length} unacknowledged outcome record(s) fail hash verification`);
   if (check.value?.lastError) reasons.push(`HASH_CHECK_FAILED: the last outcome hash check could not run (${check.value.lastError})`);
-  if (check.value && nowTs - check.value.lastAttemptAt > HASH_CHECK_MAX_AGE_MS)
+  if (check.value && check.value.lastAttemptAt > nowTs)
+    reasons.push('EVIDENCE_INTEGRITY_INVALID: stored hash check is dated in the future');
+  else if (check.value && nowTs - check.value.lastAttemptAt > HASH_CHECK_MAX_AGE_MS)
     reasons.push(`HASH_CHECK_STALE: the outcome hash check has not run for more than ${HASH_CHECK_MAX_AGE_MS / 60_000} minutes`);
   return { ok: reasons.length === 0, reasons, findings: { mismatched, tampered, unlinked },
     hashCheck: { checkedAt: check.value?.checkedAt ?? null, lastAttemptAt: check.value?.lastAttemptAt ?? null, lastError: check.value?.lastError ?? null }, evaluatedAt: nowTs };
@@ -103,6 +111,7 @@ export function evaluateEvidenceIntegrity(nowTs = Date.now()): EvidenceIntegrity
  * stored too (keeping the last completed result), so the gate denies instead of trusting an old clean result.
  */
 export function refreshOutcomeHashCheck(nowTs = Date.now(), fence?: LeaseFence): HashCheck {
+  if (!positiveTime(nowTs)) throw new Error('INVALID_INTEGRITY_TIME');
   let result: HashCheck;
   try {
     const v = verifyTradeOutcomes();
