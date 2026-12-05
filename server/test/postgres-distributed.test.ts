@@ -570,6 +570,81 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     });
   }, 60_000);
 
+  it('rolls back an entry when its PostgreSQL connection dies during COMMIT and recovers on a new connection', async () => {
+    await withPaperAdmissionFixture(a, testUrl(), {}, async ({ target, observed, readState, requests: [request] }) => {
+      const victim = new pg.Client({ connectionString: testUrl(), connectionTimeoutMillis: 5_000, statement_timeout: 20_000 });
+      victim.on('error', () => {});
+      try {
+        await victim.connect();
+        const write: PgQuery = async (sql, params = []) => (await victim.query(sql, params)).rows;
+        const [{ pid: victimPid }] = await write('SELECT pg_backend_pid() AS pid');
+        const [{ pid: blockerPid }] = await b('SELECT pg_backend_pid() AS pid');
+        expect(victimPid).not.toBe(blockerPid);
+
+        // A test-only deferred constraint puts the real server-side COMMIT at a known wait point.
+        // The trigger has no financial side effects and runs only in the isolated fixture schema.
+        await a(`CREATE FUNCTION "${target}".pause_fixture_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            PERFORM pg_catalog.pg_advisory_xact_lock(17004, pg_catalog.hashtext(TG_TABLE_SCHEMA));
+            RETURN NEW;
+          END;
+        $$`);
+        await a(`CREATE CONSTRAINT TRIGGER pause_fixture_commit AFTER INSERT ON "${target}".fills
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "${target}".pause_fixture_commit()`);
+
+        const before = await readState();
+        const interrupted = new PostgresEntrySettlement(new PostgresRehearsalSession(write, target));
+        await b('BEGIN');
+        const result = Promise.allSettled([b('SELECT pg_advisory_xact_lock(17004, hashtext($1))', [target])
+          .then(() => interrupted.settle(request))]);
+        try {
+          await expect.poll(async () => (await observed(`SELECT query, wait_event_type,
+              $2::integer = ANY(pg_blocking_pids(pid)) AS blocked FROM pg_stat_activity WHERE pid = $1`,
+            [victimPid, blockerPid]))[0], { timeout: 5_000, interval: 25 })
+            .toMatchObject({ query: 'COMMIT', wait_event_type: 'Lock', blocked: true });
+          expect(await readState()).toEqual(before);
+          expect(await observed('SELECT pg_terminate_backend($1::integer, 5000::bigint) AS terminated', [victimPid]))
+            .toEqual([{ terminated: true }]);
+        } finally {
+          await b('ROLLBACK');
+          await result;
+        }
+        expect(await result).toEqual([{ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringMatching(/transaction outcome unconfirmed/),
+        }) }]);
+        await expect(interrupted.settle(request)).rejects.toThrow(/discard this connection/);
+        expect(await readState()).toEqual(before);
+
+        const recoveredSession = new PostgresRehearsalSession(b, target);
+        await verifyExitFixtureClean(recoveredSession);
+        const recovered = new PostgresEntrySettlement(recoveredSession);
+        const receipt = await recovered.settle(request);
+        expect(receipt).toMatchObject({ ok: true });
+        if (!receipt.ok) throw new Error(receipt.reason);
+        const after = await readState();
+        expect(after.orders).toHaveLength(before.orders.length + 2);
+        expect(after.orders.find(order => order.id === receipt.orderId)).toMatchObject({ status: 'FILLED', side: 'BUY' });
+        const fill = after.fills.find(item => item.order_id === receipt.orderId)!;
+        expect(after.orders.find(order => order.client_order_id === `stop-${receipt.positionId}`))
+          .toMatchObject({ status: 'ACTIVE', side: 'SELL', qty: fill.qty });
+        expect(after.fills).toHaveLength(before.fills.length + 1);
+        expect(after.positions).toHaveLength(before.positions.length + 1);
+        expect(after.ledger).toHaveLength(before.ledger.length + 2);
+        expect(after.audit).toHaveLength(before.audit.length + 1);
+        expect(after.ledger.filter(row => row.ref === receipt.orderId).map(row => [row.kind, String(row.amount_units)]).sort()).toEqual([
+          ['BUY', String(toUnits(-Number(fill.qty) * Number(fill.price)))], ['FEE', String(toUnits(-Number(fill.fee)))],
+        ]);
+        expect(before.cash - after.cash).toBe(BigInt(receipt.costUnits));
+        const noRepricing = vi.fn(() => { throw new Error('A recovered receipt must not price another fill'); });
+        const replay = new PostgresEntrySettlement(new PostgresRehearsalSession(a, target));
+        expect(await replay.settle({ ...request, priceEntry: noRepricing })).toEqual(receipt);
+        expect(noRepricing).not.toHaveBeenCalled();
+        expect(await readState()).toEqual(after);
+        await verifyExitFixtureClean(recoveredSession);
+      } finally { await victim.end(); }
+    });
+  }, 60_000);
+
   it.each([
     { expiring: 'authority', reason: 'ENTRY_AUTHORITY_EXPIRED_DURING_SETTLEMENT' },
     { expiring: 'the executable book', reason: 'ENTRY_BOOK_EXPIRED_DURING_SETTLEMENT' },

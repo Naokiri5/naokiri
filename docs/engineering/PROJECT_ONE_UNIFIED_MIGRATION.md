@@ -179,6 +179,13 @@ receipt after both a partial and a final exit on a separate connection. The test
 original debit, fill, stop lifecycle, journal, and exact cash across retries. It injects the lost
 acknowledgement after the database commits; protected execution and writer cutover remain R2/F2 work.
 
+**Track 1 entry COMMIT interruption (Codex V1, #161):** a deferred constraint in the isolated
+PG16 fixture holds the real server-side COMMIT after the PAPER entry stages its records. The
+test observes the database lock, terminates the blocked backend and verifies the rollback from
+another connection. A qualified retry on a fresh connection settles one entry and stop.
+Subsequent delivery returns the committed receipt without repricing. This exercises the
+rehearsal adapter and leaves the canonical writer cutover with F2.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
