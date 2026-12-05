@@ -175,6 +175,34 @@ It reuses the four owner identity routes and uses the protected Vercel branch al
 Claude's #155 rehearsal and the production release remain separate. The sign-in rehearsal has no wallet,
 ledger, or scheduler authority.
 
+**Google sign-in diagnosis and Atelier owner frame (2026-12-05, Codex).** Implementation complete on
+`codex/mia-auth-atelier-recovery`, stacked on deployed source `a866067`; production release is pending.
+Privy's OAuth initialization rejects the exact return URL `https://www.miaai.trade/app/wallet` with
+HTTP 401 `Redirect URL is not allowed`, despite Google being enabled and the canonical origin allowed.
+The existing provider now uses one same-origin `/app/wallet` callback. The matching private Privy
+Dashboard allowlist entry remains unapplied because dashboard sign-in is required. No Google credentials,
+owner binding, MFA policy, origin allowlist or live deployment was changed. Real owner Google sign-in
+remains unverified. The separate auth-state dependency 503 was reproduced once at 09:53 UTC; a subsequent
+DB health probe passed. Connection-timeout timing is consistent, but a Neon cold-start cause is unproven.
+
+The gateway now makes at most two classified transient connection attempts (3500 ms each, 100 ms backoff),
+closes the failed client first, and never retries SQL, session operations or uncertain commits. Fixed-category
+logs and `x-mia-request-id` provide redacted diagnostics. One shared presentational `AtelierFrame` restores
+V22/V4 navigation and branding to the identity-only owner workspace, with honest unavailable/locked views.
+Owner DID checks, explicit sign-in intent, session/logout fencing, disabled linking without server-proven
+MFA, PAPER default, independent REFLEX, TESTNET parity and LIVE lock remain unchanged.
+
+Verification: callback regression 5 failed before fix and passed after; connection/diagnostics regression
+10 failed before fix, final 19 passed; final focused auth set 56 passed. Full local suite: server 1994 passed /
+21 skipped; web 139 passed. Typecheck, build, infrastructure gate (19), tracked-source secret scan and
+high/critical dependency audit passed. Audit reports one LOW transitive minimatch advisory; no dependency
+change is included. Independent security/architecture source review found no HIGH or MEDIUM issue.
+Local browser execution is environment-blocked: the shared workspace fails the existing private-storage
+guard; an isolated owner-only temporary copy preserves that guard, but no functional Chromium executable
+is installed and the official browser download is unavailable. Browser verification must complete in the
+repository CI before merge-readiness is claimed. See [diagnosis, configuration, release and rollback steps](MIA_PRIVY_GOOGLE_RECOVERY.md). Root owns auth/callback/docs; the frontend specialist owned the frame,
+identity composition and browser tests. No second auth, risk, wallet or runtime system was introduced.
+
 **Wallet to Autopilot recovery.** Codex prepared a hotfix from deployed `ba7192d` for the wallet retry and
 the signed-in owner workspace. The browser keeps an explicit wallet attempt available while the Privy retry
 dialog is active. MIA verifies the same owner before opening Wallet, Autopilot, or Security Center. Autopilot

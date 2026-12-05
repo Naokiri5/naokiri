@@ -162,6 +162,14 @@
 .mia-notices .banner a { text-decoration: underline; text-underline-offset: 2px; }
 .mia-notices .banner span + span { margin-inline-start: 5px; }
 .shell .terminal-layout { grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); }
+.mia-owner-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(250px, 1fr); align-items: start; gap: 16px; }
+.mia-owner-grid > * { min-width: 0; }
+.mia-owner-explanation { display: flex; align-items: flex-start; gap: 12px; padding-block: 12px; }
+.mia-owner-explanation .mia-settings-icon { flex-shrink: 0; }
+.mia-owner-explanation p { margin: 0; max-width: 62ch; color: var(--muted); line-height: 1.65; }
+@media (max-width: 1080px) {
+  .mia-owner-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
 .mia-dashboard-section { margin-bottom: 16px; }
 .mia-session-panel { margin: 10px 0 16px; overflow: hidden; }

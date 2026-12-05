@@ -42,6 +42,9 @@ export class PrivyAccessBoundary extends Component<{ children: ReactNode }, { fa
 export function PrivyShell({ appId, loginMethods = ['wallet'], children }: { appId: string; loginMethods?: PrivyLoginMethod[]; children: ReactNode }) {
   return <PrivyProvider appId={appId} config={{
     loginMethods,
+    // Privy's redirect allowlist is exact. Keep callback state on the same origin and
+    // return to a route that mounts this provider, irrespective of the starting page.
+    customOAuthRedirectUrl: new URL('/app/wallet', window.location.origin).href,
     appearance: { theme: 'dark', accentColor: '#4f8cff', showWalletLoginFirst: true },
     embeddedWallets: {
       ethereum: { createOnLogin: 'off' },

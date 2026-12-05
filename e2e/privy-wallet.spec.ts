@@ -65,40 +65,94 @@ test('missing Privy configuration never falls back to owner passphrase', async (
   await page.goto('/app');
   await expect(page.getByRole('heading', { name: 'Privy setup required' })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  await expect(page.getByRole('navigation', { name: 'Primary' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Main', exact: true })).toHaveCount(0);
 });
 
-test('a verified owner can open Autopilot, refresh, and sign out without requesting the trading dashboard or stream', async ({ page }) => {
+test('a verified owner can navigate Atelier, refresh, and sign out using only identity APIs', async ({ page, baseURL }) => {
   let authenticated = true;
-  const dashboard: string[] = [];
+  const identityOrigin = new URL(baseURL!).origin;
+  const apiRequests: string[] = [];
   page.on('request', request => {
-    const path = new URL(request.url()).pathname;
-    if (path === '/api/shell' || path === '/api/stream') dashboard.push(path);
+    const url = new URL(request.url());
+    if (url.origin === identityOrigin && url.pathname.startsWith('/api/')) apiRequests.push(url.pathname);
   });
   await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
   await page.route('**/api/auth/state', route => route.fulfill({
     json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated, scope: 'wallet-only', readiness,
-      ...(authenticated ? { activeSessions: 1, sessionTtlMs: 30_000 } : {}) },
+      ...(authenticated ? { activeSessions: 1, sessionTtlMs: 300_000 } : {}) },
   }));
   await page.route('**/api/auth/logout', route => {
     authenticated = false;
     return route.fulfill({ json: { ok: true } });
   });
   await page.goto('/app/wallet');
-  await expect(page.getByRole('heading', { name: 'Signed in to MIA' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Wallet', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
-  await expect(page.getByRole('navigation', { name: 'Primary' })).toHaveCount(0);
+  const navigation = page.getByRole('navigation', { name: 'Main', exact: true });
+  await expect(navigation.getByRole('link')).toHaveCount(4);
+  await expect(page.locator('.brand .mia-wordmark-art')).toBeVisible();
+  for (const [name, path, unavailable] of [
+    ['Portfolio', '/smart-portfolio', 'Portfolio data is unavailable'],
+    ['Trader Joe', '/trader-joe', 'Trader Joe is unavailable'],
+    ['Settings', '/settings', 'Trading settings are unavailable'],
+  ]) {
+    await navigation.getByRole('link', { name, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    await expect(page.getByText(unavailable, { exact: true })).toBeVisible();
+  }
   await page.getByRole('link', { name: 'Autopilot dashboard' }).click();
   await expect(page).toHaveURL(/\/autopilot$/);
   await expect(page.getByRole('heading', { name: 'Autopilot' })).toBeVisible();
   await expect(page.getByText('Dashboard data')).toBeVisible();
   await expect(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Owner access status' })).toContainText('PAPERLocked');
+  await expect(page.getByRole('group', { name: 'Owner access status' })).toContainText('LIVELocked');
+  await expect(page.getByRole('button', { name: 'Open command palette' })).toHaveCount(0);
+  await expect(page.getByRole('searchbox', { name: 'Search assets' })).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Autopilot' })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Owner workspace' })).toHaveCount(0);
-  expect(dashboard).toEqual([]);
+  await expect(navigation).toHaveCount(0);
+  expect(apiRequests).toContain('/api/auth/logout');
+  expect(apiRequests.filter(path => !['/api/auth/state', '/api/auth/logout'].includes(path))).toEqual([]);
+});
+
+test('the identity Atelier frame keeps V4 collapse, mobile navigation, and security locks', async ({ page, baseURL }) => {
+  const identityOrigin = new URL(baseURL!).origin;
+  const apiRequests: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin === identityOrigin && url.pathname.startsWith('/api/')) apiRequests.push(url.pathname);
+  });
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/auth/state', route => route.fulfill({
+    json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, scope: 'wallet-only', readiness,
+      walletOwnerId: 'did:privy:test_owner_01', activeSessions: 1, sessionTtlMs: 300_000 },
+  }));
+  await page.goto('/autopilot');
+  const frame = page.locator('.shell.mia-operator-shell');
+  const navigation = page.getByRole('navigation', { name: 'Main', exact: true });
+  await navigation.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await expect(frame).toHaveClass(/collapsed/);
+  await expect(page.locator('.brand .mia-mark')).toBeVisible();
+  await expect(page.locator('.brand .mia-wordmark-art')).toBeHidden();
+  await page.reload();
+  await expect(frame).toHaveClass(/collapsed/);
+  await navigation.getByRole('button', { name: 'Expand sidebar' }).click();
+  await page.setViewportSize({ width: 375, height: 760 });
+  await expect(navigation).toBeInViewport();
+  await expect(navigation.getByRole('link')).toHaveCount(4);
+  await navigation.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('link', { name: 'Security Center', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Security Center', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Link Google or email' })).toBeDisabled();
+  await expect(page.getByText('Not verified this session', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table')).not.toContainText('Allowed');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  expect(apiRequests.filter(path => path !== '/api/auth/state')).toEqual([]);
 });
 
 test('ending an owner session hides wallet details and returns to sign-in', async ({ page }) => {
