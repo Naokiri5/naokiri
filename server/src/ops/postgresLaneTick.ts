@@ -83,7 +83,8 @@ async function runLane(checkpoints: Pick<PostgresLaneCheckpoints, 'claim' | 'fin
 }
 
 /** Independently process one due protection attempt over the incumbent transport. Use a dedicated
- * connection and supply the current runner's fence. Completion records transport work only. */
+ * connection and supply the current runner's fence. The duration includes scheduling, claim,
+ * execution and completion in this invocation. Completion records transport work only. */
 export async function runDurableProtectionPass(input: DurableProtectionPassInput): Promise<DurableLaneRun> {
   const { checkpoints, fence, cadences, executor } = input;
   const clock = input.now ?? (() => performance.now());
@@ -96,7 +97,8 @@ export async function runDurableProtectionPass(input: DurableProtectionPassInput
     if (!isLeaseLost(error)) throw error;
     return laneRun('protection', clock, started, 'SKIPPED', 'lease_lost');
   }
-  return (await runLane(checkpoints, fence, 'protection', dispatch, executor, clock)).run;
+  const { run } = await runLane(checkpoints, fence, 'protection', dispatch, executor, clock);
+  return { ...run, ms: Math.max(0, Math.round(clock() - started)) };
 }
 
 export async function runDurableLaneTick(input: DurableLaneTickInput): Promise<DurableLaneTickReport> {

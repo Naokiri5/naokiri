@@ -119,8 +119,17 @@ describe.skipIf(!configured)('durable PostgreSQL lane tick (two independent conn
       await Promise.race([parked.promise, main.then(() => { throw new Error('Combined tick did not reach its book gate'); })]);
       expect((await lanesB.pending(fence)).map(intent => intent.lane)).toEqual(['protection']);
       const execute = async (claim: LaneClaim) => { isolatedRuns.push(claim.lane); };
-      expect(await runDurableProtectionPass({ checkpoints: lanesB, fence, cadences: SLOW, executor: execute }))
-        .toMatchObject({ lane: 'protection', status: 'COMPLETED', attempt: 1 });
+      let elapsed = 0;
+      const checkpoints = {
+        async scheduleDueGroup(...args: Parameters<typeof lanesB.scheduleDueGroup>) {
+          const intents = await lanesB.scheduleDueGroup(...args);
+          elapsed += 8;
+          return intents;
+        },
+        claim: lanesB.claim.bind(lanesB), finish: lanesB.finish.bind(lanesB),
+      };
+      expect(await runDurableProtectionPass({ checkpoints, fence, cadences: SLOW, executor: execute, now: () => elapsed }))
+        .toMatchObject({ lane: 'protection', status: 'COMPLETED', attempt: 1, ms: 8 });
       expect(await runDurableProtectionPass({ checkpoints: lanesB, fence, cadences: SLOW, executor: execute }))
         .toMatchObject({ lane: 'protection', status: 'SKIPPED', reason: 'not_due' });
       expect(isolatedRuns).toEqual(['protection']);
