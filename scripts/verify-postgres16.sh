@@ -27,9 +27,14 @@ run_isolated() {
     MIA_REQUIRE_POSTGRES_TESTS=1 "$@"
 }
 printf 'Tested revision: %s\n' "$HEAD_SHA"
+FILES="$(run_isolated node --import tsx --input-type=module -e '
+  import { PG16_REQUIRED_TEST_FILES } from "./server/src/qa/pg16Evidence.ts";
+  for (const file of PG16_REQUIRED_TEST_FILES) console.log(file.replace(/^server\//, ""));
+')"
+mapfile -t PG16_TEST_FILES <<<"$FILES"
 (
   cd server
-  run_isolated node ../node_modules/vitest/vitest.mjs run test/postgres-distributed.test.ts \
+  run_isolated node ../node_modules/vitest/vitest.mjs run "${PG16_TEST_FILES[@]}" \
     --reporter=default --reporter=json --outputFile.json="$WORK/logs/pg16.json" \
     --reporter=junit --outputFile.junit="$WORK/logs/pg16.xml" 2>&1 | tee "$WORK/logs/pg16.log"
 )

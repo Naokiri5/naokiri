@@ -35,10 +35,69 @@ export interface DurableLaneTickInput {
   now?: () => number;
 }
 
+export interface DurableProtectionPassInput {
+  checkpoints: Pick<PostgresLaneCheckpoints, 'scheduleDueGroup' | 'claim' | 'finish'>;
+  fence: LeaseFence;
+  cadences: LaneCadences;
+  executor?: DurableLaneExecutor;
+  now?: () => number;
+}
+
 const ENTRY_LANES: readonly BrainosLane[] = ['ticker', 'scan'];
 const BACKGROUND_LANES: readonly BrainosLane[] = ['background', 'research'];
 const isLeaseLost = (error: unknown) => error instanceof Error && /Engine lease lost/.test(error.message);
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 300) || 'executor_error';
+
+function laneRun(lane: BrainosLane, clock: () => number, started: number,
+  status: DurableLaneRun['status'], reason: string | null, attempt?: number): DurableLaneRun {
+  return { lane, status, reason, ms: Math.max(0, Math.round(clock() - started)), ...(attempt === undefined ? {} : { attempt }) };
+}
+
+/** The same single attempt contract drives both the combined tick and the isolated protection pass. */
+async function runLane(checkpoints: Pick<PostgresLaneCheckpoints, 'claim' | 'finish'>, fence: LeaseFence,
+  lane: BrainosLane, dispatch: LaneDispatch | undefined, executor: DurableLaneExecutor | undefined,
+  clock: () => number): Promise<{ run: DurableLaneRun; leaseLost: boolean }> {
+  const started = clock();
+  const outcome = (status: DurableLaneRun['status'], reason: string | null, attempt?: number, leaseLost = false) =>
+    ({ run: laneRun(lane, clock, started, status, reason, attempt), leaseLost });
+  if (!dispatch) return outcome('SKIPPED', 'not_due');
+  if (!executor) return outcome('SKIPPED', 'no_executor', dispatch.attempt);
+  let claim: LaneClaim | null;
+  try { claim = await checkpoints.claim(lane, fence, dispatch.attempt); }
+  catch (error) {
+    if (!isLeaseLost(error)) throw error;
+    return outcome('SKIPPED', 'lease_lost', dispatch.attempt, true);
+  }
+  if (!claim) return outcome('SKIPPED', 'claim_unavailable');
+  let status: 'COMPLETED' | 'FAILED' = 'COMPLETED';
+  let reason: string | null = null;
+  try { await executor(claim); }
+  catch (error) { status = 'FAILED'; reason = describe(error); }
+  try {
+    if (!(await checkpoints.finish(claim, status))) return outcome('FAILED', 'finish_rejected', claim.attempt);
+  } catch (error) {
+    if (!isLeaseLost(error)) throw error;
+    return outcome('FAILED', 'lease_lost_before_finish', claim.attempt, true);
+  }
+  return outcome(status, reason, claim.attempt);
+}
+
+/** Independently process one due protection attempt over the incumbent transport. Use a dedicated
+ * connection and supply the current runner's fence. Completion records transport work only. */
+export async function runDurableProtectionPass(input: DurableProtectionPassInput): Promise<DurableLaneRun> {
+  const { checkpoints, fence, cadences, executor } = input;
+  const clock = input.now ?? (() => performance.now());
+  const started = clock();
+  let dispatch: LaneDispatch | undefined;
+  try {
+    const pending = await checkpoints.scheduleDueGroup('protection', fence, cadences);
+    dispatch = pending.find(intent => intent.lane === 'protection');
+  } catch (error) {
+    if (!isLeaseLost(error)) throw error;
+    return laneRun('protection', clock, started, 'SKIPPED', 'lease_lost');
+  }
+  return (await runLane(checkpoints, fence, 'protection', dispatch, executor, clock)).run;
+}
 
 export async function runDurableLaneTick(input: DurableLaneTickInput): Promise<DurableLaneTickReport> {
   const { checkpoints, fence, cadences, executors, budgetMs } = input;
@@ -48,12 +107,8 @@ export async function runDurableLaneTick(input: DurableLaneTickInput): Promise<D
   const report: DurableLaneTickReport = { lanes: [], protectionCompleted: false, budgetExhausted: false };
   let leaseLost = false;
   const overBudget = () => clock() >= deadline;
-  const record = (lane: BrainosLane, t0: number, status: DurableLaneRun['status'], reason: string | null, attempt?: number) => {
-    report.lanes.push({ lane, status, ...(attempt === undefined ? {} : { attempt }), reason, ms: Math.max(0, Math.round(clock() - t0)) });
-    return status === 'COMPLETED';
-  };
   const skipAll = (lanes: readonly BrainosLane[], reason: string) => {
-    for (const lane of lanes) record(lane, clock(), 'SKIPPED', reason);
+    for (const lane of lanes) report.lanes.push(laneRun(lane, clock, clock(), 'SKIPPED', reason));
   };
 
   /** Persist due intents for one group in its own commit. Returns false when the lease is gone. */
@@ -69,31 +124,11 @@ export async function runDurableLaneTick(input: DurableLaneTickInput): Promise<D
   };
 
   const runOne = async (lane: BrainosLane, dispatch: LaneDispatch | undefined): Promise<boolean> => {
-    const t0 = clock();
-    if (leaseLost) return record(lane, t0, 'SKIPPED', 'lease_lost');
-    if (!dispatch) return record(lane, t0, 'SKIPPED', 'not_due');
-    const executor = executors[lane];
-    if (!executor) return record(lane, t0, 'SKIPPED', 'no_executor', dispatch.attempt);
-    let claim: LaneClaim | null;
-    try { claim = await checkpoints.claim(lane, fence, dispatch.attempt); }
-    catch (error) {
-      if (!isLeaseLost(error)) throw error;
-      leaseLost = true;
-      return record(lane, t0, 'SKIPPED', 'lease_lost', dispatch.attempt);
-    }
-    if (!claim) return record(lane, t0, 'SKIPPED', 'claim_unavailable', dispatch.attempt);
-    let outcome: 'COMPLETED' | 'FAILED' = 'COMPLETED';
-    let reason: string | null = null;
-    try { await executor(claim); }
-    catch (error) { outcome = 'FAILED'; reason = describe(error); }
-    try {
-      if (!(await checkpoints.finish(claim, outcome))) return record(lane, t0, 'FAILED', 'finish_rejected', claim.attempt);
-    } catch (error) {
-      if (!isLeaseLost(error)) throw error;
-      leaseLost = true;
-      return record(lane, t0, 'FAILED', 'lease_lost_before_finish', claim.attempt);
-    }
-    return record(lane, t0, outcome, reason, claim.attempt);
+    if (leaseLost) { skipAll([lane], 'lease_lost'); return false; }
+    const result = await runLane(checkpoints, fence, lane, dispatch, executors[lane], clock);
+    report.lanes.push(result.run);
+    leaseLost = result.leaseLost;
+    return result.run.status === 'COMPLETED';
   };
   const runLanes = async (lanes: readonly BrainosLane[], pending: LaneDispatch[] | null, gate: () => string | null) => {
     const outcomes = new Map<BrainosLane, boolean>();
