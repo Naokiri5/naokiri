@@ -34,7 +34,8 @@ FILES="$(run_isolated node --import tsx --input-type=module -e '
 mapfile -t PG16_TEST_FILES <<<"$FILES"
 (
   cd server
-  run_isolated node ../node_modules/vitest/vitest.mjs run "${PG16_TEST_FILES[@]}" \
+  # The fixture imports share one migration advisory lock. The cases themselves still use concurrent connections.
+  run_isolated node ../node_modules/vitest/vitest.mjs run --no-file-parallelism "${PG16_TEST_FILES[@]}" \
     --reporter=default --reporter=json --outputFile.json="$WORK/logs/pg16.json" \
     --reporter=junit --outputFile.junit="$WORK/logs/pg16.xml" 2>&1 | tee "$WORK/logs/pg16.log"
 )
