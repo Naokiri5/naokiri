@@ -73,7 +73,9 @@ function encodeCanonicalJson(value: unknown, strictFields: boolean): string {
     ancestors.add(v);
     try {
       if (Array.isArray(v)) {
-        if (Object.keys(v).length !== v.length) throw new Error('sparse or extended array in payload');
+        if (Object.getPrototypeOf(v) !== Array.prototype) throw new Error('non-plain array in payload');
+        if (Object.getOwnPropertyNames(v).length !== v.length + 1 || Object.keys(v).length !== v.length)
+          throw new Error('sparse, hidden or extended array in payload');
         const values: string[] = [];
         for (let i = 0; i < v.length; i++) {
           const field = Object.getOwnPropertyDescriptor(v, String(i));
@@ -85,8 +87,9 @@ function encodeCanonicalJson(value: unknown, strictFields: boolean): string {
       const prototype: unknown = Object.getPrototypeOf(v);
       if (prototype !== null && prototype !== Object.prototype) throw new Error('non-plain object in payload');
       const fields: string[] = [];
-      for (const key of Object.keys(v).sort()) {
+      for (const key of Object.getOwnPropertyNames(v).sort()) {
         const field = Object.getOwnPropertyDescriptor(v, key)!;
+        if (!field.enumerable) throw new Error('hidden property in payload');
         if (!('value' in field)) throw new Error('accessor property in payload');
         if (field.value === undefined && !strictFields) continue;
         fields.push(`${JSON.stringify(key)}:${encode(field.value, depth + 1)}`);
@@ -158,19 +161,28 @@ export type ValidationResult = { ok: true; event: FabricEvent } | { ok: false; e
  */
 export function validateEvent(raw: unknown, opts: { maxClockSkewMs?: number } = {}): ValidationResult {
   let parsed: ReturnType<typeof FabricEventV1.safeParse>;
-  try { parsed = FabricEventV1.safeParse(raw); }
-  catch { return { ok: false, errors: ['event is not a readable JSON record'] }; }
-  if (!parsed.success) return { ok: false, errors: parsed.error.issues.map((i) => `${i.path.map(String).join('.') || 'event'}: ${i.message}`) };
-  const e = parsed.data; const errors: string[] = [];
+  let originalEnvelope: string;
   let encoded: string;
   try {
-    // Some unsafe record keys (e.g. __proto__) are stripped by the schema parser.
-    // Never certify a checksum over the sanitized shape of a different raw record.
-    const original = Object.getOwnPropertyDescriptor(raw as object, 'payload');
+    // Validate descriptors and the raw payload before the schema parser can read
+    // an accessor, discard an inherited/hidden field, or normalize a different object.
+    // Optional envelope fields may be undefined in the internal producer, but
+    // event payloads must be strict JSON, with no omitted fields.
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('event is not an object');
+    originalEnvelope = encodeCanonicalJson(raw, false);
+    const original = Object.getOwnPropertyDescriptor(raw, 'payload');
     if (!original || !('value' in original)) throw new Error('payload is not an own JSON field');
     encoded = encodeCanonicalJson(original.value, true);
-    if (encoded !== encodeCanonicalJson(e.payload, true)) throw new Error('payload changed during schema parsing');
-  } catch { return { ok: false, errors: ['payload is not canonical JSON'] }; }
+    parsed = FabricEventV1.safeParse(raw);
+  } catch { return { ok: false, errors: ['event or payload is not canonical JSON'] }; }
+  if (!parsed.success) return { ok: false, errors: parsed.error.issues.map((i) => `${i.path.map(String).join('.') || 'event'}: ${i.message}`) };
+  const e = parsed.data; const errors: string[] = [];
+  try {
+    // Never certify a checksum over a sanitized shape that differs from the
+    // supplied envelope, including fields outside the hashed payload.
+    if (originalEnvelope !== encodeCanonicalJson(e, false) || encoded !== encodeCanonicalJson(e.payload, true))
+      throw new Error('event changed during schema parsing');
+  } catch { return { ok: false, errors: ['event or payload is not canonical JSON'] }; }
   const secrets = forbiddenKeys(e.payload);
   if (secrets.length) return { ok: false, errors: [`payload contains secret-like keys: ${secrets.slice(0, 5).join(', ')}`] };
   const spec = topicSpec(e.eventType);
@@ -195,6 +207,8 @@ export function validateEvent(raw: unknown, opts: { maxClockSkewMs?: number } = 
 
 /** Builds a valid envelope (computes hash and times). Throws with every reason if the result would be invalid. */
 export function buildEvent(input: Omit<FabricEvent, 'schemaVersion' | 'payloadHash' | 'recordedAt' | 'receivedAt'> & { receivedAt?: string; recordedAt?: string }, nowMs = Date.now()): FabricEvent {
+  // The producer must not evaluate getters while spreading an input envelope.
+  encodeCanonicalJson(input, false);
   const now = new Date(nowMs).toISOString();
   const candidate = { schemaVersion: 'fabric.event.v1' as const, ...input, receivedAt: input.receivedAt ?? now, recordedAt: input.recordedAt ?? now, payloadHash: payloadHash(input.payload) };
   const r = validateEvent(candidate);

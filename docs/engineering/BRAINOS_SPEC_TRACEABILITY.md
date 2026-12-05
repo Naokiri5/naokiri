@@ -804,3 +804,10 @@ ADR-INFRA-001 remains Vercel-only; Cloudflare is DNS-only. Phase 4+ quantum-insp
 optimization, MAHORAGA adaptation, LEVIATHAN whale reference signals and AEGIS
 release authority are deferred under this specification's explicit gate order.
 No claim of quantum hardware, unreverse-engineerable software or guaranteed returns.
+
+
+### CORTEX-01 / NEXUS deterministic boundary follow-up (PR #161)
+
+The CORTEX briefs are a responsibility map, not a second runtime. Reuse the existing PG16 rehearsal, NEXUS envelope, QCI coordinator and DITAS forecast/outcome records. PostgreSQL 18 / uuidv7, replacement schemas, a second replay ledger, and hot-path Monte Carlo are not adopted in this increment. The current F1/F2 and R1/R2 ownership and PAPER certification hold remain unchanged.
+
+This increment hardens `server/src/fabric/contracts.ts` at the actual shared PAPER fill producer and replay reader boundary (`server/src/exec/fillEvents.ts`): reject non-JSON descriptors and inherited shapes before schema parsing; compare the canonical raw and parsed envelope; preserve legacy optional undefined envelope fields and valid JSON hashes. Regression coverage: `server/test/fabric-contracts.test.ts`. No additional execution authority or new market feed; no claim of bit-exact full-runtime replay certification. CORTEX-02 grouping remains in QCI; CORTEX-03 memory belongs to DITAS; CORTEX-04 hypothesis scoring and CORTEX-05 calibration promotion are not activated pending foundation and prospective qualification. No database or release threshold changes.

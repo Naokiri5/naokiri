@@ -87,6 +87,32 @@ describe('event envelope validation (fail closed)', () => {
       payloadHash: payloadHash({}) }).ok).toBe(false);
     expect(validateEvent({ ...event, payload: { [Symbol('field')]: 1 }, payloadHash: payloadHash({}) }).ok).toBe(false);
   });
+  it('rejects non-JSON envelope and payload fields before invoking accessors', () => {
+    const event = buildEvent(base(), NOW);
+    let reads = 0;
+    const getter = () => { reads++; return 'market:fabric'; };
+    const raw = Object.defineProperty({ ...event }, 'source', { enumerable: true, get: getter });
+    expect(validateEvent(raw).ok).toBe(false);
+    const nested = Object.defineProperty({}, 'value', { enumerable: true, get: getter });
+    expect(validateEvent({ ...event, payload: nested, payloadHash: payloadHash({}) }).ok).toBe(false);
+    const input = Object.defineProperty(base(), 'source', { enumerable: true, get: getter });
+    expect(() => buildEvent(input, NOW)).toThrow(/accessor/);
+    expect(reads).toBe(0);
+    expect(validateEvent(Object.create(event)).ok).toBe(false);
+    expect(validateEvent({ ...event, [Symbol('hidden')]: 1 }).ok).toBe(false);
+    expect(validateEvent(Object.defineProperty({ ...event }, 'extra', { value: 1 })).ok).toBe(false);
+    expect(validateEvent({ ...event, payload: Object.defineProperty({ ...event.payload }, 'secret', { value: 'hidden' }) }).ok).toBe(false);
+    const extended = Object.defineProperty([1], 'extra', { value: 2 });
+    expect(() => canonicalJson(extended)).toThrow(/hidden or extended/);
+    expect(validateEvent({ ...event, payload: { extended } }).ok).toBe(false);
+  });
+  it('preserves valid replay bytes and optional producer fields', () => {
+    const event = buildEvent({ ...base(), accountId: undefined }, NOW);
+    const replay = JSON.parse(JSON.stringify(event));
+    expect(validateEvent(replay).ok).toBe(true);
+    expect(payloadHash(replay.payload)).toBe(event.payloadHash);
+    expect(canonicalJson(event)).toBe(canonicalJson(replay));
+  });
   it('enforces the per-topic payload size limit', () => {
     expect(() => buildEvent({ ...base(), payload: { blob: 'x'.repeat(5_000) } }, NOW)).toThrow(/exceeds 4096 bytes/);
   });
