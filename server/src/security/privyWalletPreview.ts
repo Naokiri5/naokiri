@@ -125,8 +125,10 @@ async function loginProof(request: Request) {
     }
     return privySignInBody.parse(JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'))).accessToken;
   } catch (error) {
+    const aborted = interrupted || request.signal.aborted || performance.now() >= deadline;
     cancel();
     if (error instanceof AuthError) throw error;
+    if (aborted) throw timeout;
     throw new AuthError('A valid Privy access token is required.', 400);
   } finally {
     clearTimeout(timer);

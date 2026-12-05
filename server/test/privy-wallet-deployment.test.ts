@@ -225,6 +225,19 @@ describe('wallet sign-in deployment selection', () => {
     } finally { input.finish(); }
   });
 
+  it('reports an interrupted sign-in when the source errors as the client aborts', async () => {
+    stub(production);
+    const abort = new AbortController();
+    const open = vi.fn();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller; } });
+    const reply = handlePrivyWalletPreview(loginRequest(body, abort.signal), open as never);
+    streamController.error(new Error('test source closed'));
+    abort.abort();
+    expect((await reply)?.status).toBe(408);
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'mia_session=invalid'])('handles a missing or invalid mutation cookie without a database connection (%s)', async cookie => {
     stub(production);
     const open = vi.fn().mockRejectedValue(new Error('database unavailable'));
