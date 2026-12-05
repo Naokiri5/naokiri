@@ -144,11 +144,12 @@ export class PostgresPrivyMfa {
     const reservation = await this.db.transaction(query => reservePrivyAttempt(query, client, MFA_LANE));
     try {
       return await this.db.transaction(async query => {
+        // Successful and rejected attempts both acquire the throttle before the audit lock.
+        // A failed check rolls back this settlement before the rejection is counted.
+        await settlePrivyAttempt(query, reservation, 'accepted', MFA_LANE);
         const live = await this.liveSession(query, appId, token, true);
         if (!live) throw noSession();
-        const result = await work(query, live.session, live.now);
-        await settlePrivyAttempt(query, reservation, 'accepted', MFA_LANE);
-        return result;
+        return work(query, live.session, live.now);
       });
     } catch (error) {
       const reason = (error as Partial<Rejection>).mfaReason;

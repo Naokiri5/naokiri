@@ -13,6 +13,7 @@ import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigrati
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { SESSION_MS } from '../src/security/authSession.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
+import { MFA_LANE } from '../src/security/postgresPrivyThrottle.js';
 import { issueSetupCode, resetAuthenticator } from '../src/ops/privyMfaOperatorCli.js';
 import { base32Decode, STEP_SECONDS, totpAt } from '../src/security/totpCore.js';
 import { handlePrivyWalletPreview } from '../src/security/privyWalletPreview.js';
@@ -345,6 +346,26 @@ describe('PostgreSQL Privy session rehearsal', () => {
         expect(String((await query(`SELECT value FROM "${schema}".settings WHERE key='privy_mfa_enroll_v1'`))[0].value))
           .toMatch(/^\{"consumedAt":\d+\}$/);
         expect((await sessions.sessionState(token) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: false, verified: false });
+      } finally { await sessions.logout(token); await cleanup(); }
+    });
+
+    it('acquires throttle and audit locks in the same order for accepted and rejected authenticator steps', async () => {
+      const token = await sessions.signIn(await proof(), 'mfa-order-client');
+      const transactions: string[][] = [];
+      const tracedQuery: PgQuery = (sql, params = []) => {
+        if (sql.startsWith('BEGIN')) transactions.push([]);
+        if (params[0] === MFA_LANE.key && sql.endsWith('FOR UPDATE')) transactions.at(-1)?.push('throttle');
+        if (sql.startsWith('LOCK TABLE audit_log')) transactions.at(-1)?.push('audit');
+        return query(sql, params);
+      };
+      const traced = new PostgresPrivySessions(new PostgresRehearsalSession(tracedQuery, schema));
+      try {
+        const setup = await rehearsal().transaction(q => issueSetupCode(q));
+        await expect(traced.mfa.beginEnrollment(token, {}, 'mfa-order-ip')).rejects.toMatchObject({ statusCode: 403 });
+        await traced.mfa.beginEnrollment(token, { enrollCode: setup }, 'mfa-order-ip');
+        expect(transactions.filter(locks => locks.includes('audit'))).toEqual([
+          ['throttle', 'audit'], ['throttle', 'audit'],
+        ]);
       } finally { await sessions.logout(token); await cleanup(); }
     });
 

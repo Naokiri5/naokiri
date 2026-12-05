@@ -104,8 +104,14 @@ export function publishSessionChange(change: SessionChange) {
   catch { /* Focus and visibility checks cover browsers that block storage. */ }
 }
 
-export function subscribeSessionChanges(listener: (event: SessionChange) => void) {
+export function subscribeSessionChanges(listener: (event: SessionChange) => void, currentAppId: () => string | null) {
   const receive = (event: StorageEvent) => {
+    const appId = currentAppId();
+    if (appId && event.key === logoutRevisionKey(appId) && event.oldValue !== null && event.newValue === null) {
+      // The revision can be removed even when there is no room to write a notification.
+      listener('sign-out');
+      return;
+    }
     if (event.key !== SESSION_CHANGE_KEY) return;
     const change = event.newValue?.split(':', 1)[0];
     if (change === 'sign-in' || change === 'sign-out') listener(change);

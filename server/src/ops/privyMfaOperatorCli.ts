@@ -42,10 +42,13 @@ export async function issueSetupCode(query: Query) {
 }
 
 export async function resetAuthenticator(query: Query) {
-  const removed = await query('DELETE FROM settings WHERE key IN ($1,$2) RETURNING key', [MFA_KEY, MFA_ENROLL_KEY]);
+  // Use the enrollment lock order when clearing both rows.
+  const authenticator = await query('DELETE FROM settings WHERE key=$1 RETURNING key', [MFA_KEY]);
+  const setup = await query('DELETE FROM settings WHERE key=$1 RETURNING key', [MFA_ENROLL_KEY]);
+  const removed = authenticator.length + setup.length;
   await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
-  await appendPostgresAudit(query, 'owner', 'auth.mfa.reset', { via: 'operator-cli', removed: removed.length }, 'MFA_AUDIT_UNVERIFIED');
-  return removed.length;
+  await appendPostgresAudit(query, 'owner', 'auth.mfa.reset', { via: 'operator-cli', removed }, 'MFA_AUDIT_UNVERIFIED');
+  return removed;
 }
 
 async function main([command, schema]: string[]) {

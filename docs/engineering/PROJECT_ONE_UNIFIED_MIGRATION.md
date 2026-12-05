@@ -179,6 +179,8 @@ ledger, or scheduler authority.
 Security Center in #158. The Privy provider and gateway serve all three views. Claude restored the canonical
 identity routes with `ba7192d` and added session revocation, authenticator setup and auth health to the draft.
 Codex keeps the dashboard and execution readiness separate and restricts MFA to an explicitly enabled scope.
+The preview rehearsal uses the restricted MFA grants. Successful and rejected attempts acquire throttle and audit
+locks in the same order, and tab logout still refreshes other tabs when notification storage is full.
 The existing owner remains bound. The protected preview keeps its own role and displays no linked addresses.
 Google and email account linking need provider-enforced step-up or a supported server-mediated ceremony. The
 owner must complete the wallet, linked-provider and authenticator checks before this draft is promoted.

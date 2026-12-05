@@ -106,7 +106,7 @@ export default function ProtectedApp() {
     const unsubscribe = subscribeSessionChanges(change => {
       if (change === 'sign-out') invalidate(false);
       void load();
-    });
+    }, () => currentAppId.current);
     const check = () => { if (!activeRequest.current) void load(); };
     const visible = () => { if (document.visibilityState === 'visible') check(); };
     const restored = (event: PageTransitionEvent) => { if (event.persisted) check(); };

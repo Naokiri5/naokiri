@@ -136,7 +136,7 @@ test('direct Autopilot access can navigate to Wallet and sign out without reques
   expect(dashboard).toEqual([]);
 });
 
-test('confirmed sign-out hides wallet information in both tabs before the next check finishes', async ({ page, context }) => {
+test('confirmed sign-out hides wallet information in both tabs when storage cannot accept a notification', async ({ page, context }) => {
   const stateCheck = Promise.withResolvers<void>();
   let authenticated = true;
   await context.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
@@ -156,6 +156,14 @@ test('confirmed sign-out hides wallet information in both tabs before the next c
     await second.goto('/app/wallet');
     for (const tab of [page, second])
       await expect(tab.getByRole('heading', { name: 'Privy linked wallets' })).toBeVisible();
+    await page.evaluate(() => {
+      localStorage.setItem('mia:privy-logout-revision:cmtestprivyapp00000000001', crypto.randomUUID());
+      const originalSet = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (this === localStorage && key === 'mia:session-change') throw new DOMException('Storage is full.', 'QuotaExceededError');
+        return originalSet.call(this, key, value);
+      };
+    });
     const exchange = await second.evaluateHandle(async () => {
       const inFlight = Promise.withResolvers<void>();
       const started = Promise.withResolvers<void>();
