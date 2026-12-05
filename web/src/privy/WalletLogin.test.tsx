@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { usePrivy } from '@privy-io/react-auth';
 import { describe, expect, it, vi } from 'vitest';
-import { ConnectedWallets } from './WalletLogin';
+import { ConnectedAccounts, ConnectedWallets } from './WalletLogin';
 
 vi.mock('@privy-io/react-auth', () => ({ usePrivy: vi.fn() }));
 
@@ -31,5 +31,24 @@ describe('linked wallets on the owner screen', () => {
     const markup = renderWallets(sdkId, authenticated, requestedOwner);
     expect(markup).not.toContain('0x5aAeb6');
     expect(markup).not.toContain('Copy address');
+  });
+});
+
+describe('connected sign-in methods', () => {
+  it('shows verified link status without exposing identifiers or implying MFA', () => {
+    const firstVerifiedAt = new Date('2026-11-01T00:00:00Z');
+    vi.mocked(usePrivy).mockReturnValue({
+      ready: true, authenticated: true, user: { id: ownerId, linkedAccounts: [
+        { type: 'google_oauth', email: 'owner@example.com', firstVerifiedAt },
+        { type: 'email', address: 'unverified@example.com', firstVerifiedAt: null },
+      ] },
+    } as ReturnType<typeof usePrivy>);
+    const markup = renderToStaticMarkup(<ConnectedAccounts ownerId={ownerId} />);
+    expect(markup).toContain('<dt>Google</dt><dd>Linked</dd>');
+    expect(markup).toContain('<dt>Email</dt><dd>No verified link</dd>');
+    expect(markup).not.toContain('@example.com');
+    expect(markup).not.toContain('MFA');
+    const mismatch = renderToStaticMarkup(<ConnectedAccounts ownerId="did:privy:test_other_01" />);
+    expect(mismatch).not.toContain('<dt>Google</dt>');
   });
 });

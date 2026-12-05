@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ConnectedWallets, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
+import { isPrivyLoginMethod, PrivyAccessBoundary, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { WalletAccess } from './privy/WalletAccess';
-import { requirePrivyLogout } from './privy/browserSession';
+import { OwnerWorkspace, type IdentityReadiness } from './privy/OwnerWorkspace';
+import { cancelPrivySignIn, publishSessionChange, requirePrivyLogout, subscribeSessionChanges } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, ApiError, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
 import { ErrorLine } from './ui';
@@ -21,18 +22,32 @@ import './cockpit.css';
 type AuthReply = {
   mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
   stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number;
+  readiness?: IdentityReadiness;
 };
-type AuthState = AuthReply & { sessionDeadline?: number };
+type AuthState = AuthReply & { sessionDeadline?: number; sessionEnded?: boolean };
+const AUTH_STATE_TIMEOUT_MS = 14_000;
+
+function withoutOwnerSession(auth: AuthState | null, sessionEnded: boolean): AuthState | null {
+  return auth && { ...auth, authenticated: false, walletOwnerId: undefined, stepUp: undefined,
+    sessionDeadline: undefined, sessionTtlMs: undefined, sessionEnded };
+}
+
 export default function ProtectedApp() {
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
   const lastUnauthorizedRequest = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
+  const currentAppId = useRef<string | null>(null);
   const load = useCallback(async () => {
     const id = ++requestId.current;
     const started = performance.now();
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), AUTH_STATE_TIMEOUT_MS);
     try {
-      const raw = await api<Partial<AuthReply>>('/api/auth/state');
+      const raw = await api<Partial<AuthReply>>('/api/auth/state', { signal: controller.signal, cache: 'no-store' });
       if (id !== requestId.current || id <= lastUnauthorizedRequest.current) return;
       if ((raw.mode !== 'privy' && raw.mode !== 'passphrase') ||
           typeof raw.authenticated !== 'boolean' || typeof raw.setup !== 'boolean')
@@ -40,43 +55,77 @@ export default function ProtectedApp() {
       if (raw.mode === 'privy' && (!raw.privy || typeof raw.privy.enabled !== 'boolean'))
         throw new Error('Privy configuration is unavailable on this MIA server');
       const methods = raw.privy?.loginMethods;
-      if (methods !== undefined && (!Array.isArray(methods) || methods.some(method => !['wallet', 'email', 'google'].includes(method))))
+      if (methods !== undefined && (!Array.isArray(methods) || methods.some(method => !isPrivyLoginMethod(method))))
         throw new Error('MIA received an invalid Privy sign-in configuration');
+      if (raw.scope !== undefined && (raw.scope !== 'wallet-only' || raw.mode !== 'privy'))
+        throw new Error('MIA could not verify this deployment’s access scope.');
       const sessionDeadline = raw.authenticated && typeof raw.sessionTtlMs === 'number' &&
         Number.isSafeInteger(raw.sessionTtlMs) ? started + raw.sessionTtlMs : undefined;
+      const authenticated = raw.authenticated && (sessionDeadline === undefined || performance.now() < sessionDeadline);
       authInfo.mode = raw.mode;
-      setAuth({ ...raw as AuthReply, sessionDeadline,
-        authenticated: raw.authenticated && (sessionDeadline === undefined || performance.now() < sessionDeadline),
-      });
+      currentAppId.current = raw.mode === 'privy' ? raw.privy?.appId ?? null : null;
+      setAuth(previous => authenticated ? { ...raw as AuthReply, authenticated, sessionDeadline }
+        : withoutOwnerSession(raw as AuthReply, raw.authenticated || previous?.authenticated || previous?.sessionEnded || false));
       setError(null);
     } catch (e) {
       if (id !== requestId.current) return;
       // A 503 carries a human-readable reason (the Vercel runtime gate explains that the backend is not certified on
       // this deployment). Show it; fall back to a generic outage text only when the server gave no reason.
-      setError(e instanceof ApiError && e.status === 503
+      setError(controller.signal.aborted ? 'MIA did not respond in time. Try again.' : e instanceof ApiError && e.status === 503
         ? (e.message && e.message !== 'HTTP 503' ? e.message : 'The MIA sign-in service is temporarily unavailable.')
         : e instanceof Error ? e.message : 'Authentication service unavailable');
       setAuth(null);
+    } finally {
+      window.clearTimeout(timeout);
+      if (activeRequest.current === controller) activeRequest.current = null;
     }
   }, []);
+  const invalidate = useCallback((sessionEnded: boolean) => {
+    lastUnauthorizedRequest.current = requestId.current;
+    if (currentAppId.current) cancelPrivySignIn(currentAppId.current);
+    setAuth(auth => withoutOwnerSession(auth, sessionEnded && (auth?.authenticated || auth?.sessionEnded || false)));
+  }, []);
+  const signedIn = useCallback(() => {
+    publishSessionChange('sign-in');
+    void load();
+  }, [load]);
+  const signedOut = useCallback(async () => {
+    invalidate(false);
+    publishSessionChange('sign-out');
+    await load();
+  }, [invalidate, load]);
   useEffect(() => {
     void load();
-    const unauthorized = () => {
-      lastUnauthorizedRequest.current = requestId.current;
-      setAuth(a => a ? { ...a, authenticated: false } : a);
-    };
+    const unauthorized = () => invalidate(true);
+    const unsubscribe = subscribeSessionChanges(change => {
+      if (change === 'sign-out') invalidate(false);
+      void load();
+    });
+    const check = () => { if (!activeRequest.current) void load(); };
+    const visible = () => { if (document.visibilityState === 'visible') check(); };
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) check(); };
     window.addEventListener('mia:unauthorized', unauthorized);
-    return () => { requestId.current += 1; window.removeEventListener('mia:unauthorized', unauthorized); };
-  }, [load]);
+    window.addEventListener('focus', check);
+    window.addEventListener('pageshow', restored);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      requestId.current += 1;
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+      window.removeEventListener('mia:unauthorized', unauthorized);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('pageshow', restored);
+      document.removeEventListener('visibilitychange', visible);
+      unsubscribe();
+    };
+  }, [invalidate, load]);
   useEffect(() => {
     if (!auth?.authenticated || auth.sessionDeadline === undefined) return;
     const deadline = auth.sessionDeadline;
-    const expire = () => setAuth(current => current === auth ? { ...auth, authenticated: false } : current);
+    const expire = () => setAuth(current => current === auth ? withoutOwnerSession(auth, true) : current);
     const timer = window.setTimeout(expire, Math.max(0, Math.min(deadline - performance.now(), 2_147_483_647)));
-    const check = () => { if (performance.now() >= deadline) expire(); else void load(); };
-    window.addEventListener('focus', check);
-    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check); };
-  }, [auth, load]);
+    return () => window.clearTimeout(timer);
+  }, [auth]);
   useEffect(() => { if (auth?.authenticated && auth.scope !== 'wallet-only') connectStream(); else disconnectStream(); }, [auth?.authenticated, auth?.scope]);
   if (error) return <WalletAccess title="Unable to connect to MIA" role="alert">
     <p>{error}</p>
@@ -88,40 +137,28 @@ export default function ProtectedApp() {
     if (!auth.privy?.enabled || !auth.privy.appId) return <WalletAccess title="Privy setup required" role="alert">
       <p>MIA wallet sign-in is not configured. The server administrator must set MIA_PRIVY_APP_ID and MIA_PRIVY_OWNER_ID.</p>
     </WalletAccess>;
-    return <PrivyShell appId={auth.privy.appId} loginMethods={auth.privy.loginMethods}><PrivyOwnerApp auth={auth} load={load} /></PrivyShell>;
+    return <PrivyAccessBoundary key={auth.privy.appId}>
+      <PrivyShell appId={auth.privy.appId} loginMethods={auth.privy.loginMethods}>
+        <PrivyOwnerApp auth={auth} onSignIn={signedIn} onSignOut={signedOut} />
+      </PrivyShell>
+    </PrivyAccessBoundary>;
   }
   // Historical passphrase forms exist only in explicit OFFLINE recovery and test mode.
-  if (!auth.authenticated) return <Login setup={auth.setup} onDone={() => void load()} />;
-  return <Shell onLogout={() => void load()} />;
+  if (!auth.authenticated) return <Login setup={auth.setup} onDone={signedIn} />;
+  return <Shell onLogout={signedOut} />;
 }
-function PrivyOwnerApp({ auth, load }: { auth: AuthState; load: () => Promise<void> }) {
+function PrivyOwnerApp({ auth, onSignIn, onSignOut }: { auth: AuthState; onSignIn: () => void; onSignOut: () => Promise<void> }) {
   const walletOnly = auth.scope === 'wallet-only';
-  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} walletOnly={walletOnly}
-    multipleMethods={(auth.privy.loginMethods?.length ?? 0) > 1} sessionEnded={auth.sessionDeadline !== undefined}
-    onDone={() => void load()} />;
+  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} loginMethods={auth.privy.loginMethods}
+    sessionEnded={auth.sessionEnded} onDone={onSignIn} />;
   const endPrivySession = async () => {
     requirePrivyLogout(auth.privy.appId!);
     // The server session is already revoked. WalletLogin finishes SDK logout when Privy is ready.
-    await load();
+    await onSignOut();
   };
-  return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
-}
-
-function WalletOwnerSession({ onLogout, ownerId }: { onLogout: () => Promise<void>; ownerId?: string }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const signOut = async () => {
-    setBusy(true); setError(null);
-    try { await api('/api/auth/logout', { body: {} }); await onLogout(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Sign-out failed'); }
-    finally { setBusy(false); }
-  };
-  return <WalletAccess title="Signed in to MIA">
-    <p>Your MIA owner session is active. The dashboard and trading services are locked.</p>
-    {ownerId && <ConnectedWallets ownerId={ownerId} />}
-    <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>
-    {error && <div className="banner stale" role="alert">{error}</div>}
-  </WalletAccess>;
+  return walletOnly
+    ? <OwnerWorkspace onLogout={endPrivySession} ownerId={auth.walletOwnerId} readiness={auth.readiness} />
+    : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
 }
 
 function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
@@ -214,7 +251,7 @@ function Shell({ onLogout, walletOwnerId }: { onLogout: () => void | Promise<voi
         <Route path="/calendar" element={<P.Calendar />} /><Route path="/lab" element={<P.Lab />} /><Route path="/wallet" element={<P.Wallet walletOwnerId={walletOwnerId} />} />
         <Route path="/connections" element={<P.Connections />} /><Route path="/notifications" element={<P.Notifications />} /><Route path="/qa" element={<P.QA />} />
         <Route path="/settings" element={<P.Settings />} />
-        <Route path="/discover" element={<P.Discover />} /><Route path="/qhef" element={<P.Qhef />} /><Route path="/security" element={<P.SecurityCenter />} />
+        <Route path="/discover" element={<P.Discover />} /><Route path="/qhef" element={<P.Qhef />} /><Route path="/security" element={<P.SecurityCenter walletOwnerId={walletOwnerId} />} />
         <Route path="/copy" element={<P.CopyTrading />} /><Route path="/history" element={<P.History />} /><Route path="/decision/:id" element={<P.DecisionPage />} />
         <Route path="*" element={<div className="empty">Not found</div>} />
       </Routes>

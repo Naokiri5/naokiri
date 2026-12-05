@@ -32,12 +32,20 @@ test.beforeAll(async ({ browser }) => {
 });
 
 test('owner setup and sign-in', async () => {
-  await page.goto('/app');
-  const pws = page.locator('input[type=password]'); await pws.nth(0).fill(PW); await pws.nth(1).fill(PW);
-  await page.getByRole('button', { name: 'Create owner' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Autopilot', exact: true })).toBeVisible();
-  await expect(page.locator('.mode')).toHaveText('READ-ONLY');
-  await expect(page.getByText('Market data is stale or disconnected')).toBeVisible(); // offline ⇒ honest stale banner
+  const other = await page.context().newPage();
+  try {
+    await page.goto('/app');
+    await other.goto('/autopilot');
+    await expect(other.getByRole('heading', { name: 'Owner setup' })).toBeVisible();
+
+    const pws = page.locator('input[type=password]'); await pws.nth(0).fill(PW); await pws.nth(1).fill(PW);
+    await page.getByRole('button', { name: 'Create owner' }).click();
+    for (const tab of [page, other])
+      await expect(tab.getByRole('heading', { level: 1, name: 'Autopilot', exact: true })).toBeVisible();
+    await expect(other).toHaveURL(/\/autopilot$/);
+    await expect(page.locator('.mode')).toHaveText('READ-ONLY');
+    await expect(page.getByText('Market data is stale or disconnected')).toBeVisible(); // offline ⇒ honest stale banner
+  } finally { await other.close(); }
 });
 
 test('status ribbon tells the truth about an offline server', async () => {

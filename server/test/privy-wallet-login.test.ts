@@ -3,7 +3,9 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { buildApp } from '../src/index.js';
 import { freshDb } from './helpers.js';
 import { failureGate } from '../src/core/ratelimit.js';
+import { getDb } from '../src/db/db.js';
 import { bindOwner, _setPrivyKeyForTests } from '../src/security/privy.js';
+import { base32Decode, beginEnrollment, confirmEnrollment, totpAt, twoFactorStatus, verifyTotpStepUp } from '../src/security/totp.js';
 import type { FastifyInstance } from 'fastify';
 
 const APP = 'cmtestprivyapp00000000001';
@@ -70,10 +72,10 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect((await app.inject({ method: 'GET', url: '/api/shell' })).statusCode).toBe(401);
   });
   it('advertises approved login methods while still requiring the existing owner', async () => {
-    process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,email,google';
+    process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,email,google,passkey';
     bindOwner(OWNER, 'server-cli');
     const configuration = await app.inject({ method: 'GET', url: '/api/auth/privy/config' });
-    expect(configuration.json()).toMatchObject({ loginMethods: ['wallet', 'email', 'google'], linked: true });
+    expect(configuration.json()).toMatchObject({ loginMethods: ['wallet', 'email', 'google', 'passkey'], linked: true });
     expect(configuration.json()).not.toHaveProperty('walletOwnerId');
     expect((await post('/api/auth/privy/login', { accessToken: await token(STRANGER) })).statusCode).toBe(401);
     process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,unknown';
@@ -117,6 +119,28 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect(pending.json().needsProof).toBe('console-code-or-passphrase');
     const denied = await post('/api/security/2fa/begin', { consoleCode: 'bad' }, cookie);
     expect(denied.statusCode).toBe(403);
+  });
+  it('rolls back authenticator enrollment if the audit write fails, and consumes later step-up codes once', () => {
+    const nowMs = 1_800_000_000_000;
+    const client = 'totp-fixture-client';
+    const enrollment = beginEnrollment({}, client, { directLocal: true, nowMs });
+    if (!('secret' in enrollment)) throw new Error('missing test enrollment secret');
+    const secret = base32Decode(enrollment.secret);
+    const code = totpAt(secret, nowMs);
+    const db = getDb();
+    db.exec(`CREATE TEMP TRIGGER fail_test_enrollment_audit BEFORE INSERT ON audit_log
+      WHEN NEW.action='auth.2fa.enrolled' BEGIN SELECT RAISE(ABORT, 'test enrollment audit unavailable'); END`);
+    try {
+      expect(() => confirmEnrollment(code, client, { nowMs })).toThrow('test enrollment audit unavailable');
+      expect(twoFactorStatus(nowMs)).toMatchObject({ enrolled: false, pending: true });
+    } finally {
+      db.exec('DROP TRIGGER fail_test_enrollment_audit');
+    }
+    expect(confirmEnrollment(code, client, { nowMs })).toEqual({ enrolled: true });
+    const next = nowMs + 30_000;
+    const stepUpCode = totpAt(secret, next);
+    verifyTotpStepUp(stepUpCode, client, { nowMs: next });
+    expect(() => verifyTotpStepUp(stepUpCode, client, { nowMs: next })).toThrow('already used');
   });
   it('blocks logout CSRF without revoking the legitimate owner session', async () => {
     bindOwner(OWNER, 'server-cli');

@@ -2,6 +2,8 @@ const SIGN_IN_WINDOW_MS = 5 * 60_000;
 const memory = new Map<string, string | null>();
 const signInKey = (appId: string) => `mia:privy-sign-in:${appId}`;
 const logoutKey = (appId: string) => `mia:privy-logout:${appId}`;
+const SESSION_CHANGE_KEY = 'mia:session-change';
+type SessionChange = 'sign-in' | 'sign-out';
 
 function read(key: string) {
   if (memory.has(key)) return memory.get(key);
@@ -47,4 +49,24 @@ export function requirePrivyLogout(appId: string) {
 
 export function completePrivyLogout(appId: string) {
   write(logoutKey(appId));
+}
+
+export function cancelPrivySignIn(appId: string) {
+  write(signInKey(appId));
+}
+
+/** A same-origin notification to reread the server's cookie-backed state. */
+export function publishSessionChange(change: SessionChange) {
+  try { localStorage.setItem(SESSION_CHANGE_KEY, `${change}:${crypto.randomUUID()}`); }
+  catch { /* Focus and visibility checks cover browsers that block storage. */ }
+}
+
+export function subscribeSessionChanges(listener: (event: SessionChange) => void) {
+  const receive = (event: StorageEvent) => {
+    if (event.key !== SESSION_CHANGE_KEY) return;
+    const change = event.newValue?.split(':', 1)[0];
+    if (change === 'sign-in' || change === 'sign-out') listener(change);
+  };
+  window.addEventListener('storage', receive);
+  return () => window.removeEventListener('storage', receive);
 }

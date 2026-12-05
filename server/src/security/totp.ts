@@ -20,6 +20,7 @@ import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { failureGate } from '../core/ratelimit.js';
 import { AuthError, isSetup, verifyPassphrase } from '../api/auth.js';
+import { tx } from '../db/db.js';
 
 export const STEP_SECONDS = 30;
 const DIGITS = 6;
@@ -81,15 +82,19 @@ export function twoFactorStatus(nowMs = Date.now()) {
 export function verifyTotpStepUp(code: unknown, client: string, opts: { exemptFromGlobalLockout?: boolean; nowMs?: number } = {}) {
   const nowMs = opts.nowMs ?? Date.now();
   failureGate.check(client, nowMs);
-  const e = enrolled();
-  const hit = e && typeof code === 'string' ? matchCounter(base32Decode(e.secret), code.trim(), nowMs) : null;
-  if (e && hit !== null && hit > e.lastCounter) {
+  const result = tx(() => {
+    const e = enrolled();
+    if (!e) return 'not-enrolled';
+    const hit = typeof code === 'string' ? matchCounter(base32Decode(e.secret), code.trim(), opts.nowMs ?? Date.now()) : null;
+    if (hit === null) return 'bad-code';
+    if (hit <= e.lastCounter) return 'replayed';
     setSetting('owner_2fa', { ...e, lastCounter: hit } satisfies Enrolled);
-    failureGate.ok(client); return;
-  }
+    return 'accepted';
+  });
+  if (result === 'accepted') { failureGate.ok(client); return; }
   failureGate.fail(client);
-  audit('anonymous', 'auth.stepup.failed', { ip: client, purpose: 'step-up', method: 'totp', reason: !e ? 'not-enrolled' : hit !== null ? 'replayed' : 'bad-code' });
-  throw new AuthError(hit !== null ? 'step-up failed: that authenticator code was already used — wait for the next one' : 'step-up authentication failed: a current authenticator code is required for this action', 403);
+  audit('anonymous', 'auth.stepup.failed', { ip: client, purpose: 'step-up', method: 'totp', reason: result });
+  throw new AuthError(result === 'replayed' ? 'step-up failed: that authenticator code was already used — wait for the next one' : 'step-up authentication failed: a current authenticator code is required for this action', 403);
 }
 
 // ---- one-time console code (independent proof for the FIRST enrollment from another device) --------------------
@@ -142,14 +147,19 @@ export function beginEnrollment(proof: EnrollProof, client: string, opts: { dire
 export function confirmEnrollment(code: unknown, client: string, opts: { nowMs?: number } = {}) {
   const nowMs = opts.nowMs ?? Date.now();
   failureGate.check(client, nowMs);
-  const p = pending();
-  if (!p || nowMs - p.createdAt >= PENDING_TTL_MS) throw new AuthError('no authenticator setup in progress (or it expired) — start again', 409);
-  const hit = typeof code === 'string' ? matchCounter(base32Decode(p.secret), code.trim(), nowMs) : null;
-  if (hit === null) { failureGate.fail(client); throw new AuthError('that code does not match the new authenticator — check the device clock and try the current code', 403); }
+  const confirmed = tx(() => {
+    const confirmedAt = opts.nowMs ?? Date.now();
+    const p = pending();
+    if (!p || confirmedAt - p.createdAt >= PENDING_TTL_MS) throw new AuthError('no authenticator setup in progress (or it expired) — start again', 409);
+    const hit = typeof code === 'string' ? matchCounter(base32Decode(p.secret), code.trim(), confirmedAt) : null;
+    if (hit === null) return false;
+    setSetting('owner_2fa', { secret: p.secret, enrolledAt: confirmedAt, lastCounter: hit } satisfies Enrolled);
+    setSetting('owner_2fa_pending', null);
+    audit('owner', 'auth.2fa.enrolled');
+    return true;
+  });
+  if (!confirmed) { failureGate.fail(client); throw new AuthError('that code does not match the new authenticator — check the device clock and try the current code', 403); }
   failureGate.ok(client);
-  setSetting('owner_2fa', { secret: p.secret, enrolledAt: nowMs, lastCounter: hit } satisfies Enrolled);
-  setSetting('owner_2fa_pending', null);
-  audit('owner', 'auth.2fa.enrolled');
   return { enrolled: true };
 }
 

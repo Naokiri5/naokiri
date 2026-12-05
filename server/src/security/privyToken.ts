@@ -9,12 +9,12 @@ const ISSUER = 'privy.io';
 
 export interface PrivyLink { userId: string; linkedAt: number }
 export const privySignInBody = z.strictObject({ accessToken: z.string().min(20).max(4096) });
-const loginMethod = z.enum(['wallet', 'email', 'google']);
+const loginMethod = z.enum(['wallet', 'email', 'google', 'passkey']);
 
 function privyLoginMethods(): (z.infer<typeof loginMethod>)[] | null {
   const configured = process.env.MIA_PRIVY_LOGIN_METHODS;
   if (configured === undefined) return ['wallet'];
-  const methods = z.array(loginMethod).min(1).max(3).safeParse(configured.split(',').map(method => method.trim()));
+  const methods = z.array(loginMethod).min(1).max(4).safeParse(configured.split(',').map(method => method.trim()));
   if (!methods.success || !methods.data.includes('wallet') || new Set(methods.data).size !== methods.data.length) return null;
   return methods.data;
 }
@@ -39,7 +39,7 @@ export function privyClientConfig(linked: boolean, ownerConfigured = linked, emb
 export function privyConfigProblem(): string | null {
   const v = process.env.MIA_PRIVY_APP_ID?.trim();
   if (v && !APP_ID_RE.test(v)) return 'MIA_PRIVY_APP_ID is set but is not a 25-character Privy app id; Privy sign-in stays OFF';
-  if (!privyLoginMethods()) return 'MIA_PRIVY_LOGIN_METHODS must contain wallet and optional unique email and google entries';
+  if (!privyLoginMethods()) return 'MIA_PRIVY_LOGIN_METHODS must contain wallet and optional unique email, google and passkey entries';
   return null;
 }
 

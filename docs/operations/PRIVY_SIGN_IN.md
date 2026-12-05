@@ -1,19 +1,23 @@
 # MIA — Privy wallet authentication
 
-The Vercel identity gateway is in draft #155. The Privy One sign-in options and wallet display build on it in draft #158. The protected rehearsal uses locally signed test proofs. A real owner sign-in on the canonical domain remains a release check.
+The Vercel identity gateway is in draft #155. Wallet Nexus V2 builds on it in draft #158. The same protected
+entry serves Autopilot and Wallet. Automated tests use locally signed proofs. A real owner check on the
+protected deployment and canonical domain remains a release requirement.
 
 ## Canonical code path
 
-- Frontend: `web/src/privy/WalletLogin.tsx`, `browserSession.ts`, `web/src/App.tsx`.
+- Frontend: `web/src/privy/WalletLogin.tsx`, `OwnerWorkspace.tsx`, `browserSession.ts`, and `web/src/ProtectedApp.tsx`.
 - Backend: `server/src/security/privy.ts`, `stepUp.ts`, `totp.ts`, `server/src/api/auth.ts`, `routes.ts`.
 - Sessions: existing MIA HttpOnly, SameSite=Strict session cookie, hashed session record, and matched-route authentication/CSRF guard. The logout endpoint requires `x-mia-csrf: 1`; old setup/login clients retain their historical header compatibility, but are disabled in production Privy mode.
 - Owner: pre-approved `did:privy:...` from server configuration or administrator command; *never* automatically bind the first visitor. Once linked, the database binding has precedence over an environment change.
 - Protected actions: existing TOTP step-up and risk gates remain authoritative. Login is **not** permission to sign transactions, withdraw funds, or place live-money orders.
 - Wallet sign-in is the default. Embedded wallet auto-creation is off, and linked wallet addresses are read-only.
+- Authenticated identity sessions report separate dashboard and trading availability. Cross-tab notifications
+  carry no session credentials. Each tab revalidates against the existing auth-state API.
 
 ## Server and Privy Dashboard prerequisites
 
-1. Use the existing [Privy app](https://dashboard.privy.io/) and its App ID. The default release policy permits wallet sign-in. An owner-approved policy may also permit email verification and Google sign-in once those methods and any required OAuth callbacks are configured in the Privy Dashboard. Set `MIA_PRIVY_LOGIN_METHODS=wallet,email,google` for the same environment. Every method still requires the existing approved owner DID.
+1. Use the existing [Privy app](https://dashboard.privy.io/) and its App ID. The default release policy permits wallet sign-in. An owner-approved policy can enable passwordless email and Google after linking each method to the existing owner in Privy and configuring the provider's exact callbacks. Set `MIA_PRIVY_LOGIN_METHODS=wallet,email,google` for that environment. Add `passkey` only after the provider configuration and the owner's registered credential have been verified on the intended origin. The sign-in dialog selects configured methods with signup disabled. Every valid MIA session requires the approved owner DID.
 2. Register the **exact HTTPS frontend origin** in Privy's permitted origins. The browser must load over HTTPS on the real domain (localhost is only for development).
 3. Provision the backend's environment **outside source control**:
 
@@ -31,13 +35,15 @@ The Vercel identity gateway is in draft #155. The Privy One sign-in options and 
 
 ## Protected Privy One rehearsal
 
-Use the stable [Vercel branch alias](https://miaai-git-codex-mia-privy-one-owner-wallets-mia-a3d2.vercel.app/app/wallet)
+Use the stable [Autopilot preview](https://miaai-git-codex-mia-privy-one-owner-wallets-mia-a3d2.vercel.app/autopilot)
 after its deployment points to the reviewed #158 revision. Keep Vercel Authentication enabled and approve this
 exact HTTPS origin in Privy for the owner check. The `codex/mia-privy-one-owner-wallets` branch uses its own
 `mia_rehearsal_privy_one_preview` schema and the role from `scripts/privy-one-preview-grants.sql`. Bind its
 `MIA_WALLET_PREVIEW=1`, sensitive `MIA_WALLET_PREVIEW_DATABASE_URL` and owner setting to this Preview branch.
 The role handles owner sign-in, session recovery and sign-out. Production wallet metadata stays in its production
 scope. Removing or disabling the branch's preview switch and redeploying returns the rehearsal to the runtime gate.
+The owner can navigate between Autopilot and Wallet on this scope. Dashboard data remains unavailable and the
+PAPER and LIVE execution gates remain locked.
 
 ## Owner enrollment
 
@@ -53,10 +59,17 @@ scope. Removing or disabling the branch's preview switch and redeploying returns
 
 Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The backend requires the signed session ID on Privy access tokens. The signed-in production identity screen and the full Wallet and Smart Portfolio pages display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Preview sessions omit the wallet display. Session state and displayed addresses confer no funding or signing permission.
 
+The Connected Accounts card reports verified link status for the matching Privy owner without showing email
+addresses or provider identifiers. A linked passkey has no authority over MIA action step-up. Privy performs
+the account link itself. Require provider-enforced step-up or a supported server-mediated ceremony before
+adding link controls. The restricted hosted identity role cannot enroll or consume MIA TOTP credentials.
+
 ## Release checks — must all pass
 
 - [ ] Current PR head: CI typecheck, build, security scan, unit tests and Playwright tests pass.
 - [ ] A real wallet signs in through Privy on the staging HTTPS origin and receives a server-issued MIA session.
+- [ ] Sign-in from Autopilot keeps the route, and refresh and sign-out work across tabs.
+- [ ] The owner completes supported account linking, Google and email sign-in, and independent MFA challenges.
 - [ ] Invalid token, wrong audience, wrong owner, replay after logout and missing configuration all fail closed.
 - [ ] Signing in through an unintended Privy login method cannot authorize a MIA session (dashboard settings reviewed and possession/method proof decision recorded).
 - [ ] Cross-site/missing-CSRF logout cannot revoke an owner session. Genuine sign-out revokes MIA session and Privy browser session.

@@ -13,6 +13,12 @@ const ROUTES = new Map([
   ['/api/auth/state', 'GET'], ['/api/auth/privy/config', 'GET'],
   ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'],
 ]);
+const IDENTITY_READINESS = {
+  authentication: 'ready',
+  dashboardData: 'unavailable',
+  paperExecution: 'locked',
+  liveExecution: 'locked',
+} as const;
 
 /**
  * Each approved branch uses a distinct schema and login role with branch-scoped Preview bindings. Production
@@ -145,6 +151,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     const privy = privyClientConfig(state.linked);
     return json(url.pathname === '/api/auth/privy/config' ? privy : {
       mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
+      readiness: IDENTITY_READINESS,
       ...(state.expiresAt !== null ? {
         sessionTtlMs: state.remainingMs,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.
@@ -153,8 +160,9 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     });
   } catch (error) {
     if (error instanceof RateLimitError) return json({ error: error.message }, 429, { 'retry-after': String(error.retryAfterSec) });
-    if (error instanceof AuthError) return json({ error: error.message }, error.statusCode);
+    if (error instanceof AuthError)
+      return json({ error: error.message }, error.statusCode, error.statusCode === 503 ? { 'retry-after': '5' } : undefined);
     console.error('Privy wallet sign-in dependency failed', url.pathname);
-    return json({ error: 'The MIA wallet sign-in service is temporarily unavailable.' }, 503);
+    return json({ error: 'The MIA sign-in service is temporarily unavailable.' }, 503, { 'retry-after': '5' });
   }
 }
