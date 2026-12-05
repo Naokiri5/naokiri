@@ -109,7 +109,7 @@ A Privy token cannot prove that anyone just completed a challenge, so `mfaVerifi
   ```
 
   It prints a single-use code that is valid for 30 minutes and stores only its hash. The owner enters it in Security Center, scans or types the secret into an authenticator app, and confirms with a 6-digit code.
-- **Replacing** the authenticator needs a current code from the old one. **Lost device:** run the same command with `reset` (it is audited), then issue a new code.
+- **Replacing** the authenticator needs a session that already passed MFA plus a current code from the old one. **Lost device:** run the same command with `reset` (it is audited), then issue a new code.
 - **Rules:**
   - Codes are single use: the step must be newer than the last accepted one.
   - Verification belongs to one session. It ends with that session's logout, revocation or expiry, and lasts at most 12 hours.
@@ -119,6 +119,8 @@ A Privy token cannot prove that anyone just completed a challenge, so `mfaVerifi
   - the runtime can read and write `privy_mfa_v1` and `privy_mfa_throttle_v1`;
   - the runtime can only overwrite `privy_mfa_enroll_v1` with a consumed marker;
   - the runtime still cannot write `privy_link`.
+- Requests without a live owner session are refused before they reach the MFA throttle, so invented cookies cannot lock the owner out.
+- **Server enforcement is not wired yet:** no served route needs `mfaVerified` today, because every non-identity route is still behind the runtime gate. When PAPER or strategy routes are certified, each must check MFA on the server in the same transaction. The browser flag is for display only.
 - **Known limit:**
   - The authenticator secret is stored unencrypted in the identity schema, as in the SQLite design, and is readable by the restricted runtime role.
   - A follow-up can encrypt it with a Vercel-held key.

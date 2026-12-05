@@ -12,7 +12,10 @@
  *    holds the SHA-256 of a one-time code that the FIRST enrollment must present, so a stolen browser session alone
  *    can never add a second factor. The runtime can only mark it consumed. Re-enrollment needs a current code.
  *
- * Failures use their own throttle lane, so guessing codes cannot lock the owner out of signing in.
+ * Failures use their own throttle lane, so guessing codes cannot lock the owner out of signing in. Requests without a
+ * live owner session are refused before they reach that budget.
+ * Limit: the restricted runtime role can read and write this state, so MFA does not protect against a leaked runtime
+ * database credential (the same trust level as the SQLite design).
  * Every accepted step and every rejected code is appended to the hash-chained audit log.
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -119,21 +122,31 @@ export type EnrollBegin = { secret: string; otpauth: string; expiresInSec: numbe
 export class PostgresPrivyMfa {
   constructor(private readonly db: PostgresRehearsalSession, private readonly expectedOwner?: string) {}
 
+  /** The caller's session hash if it is a live owner session, else null. */
+  private async liveSession(query: PgQuery, appId: string, token: string, lock: boolean) {
+    const owner = await readOwner(query, lock, this.expectedOwner);
+    if (!owner) return null;
+    const session = sessionHash(appId, owner, token);
+    const now = await postgresClock(query);
+    const live = await query('SELECT expires_at::text FROM sessions WHERE token_hash=$1', [session]);
+    return live.length === 1 && postgresInteger(live[0].expires_at) > now ? { session, now } : null;
+  }
+
   /** Runs one throttled MFA step for a live owner session; rejected codes are counted and audited in their own commit. */
   private async attempt<T>(token: unknown, client: string, step: string,
     work: (query: PgQuery, session: string, now: number) => Promise<T>): Promise<T> {
     const appId = privyAppId();
-    if (!appId || typeof token !== 'string' || !SESSION_TOKEN.test(token)) throw new AuthError('An active MIA owner session is required.');
+    const noSession = () => new AuthError('An active MIA owner session is required.');
+    if (!appId || typeof token !== 'string' || !SESSION_TOKEN.test(token)) throw noSession();
+    // Check the session before reserving: requests with invented cookies must not spend the shared MFA budget
+    // (that would let anyone lock the owner out of verification).
+    if (!await this.db.readSnapshot(query => this.liveSession(query, appId, token, false))) throw noSession();
     const reservation = await this.db.transaction(query => reservePrivyAttempt(query, client, MFA_LANE));
     try {
       return await this.db.transaction(async query => {
-        const owner = await readOwner(query, true, this.expectedOwner);
-        if (!owner) throw new AuthError('An active MIA owner session is required.');
-        const session = sessionHash(appId, owner, token);
-        const now = await postgresClock(query);
-        const live = await query('SELECT expires_at::text FROM sessions WHERE token_hash=$1', [session]);
-        if (live.length !== 1 || postgresInteger(live[0].expires_at) <= now) throw new AuthError('An active MIA owner session is required.');
-        const result = await work(query, session, now);
+        const live = await this.liveSession(query, appId, token, true);
+        if (!live) throw noSession();
+        const result = await work(query, live.session, live.now);
         await settlePrivyAttempt(query, reservation, 'accepted', MFA_LANE);
         return result;
       });
@@ -159,6 +172,9 @@ export class PostgresPrivyMfa {
       const state = await lockState(query);
       const replacing = state.secret !== null;
       if (replacing) {
+        // Replacing the second factor needs a session that already passed it, plus a fresh code.
+        if (!(now - (state.verified[session] ?? -Infinity) < MFA_VERIFIED_MS))
+          throw new AuthError('Verify this session with your current authenticator before replacing it.', 409);
         if (!acceptCode(state, proof.otp, now)) reject('bad-code', 'A current code from your existing authenticator is required to replace it.');
       } else {
         const row = (await query('SELECT value FROM settings WHERE key=$1 FOR UPDATE', [MFA_ENROLL_KEY]))[0];

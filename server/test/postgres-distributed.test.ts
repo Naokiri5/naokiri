@@ -149,7 +149,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 1 });
       // Authenticator setup under RLS: only the operator (schema owner) can create a setup code; the runtime can
       // consume it, enroll, verify, and never forge a new code.
-      const setup = await new PostgresRehearsalSession(a, preview).transaction(q => issueSetupCode(q, Date.now()));
+      const setup = await new PostgresRehearsalSession(a, preview).transaction(q => issueSetupCode(q));
       await expect(b(`UPDATE ${preview}.settings SET value=$1 WHERE key='privy_mfa_enroll_v1'`,
         [JSON.stringify({ codeHash: 'a'.repeat(64), expiresAt: Date.now() + 60_000 })])).rejects.toMatchObject({ code: '42501' });
       await expect(b(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_mfa_enroll_v1','{}',0)`))

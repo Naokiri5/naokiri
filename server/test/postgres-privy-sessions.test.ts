@@ -334,7 +334,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
         await expect(sessions.mfa.beginEnrollment(token, { enrollCode: 'AAAA-BBBB-CCCC-DDDD' }, 'mfa-ip-1'))
           .rejects.toMatchObject({ statusCode: 403 });
         expect(await auditActions()).toContain('auth.mfa.failed');
-        const setup = await rehearsal().transaction(q => issueSetupCode(q, Date.now()));
+        const setup = await rehearsal().transaction(q => issueSetupCode(q));
         const begun = await sessions.mfa.beginEnrollment(token, { enrollCode: setup.toLowerCase() }, 'mfa-ip-1');
         expect(begun.otpauth).toContain(`secret=${begun.secret}`);
         // Single use: the stored grant is now only a consumed marker, without the hash.
@@ -349,12 +349,12 @@ describe('PostgreSQL Privy session rehearsal', () => {
       const first = await sessions.signIn(await proof(), 'mfa-client-2');
       let second: string | undefined;
       try {
-        const setup = await rehearsal().transaction(q => issueSetupCode(q, Date.now()));
+        const setup = await rehearsal().transaction(q => issueSetupCode(q));
         const { secret } = await sessions.mfa.beginEnrollment(first, { enrollCode: setup }, 'mfa-ip-2');
         await expect(sessions.mfa.confirmEnrollment(first, code(secret, 5), 'mfa-ip-2')).rejects.toMatchObject({ statusCode: 403 });
         await sessions.mfa.confirmEnrollment(first, code(secret), 'mfa-ip-2');
         expect((await sessions.sessionState(first) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: true });
-        await expect(rehearsal().transaction(q => issueSetupCode(q, Date.now()))).rejects.toThrow(/already enrolled/);
+        await expect(rehearsal().transaction(q => issueSetupCode(q))).rejects.toThrow(/already enrolled/);
 
         second = await sessions.signIn(await proof(), 'mfa-client-2b');
         expect((await sessions.sessionState(second) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: false });
@@ -380,10 +380,15 @@ describe('PostgreSQL Privy session rehearsal', () => {
     it('replaces an authenticator only with a current code and lets the operator reset it', async () => {
       const token = await sessions.signIn(await proof(), 'mfa-client-3');
       try {
-        const setup = await rehearsal().transaction(q => issueSetupCode(q, Date.now()));
+        const setup = await rehearsal().transaction(q => issueSetupCode(q));
         const { secret } = await sessions.mfa.beginEnrollment(token, { enrollCode: setup }, 'mfa-ip-3');
         await sessions.mfa.confirmEnrollment(token, code(secret), 'mfa-ip-3');
         await expect(sessions.mfa.beginEnrollment(token, { enrollCode: setup }, 'mfa-ip-3')).rejects.toMatchObject({ statusCode: 403 });
+        // A session that has not passed MFA cannot replace the authenticator, even with a valid current code.
+        const unverified = await sessions.signIn(await proof(), 'mfa-client-3b');
+        await expect(sessions.mfa.beginEnrollment(unverified, { otp: code(secret, 1) }, 'mfa-ip-3'))
+          .rejects.toMatchObject({ statusCode: 409 });
+        await sessions.logout(unverified);
         const next = await sessions.mfa.beginEnrollment(token, { otp: code(secret, 1) }, 'mfa-ip-3');
         expect(next.secret).not.toBe(secret);
         expect(await rehearsal().transaction(resetAuthenticator)).toBeGreaterThanOrEqual(1);
@@ -411,6 +416,9 @@ describe('PostgreSQL Privy session rehearsal', () => {
       try {
         expect((await post('/api/auth/mfa/verify', token, { otp: '123456' }, false))?.status).toBe(403);
         expect((await post('/api/auth/mfa/verify', token, { otp: '123456', mfaVerified: true }))?.status).toBe(400);
+        // Invented cookies are refused before they can spend the shared authenticator budget.
+        for (let i = 0; i < 25; i++) expect((await post('/api/auth/mfa/verify', 'f'.repeat(64), { otp: '123456' }))?.status).toBe(401);
+        expect(await query(`SELECT 1 FROM "${schema}".settings WHERE key='privy_mfa_throttle_v1'`)).toEqual([]);
         const statuses: number[] = [];
         for (let i = 0; i < 12; i++) statuses.push((await post('/api/auth/mfa/enroll', token, { step: 'begin', enrollCode: 'WRONG-CODE-XXXX' }))!.status);
         expect(statuses).toContain(429);

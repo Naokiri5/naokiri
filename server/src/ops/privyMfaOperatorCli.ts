@@ -13,6 +13,7 @@
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { appendPostgresAudit } from '../core/postgresAudit.js';
+import { postgresClock } from './postgresRehearsalSession.js';
 import { enrollmentCodeHash, MFA_ENROLL_KEY, MFA_KEY } from '../security/postgresPrivyMfa.js';
 
 export const MFA_SCHEMAS = ['mia_rehearsal_wallet_production', 'mia_rehearsal_privy_one_preview', 'mia_rehearsal_wallet_access'] as const;
@@ -24,15 +25,19 @@ export const newSetupCode = () => Array.from(randomBytes(16), byte => ALPHABET[b
 type Query = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 
 /** Stores the hash of a fresh setup code and returns the code. Refuses while an authenticator is enrolled. */
-export async function issueSetupCode(query: Query, nowMs: number) {
-  const current = (await query('SELECT value FROM settings WHERE key=$1', [MFA_KEY]))[0]?.value;
+export async function issueSetupCode(query: Query) {
+  const current = (await query('SELECT value FROM settings WHERE key=$1 FOR UPDATE', [MFA_KEY]))[0]?.value;
   if (typeof current === 'string' && JSON.parse(current).secret) {
     throw new Error('An authenticator is already enrolled. Replace it from Security Center with a current code, or run reset first.');
   }
+  // Expiry uses the database clock, the same clock the runtime checks it against.
+  const nowMs = await postgresClock(query);
   const code = newSetupCode();
   await query(`INSERT INTO settings(key,value,updated_at) VALUES($1,$2,$3)
     ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at`,
   [MFA_ENROLL_KEY, JSON.stringify({ codeHash: enrollmentCodeHash(code), expiresAt: nowMs + SETUP_CODE_TTL_MS }), nowMs]);
+  await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
+  await appendPostgresAudit(query, 'owner', 'auth.mfa.issue', { via: 'operator-cli', ttlMs: SETUP_CODE_TTL_MS }, 'MFA_AUDIT_UNVERIFIED');
   return code;
 }
 
@@ -58,7 +63,7 @@ async function main([command, schema]: string[]) {
     await client.query(`SET LOCAL search_path TO ${pg.escapeIdentifier(schema)}`);
     const query: Query = async (sql, params = []) => (await client.query(sql, params)).rows;
     if (command === 'issue') {
-      const code = await issueSetupCode(query, Date.now());
+      const code = await issueSetupCode(query);
       await client.query('COMMIT');
       console.log(`MIA authenticator setup code for ${schema} (valid 30 minutes, single use):\n\n  ${code}\n`);
     } else {
