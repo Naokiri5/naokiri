@@ -8,7 +8,7 @@ import { updateControl } from '../src/core/mode.js';
 import { ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { run } from '../src/db/db.js';
 import { config } from '../src/config.js';
-import { currentLease } from '../src/ops/lease.js';
+import { acquireOrRenewLease, currentLease } from '../src/ops/lease.js';
 import { laneCheckpoint } from '../src/ops/laneCheckpoint.js';
 import * as checkpoints from '../src/ops/laneCheckpoint.js';
 import { protectionMaxAgeMs } from '../src/ops/protectionHealth.js';
@@ -23,6 +23,7 @@ const hooks = vi.hoisted(() => ({
   books: async (): Promise<void> => {},
   tickers: async (): Promise<void> => {},
   deep: async (): Promise<void> => {},
+  background: async (): Promise<void> => {},
   calls: [] as string[],
 }));
 vi.mock('../src/market/fabric.js', async (orig) => ({
@@ -31,7 +32,7 @@ vi.mock('../src/market/fabric.js', async (orig) => ({
   refreshTickers: async () => { hooks.calls.push('ticker'); await hooks.tickers(); },
   refreshBooks: async () => { hooks.calls.push('books'); await hooks.books(); },
   refreshDeep: async () => { hooks.calls.push('scan'); await hooks.deep(); },
-  refreshBackground: async () => { hooks.calls.push('background'); },
+  refreshBackground: async () => { hooks.calls.push('background'); await hooks.background(); },
 }));
 vi.mock('../src/ops/backup.js', async (orig) => ({ ...(await orig<object>()), maybeScheduledBackup: () => null }));
 vi.mock('../src/whales/prints.js', async (orig) => ({ ...(await orig<object>()), scanPrints: async () => {} }));
@@ -69,7 +70,7 @@ describe('bounded lane tick', () => {
     acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
     stopBot(); _test.resetTakeoverRefusal(); _resetWatchdog();
     Object.assign(botStatus, { lastError: null, lastMonitorAt: 0, lastTickerAt: 0, monitorFailing: false });
-    hooks.books = async () => {}; hooks.tickers = async () => {}; hooks.deep = async () => {}; hooks.calls = [];
+    hooks.books = async () => {}; hooks.tickers = async () => {}; hooks.deep = async () => {}; hooks.background = async () => {}; hooks.calls = [];
     vi.mocked(oms.monitorPositions).mockClear(); vi.mocked(scanner.scanOnce).mockClear();
     vi.mocked(checkpoints.finishLaneCheckpoint).mockClear();
     attachBoundedRuntime();
@@ -133,6 +134,8 @@ describe('bounded lane tick', () => {
     hooks.tickers = async () => { run('UPDATE runtime_leases SET epoch=epoch+1 WHERE name=?', ENGINE_LEASE); };
     const replaced = await runBoundedTick(30_000);
     expect(statusOf(replaced)).toMatchObject({ protection: 'COMPLETED', scan: 'SKIPPED:PROTECTION_NOT_CURRENT' });
+    expect(replaced.protectionCurrent).toBe(false);
+    expect(scanner.scanOnce).not.toHaveBeenCalled();
 
     stopBot(); attachBoundedRuntime(); vi.mocked(scanner.scanOnce).mockClear();
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -140,7 +143,21 @@ describe('bounded lane tick', () => {
     hooks.tickers = async () => { vi.setSystemTime(Date.now() + protectionMaxAgeMs() + 1); };
     const stale = await runBoundedTick(30_000);
     expect(statusOf(stale)).toMatchObject({ protection: 'COMPLETED', scan: 'SKIPPED:PROTECTION_NOT_CURRENT' });
+    expect(stale.protectionCurrent).toBe(false);
     expect(scanner.scanOnce).not.toHaveBeenCalled();
+  });
+
+  it('reports expired protection at return after a completed background lane', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    hooks.background = async () => {
+      const lease = currentLease(ENGINE_LEASE)!;
+      const elapsed = protectionMaxAgeMs() + 1;
+      expect(acquireOrRenewLease(ENGINE_LEASE, lease.holder, elapsed + 10_000)).toMatchObject({ epoch: lease.epoch });
+      vi.setSystemTime(Date.now() + elapsed);
+    };
+    const report = await runBoundedTick(30_000);
+    expect(statusOf(report)).toMatchObject({ protection: 'COMPLETED', scan: 'COMPLETED', background: 'COMPLETED' });
+    expect(report.protectionCurrent).toBe(false);
   });
 
   it('never skips protection for budget, and starts no entry or background lane once the budget is spent', async () => {
