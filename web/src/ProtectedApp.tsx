@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ConnectedWallets, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
+import { PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { WalletAccess } from './privy/WalletAccess';
+import { SecurityCenter } from './privy/SecurityCenter';
 import { requirePrivyLogout } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, ApiError, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
@@ -104,10 +105,13 @@ function PrivyOwnerApp({ auth, load }: { auth: AuthState; load: () => Promise<vo
     // The server session is already revoked. WalletLogin finishes SDK logout when Privy is ready.
     await load();
   };
-  return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
+  return walletOnly ? <WalletOwnerSession onLogout={endPrivySession} ownerId={auth.walletOwnerId}
+    sessionRemainingMs={auth.sessionDeadline === undefined ? undefined : Math.max(0, auth.sessionDeadline - performance.now())} /> : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
 }
 
-function WalletOwnerSession({ onLogout, ownerId }: { onLogout: () => Promise<void>; ownerId?: string }) {
+function WalletOwnerSession({ onLogout, ownerId, sessionRemainingMs }: {
+  onLogout: () => Promise<void>; ownerId?: string; sessionRemainingMs?: number;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const signOut = async () => {
@@ -118,7 +122,8 @@ function WalletOwnerSession({ onLogout, ownerId }: { onLogout: () => Promise<voi
   };
   return <WalletAccess title="Signed in to MIA">
     <p>Your MIA owner session is active. The dashboard and trading services are locked.</p>
-    {ownerId && <ConnectedWallets ownerId={ownerId} />}
+    {ownerId ? <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }} sessionRemainingMs={sessionRemainingMs} />
+      : <p className="hint">Linked accounts appear on the canonical MIA domain.</p>}
     <button className="primary mia-wallet-button" onClick={signOut} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>
     {error && <div className="banner stale" role="alert">{error}</div>}
   </WalletAccess>;

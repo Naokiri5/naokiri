@@ -23,6 +23,10 @@
       "destination": "/api/auth-gateway"
     },
     {
+      "source": "/api/auth/health",
+      "destination": "/api/auth-gateway"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/runtime-gate"
     },

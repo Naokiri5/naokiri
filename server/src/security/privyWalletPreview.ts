@@ -4,14 +4,19 @@ import { RateLimitError } from '../core/ratelimit.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { AuthError, readSessionCookie, sessionCookie } from './authSession.js';
+import { authHealthTick, type AuthHealth } from './authHealth.js';
 import { allowsApiOrigin } from './origins.js';
 import { PostgresPrivySessions } from './postgresPrivySessions.js';
 import { isPrivyUserId, privyClientConfig, privyEnabled, privySignInBody } from './privyToken.js';
 
 const MAX_LOGIN_BYTES = 8192;
+const HEALTH_CACHE_MS = 30_000;
+let healthCache: { at: number; health: Promise<AuthHealth> } | null = null;
+/** Test hook. */
+export function _resetAuthHealthCache() { healthCache = null; }
 const ROUTES = new Map([
   ['/api/auth/state', 'GET'], ['/api/auth/privy/config', 'GET'],
-  ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'],
+  ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'], ['/api/auth/health', 'GET'],
 ]);
 
 /**
@@ -119,6 +124,18 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   const url = new URL(request.url);
   if (ROUTES.get(url.pathname) !== request.method) return undefined;
   const config = walletDeployment(url);
+  if (url.pathname === '/api/auth/health') {
+    // Status only: booleans and a reachability probe. No session, owner id, address or secret is returned.
+    // One probe per instance per HEALTH_CACHE_MS bounds database load from anonymous callers.
+    const now = Date.now();
+    if (!healthCache || now - healthCache.at >= HEALTH_CACHE_MS) {
+      healthCache = { at: now, health: authHealthTick(config
+        // An anonymous session-state read proves the restricted role can reach its schema and owner binding.
+        ? () => withSessions(config, async sessions => { await sessions.sessionState(undefined); }) : null) };
+    }
+    const health = await healthCache.health;
+    return json(health, health.status === 'ok' ? 200 : 503);
+  }
   if (!config) return undefined;
 
   const origin = request.headers.get('origin');

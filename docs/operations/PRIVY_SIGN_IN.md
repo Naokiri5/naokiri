@@ -84,3 +84,13 @@ The unit/Playwright fixtures **do not** count as a real-world Privy wallet sign-
 ## Rollback / incident handling
 
 Keep the identity changes in draft until the release checks pass. For an identity gateway rollback, turn off `MIA_WALLET_PRODUCTION` and redeploy the last verified Vercel revision with the runtime gate. Keep the canonical domain on the same project and retain the database and encrypted backups. Use offline passphrase recovery only on a controlled private server. Keep signing, funding, withdrawals and LIVE execution gated during authentication tests.
+
+## Wallet Nexus V2 increment: capability model, Security Center, auth health
+
+This increment builds on the identity gateway above. It does not add an execution path.
+
+- `web/src/auth/access.ts` holds the blueprint contracts: `AuthState`, `RuntimeReadiness`, `canAccess`, `safeReturnPath`, `loadEntryState`, `mayBeginLink` and `afterLinkStillOwner`. `wallet:sign` and `live:execute` are always false. `paper:run` and `strategy:edit` need certified dashboard and PAPER runtimes plus a server-verified MFA session. The module controls browser display only; server routes keep their own fail-closed checks.
+- The signed-in owner screen now shows a Security Center. It lists the session expiry, the server MFA status, linked Google and email sign-in methods, linked wallets and the permission table. Sign-in methods and wallets appear only when the Privy SDK account matches the owner DID. Linking stays disabled until MFA is verified by the server, and accounts are never merged by email or wallet matching.
+- `GET /api/auth/health` is the fifth identity route allowed through the runtime gate. It returns booleans only: app id, login methods, owner DID, canonical origin, embedded wallets off, and a database probe (`ok`, `failed` or `skipped`). It never returns the owner id, an address, a session or a secret. Responses are `200` only when everything is healthy, and `503` otherwise. Each instance runs at most one database probe every 30 seconds.
+
+Still pending (not claimed by this increment): server-verified MFA, active-session list and revocation, security activity feed, scheduled auth workers (token refresh, session cleanup, wallet watchdog, suspicious-access review), and the production role, secret and switch on the canonical domain.
