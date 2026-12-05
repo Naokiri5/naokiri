@@ -63,7 +63,7 @@ import { authorizeWatchdogRequest, signWatchdogHealth, watchdogRequestCredential
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
 import { SESSION_ENVIRONMENTS, SESSION_MINDS, sessionPreflight } from '../ops/sessionPreflight.js';
-import { paperSpotSessionView } from '../ops/paperSpotSessionView.js';
+import { isObservedPaperSpotSession, paperSpotSessionView } from '../ops/paperSpotSessionView.js';
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
@@ -99,12 +99,15 @@ const passphraseOnly = () => {
 };
 const PW = z.string().min(1).max(1024);
 const SESSION_STEP_UP = z.object({ password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional() }).strict();
+const EXPECTED_VERSION = z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional();
+const PAPER_SESSION_VERSION_CHANGED = 'PAPER_SESSION_VERSION_CHANGED';
 /** Run Session: step-up proof plus the owner's mandate (authorized capital and duration). */
-const SESSION_RUN = z.object({
-  password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional(),
+const SESSION_RUN = SESSION_STEP_UP.extend({
   capitalCeiling: z.number().finite().positive().max(1e12),
   durationHours: z.number().int().min(MANDATE_LIMITS.minDurationHours).max(MANDATE_LIMITS.maxDurationHours),
-}).strict();
+  expectedSessionVersion: EXPECTED_VERSION,
+});
+const SESSION_CLOSE = z.strictObject({ expectedSessionVersion: EXPECTED_VERSION });
 const INTERVAL = z.enum(['15m', '1h', '4h']);
 /** Path ids and short query tokens: one string, bounded. Repeated query keys (arrays) are rejected as 400, never bound to SQL. */
 const ID = z.string().min(1).max(150);
@@ -112,6 +115,28 @@ const idOf = (req: FastifyRequest) => z.object({ id: ID }).parse(req.params).id;
 const TOKEN = z.string().trim().min(1).max(60);
 const MONTH = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM');
 const httpError = (code: number, msg: string) => Object.assign(new Error(msg), { statusCode: code });
+
+/** An observed version protects owner commands from applying to a replacement session.
+ * Backward-compatible callers can omit it. The check and mutation share the writer transaction. */
+function withPaperSessionVersion<T>(expected: number | null | undefined, mutate: () => T): T {
+  if (expected === undefined) return mutate();
+  return tx(() => {
+    const current = durableSessionStatus();
+    if ((current?.version ?? null) !== expected || (current && !isObservedPaperSpotSession(current, Date.now()))) {
+      throw Object.assign(httpError(409, 'The PAPER session changed. Refresh its status before requesting another action.'),
+        { code: PAPER_SESSION_VERSION_CHANGED });
+    }
+    return mutate();
+  });
+}
+
+function publishSessionChange(req: FastifyRequest) {
+  try {
+    bus.publish('bot', botStatusView());
+  } catch (err) {
+    req.log.warn({ err }, 'PAPER session committed but bot status could not be published');
+  }
+}
 /** Programming/infrastructure faults: these are server errors (500, logged), never "bad request". */
 const isServerFault = (e: any) => e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError
   || /^ERR_SQLITE|^SQLITE/.test(String(e?.code ?? '')) || /SQLITE_|database is locked/i.test(String(e?.message ?? ''));
@@ -140,6 +165,8 @@ export async function routes(app: FastifyInstance) {
     }
     if (err instanceof oms.OmsError) return reply.code(409).send({ error: err.message });
     if (err instanceof IncidentError) return reply.code(err.statusCode).send({ error: err.message });
+    if (err?.statusCode === 409 && err.code === PAPER_SESSION_VERSION_CHANGED)
+      return reply.code(409).send({ error: err.message, code: PAPER_SESSION_VERSION_CHANGED });
     if (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 500) return reply.code(err.statusCode).send({ error: String(err.message ?? err) });
     if (isServerFault(err) || (Number.isInteger(err?.statusCode) && err.statusCode >= 500)) {
       req.log.error({ err }, 'unhandled server error');
@@ -193,18 +220,19 @@ export async function routes(app: FastifyInstance) {
     return paperSoakTelemetry();
   });
   app.post('/api/session/paper-spot/run', async (req) => {
-    const { capitalCeiling, durationHours, ...proof } = SESSION_RUN.parse(req.body ?? {});
+    const { capitalCeiling, durationHours, expectedSessionVersion, ...proof } = SESSION_RUN.parse(req.body ?? {});
     stepUp(req, proof);
     const fence = activeEngineFence();
     if (!fence) throw httpError(409, 'The active engine must authorize a paper session.');
-    const session = authorizePaperSpotSession(botStatus, fence, { capitalCeiling, durationHours, authorizedBy: `owner:${stepUpMethod()}` });
-    bus.publish('bot', botStatusView());
+    const session = withPaperSessionVersion(expectedSessionVersion, () =>
+      authorizePaperSpotSession(botStatus, fence, { capitalCeiling, durationHours, authorizedBy: `owner:${stepUpMethod()}` }));
+    publishSessionChange(req);
     return { state: session.state };
   });
   app.post('/api/session/paper-spot/close', async (req) => {
-    z.object({}).strict().parse(req.body ?? {});
-    const session = requestPaperSpotClose();
-    bus.publish('bot', botStatusView());
+    const { expectedSessionVersion } = SESSION_CLOSE.parse(req.body ?? {});
+    const session = withPaperSessionVersion(expectedSessionVersion, requestPaperSpotClose);
+    publishSessionChange(req);
     return { state: session?.state ?? 'CLOSED' };
   });
   // ── protection incidents (persistent; owner acknowledgement) ──

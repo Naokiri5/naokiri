@@ -3,6 +3,7 @@ import { all, closeDb, run } from '../src/db/db.js';
 import { buildApp } from '../src/index.js';
 import { _test as engineTest, attachBoundedRuntime, drainBot } from '../src/bot/bot.js';
 import { config } from '../src/config.js';
+import { bus } from '../src/core/bus.js';
 import { getControl, updateControl } from '../src/core/mode.js';
 import { FAST_RESEARCH_MAX_AGE_MS } from '../src/choice/dualResearch.js';
 import { runDualResearchPass, _resetDualResearchForTests } from '../src/choice/dualRuntime.js';
@@ -62,24 +63,57 @@ describe('Autopilot session preflight', () => {
       expect((await engineTest.protectionLane()).status).toBe('COMPLETED');
 
       const request = { password: 'session readiness owner', capitalCeiling: 500, durationHours: 1 };
-      expect((await command('run', request)).json()).toEqual({ state: 'RUNNING' });
+      const staleRun = await command('run', { ...request, expectedSessionVersion: 1 });
+      expect(staleRun.statusCode).toBe(409);
+      expect(staleRun.json()).toMatchObject({ code: 'PAPER_SESSION_VERSION_CHANGED', error: expect.stringMatching(/PAPER session changed/) });
+      expect(all('SELECT version FROM brainos_sessions')).toEqual([]);
+      expect((await command('run', { ...request, expectedSessionVersion: null })).json()).toEqual({ state: 'RUNNING' });
       const duplicate = await command('run', request);
       expect(duplicate.statusCode).toBeGreaterThanOrEqual(400);
       expect(duplicate.json().error).toMatch(/SESSION_NOT_CLOSED/);
-      expect((await read(sessionPath)).json().snapshot).toMatchObject({
+      const active = (await read(sessionPath)).json().snapshot;
+      expect(active).toMatchObject({
         session: { state: 'RUNNING' }, lifecycle: [{ kind: 'OWNER_OPEN_SPOT_PAPER_SESSION' }],
       });
 
-      expect((await command('close', {})).json()).toEqual({ state: 'CLOSING_DRAINING_ENTRIES' });
+      expect((await command('close', { expectedSessionVersion: null })).statusCode).toBe(409);
+      const failPublication = () => { throw new Error('fixture unavailable bot subscriber'); };
+      bus.once('bot', failPublication);
+      try {
+        const close = await command('close', { expectedSessionVersion: active.session.version });
+        expect(close.statusCode).toBe(200);
+        expect(close.json()).toEqual({ state: 'CLOSING_DRAINING_ENTRIES' });
+      } finally { bus.off('bot', failPublication); }
       expect((await command('close', {})).json()).toEqual({ state: 'CLOSING_DRAINING_ENTRIES' });
       expect((await engineTest.protectionLane()).status).toBe('COMPLETED');
-      expect((await read(sessionPath)).json().snapshot).toMatchObject({
+      const closed = (await read(sessionPath)).json().snapshot;
+      expect(closed).toMatchObject({
         session: { state: 'CLOSED' },
         lifecycle: [{ kind: 'DRAIN_COMPLETE' }, { kind: 'OWNER_CLOSE_REQUESTED' }, { kind: 'OWNER_OPEN_SPOT_PAPER_SESSION' }],
         reconciliation: { status: 'RECONCILED' },
       });
       expect(all("SELECT id FROM audit_log WHERE action='session.paper_spot.run'")).toHaveLength(1);
       expect(all('SELECT id FROM orders')).toEqual([]);
+
+      expect((await command('run', { ...request, expectedSessionVersion: closed.session.version })).json()).toEqual({ state: 'RUNNING' });
+      const replacement = (await read(sessionPath)).json().snapshot.session;
+      expect(replacement.openedVersion).toBeGreaterThan(active.session.openedVersion);
+      const recorded = all('SELECT * FROM brainos_session_events');
+      const staleClose = await command('close', { expectedSessionVersion: active.session.version });
+      expect(staleClose.statusCode).toBe(409);
+      expect(staleClose.json()).toMatchObject({ code: 'PAPER_SESSION_VERSION_CHANGED', error: expect.stringMatching(/PAPER session changed/) });
+      expect((await read(sessionPath)).json().snapshot.session).toEqual(replacement);
+      expect(all('SELECT * FROM brainos_session_events')).toEqual(recorded);
+
+      // A singleton for a different session mind is unavailable in this PAPER spot view.
+      run("UPDATE brainos_sessions SET mind='FAST'");
+      try {
+        expect((await read(sessionPath)).json()).toMatchObject({ state: 'UNAVAILABLE', canClose: false });
+        const wrongScope = await command('close', { expectedSessionVersion: replacement.version });
+        expect(wrongScope.statusCode).toBe(409);
+        expect(wrongScope.json().code).toBe('PAPER_SESSION_VERSION_CHANGED');
+        expect(all('SELECT * FROM brainos_session_events')).toEqual(recorded);
+      } finally { run("UPDATE brainos_sessions SET mind='SPOT_PAPER'"); }
     } finally {
       try { expect(await drainBot()).toBe(true); }
       finally { config.offline = originalOffline; }

@@ -37,6 +37,13 @@ type EntryView = { status: 'SESSION_GATE_CLEAR' | 'BLOCKED' | 'UNAVAILABLE'; rea
 const isObservedTime = (value: number | null, at: number): value is number =>
   value !== null && Number.isSafeInteger(value) && value > 0 && value <= at;
 
+export function isObservedPaperSpotSession(stored: DurableBrainosSession | null, at: number): stored is DurableBrainosSession {
+  return stored?.environment === 'PAPER' && stored.mind === 'SPOT_PAPER' && STATES.has(stored.state) &&
+    (stored.market_scope === null || stored.market_scope === 'BINANCE_SPOT') &&
+    Number.isSafeInteger(stored.version) && stored.version > 0 && Number.isSafeInteger(stored.fence_epoch) && stored.fence_epoch >= 0 &&
+    isObservedTime(stored.updated_at, at);
+}
+
 function matchesMandate(row: LifecycleRow, current: TradingMandate): boolean {
   try {
     const recorded = row.mandate_json === null ? null : completeMandate(JSON.parse(row.mandate_json));
@@ -92,10 +99,7 @@ export function paperSpotSessionView(engine: EngineView, at = Date.now()) {
   if (!isDbOpen()) throw Object.assign(new Error('PAPER session observation unavailable'), { statusCode: 503 });
   return readOnlySnapshot(() => {
     const { preflight, session: stored, lease, mode, integrity, positionEvidenceExpiresAt } = paperSpotPreflightEvidence(engine, at, at);
-    const session = stored?.environment === 'PAPER' && stored.mind === 'SPOT_PAPER' && STATES.has(stored.state) &&
-      (stored.market_scope === null || stored.market_scope === 'BINANCE_SPOT') &&
-      Number.isSafeInteger(stored.version) && stored.version > 0 && Number.isSafeInteger(stored.fence_epoch) && stored.fence_epoch >= 0 &&
-      isObservedTime(stored.updated_at, at) ? stored : null;
+    const session = isObservedPaperSpotSession(stored, at) ? stored : null;
     const lifecycle = session ? currentLifecycle(session, at) : [];
     const openedVersion = lifecycle.at(-1)?.version ?? null;
     const activeLease = !config.offline && lease && ownsFenceAt(lease, lease, at) &&

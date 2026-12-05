@@ -424,9 +424,21 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
   // The offline server never enables Run Session, so only the paper-session read model and the run command are
   // stubbed here; this test exercises the browser control, while server rejection is covered in durable-session tests.
   let runs = 0;
-  await page.route('**/api/session/paper-spot', (route) => route.fulfill({ json: {
-    state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
-    authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 } } }));
+  await page.route('**/api/session/paper-spot', (route) => {
+    const observedAt = Date.now();
+    const expiresAt = observedAt + 45_000;
+    return route.fulfill({ json: {
+      state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
+      snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', observedAt, expiresAt, readinessExpiresAt: expiresAt,
+        session: null, lifecycle: [], runtimeGeneration: { epoch: 1, acquiredAt: observedAt - 1_000, expiresAt },
+        entry: { status: 'BLOCKED', reason: 'No PAPER session is authorized.' },
+        protection: { status: 'CURRENT', lastCompletedAt: observedAt - 50, expiresAt, reason: 'A protection pass completed.' },
+        reconciliation: { status: 'RECONCILED', reason: 'The PAPER account reconciles.' },
+      },
+      authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 },
+    } });
+  });
   await page.route('**/api/session/paper-spot/run', (route) => { runs++; return route.fulfill({ json: { state: 'RUNNING' } }); });
   try {
     await page.goto('/autopilot');
@@ -446,7 +458,7 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
     expect(runs).toBe(0);
     const sent = page.waitForRequest('**/api/session/paper-spot/run');
     await handle.focus(); await page.keyboard.press('Enter');
-    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24 });
+    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24, expectedSessionVersion: null });
     await page.waitForTimeout(300);
     expect(runs).toBe(1);
   } finally {

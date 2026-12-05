@@ -1,11 +1,12 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, authInfo, fmt, useApi } from '../api';
+import { api, ApiError, authInfo, fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { Badge, Card, Empty, ErrorLine, Freshness, Meter, Modal } from '../ui';
 import { SwipeAuthorize } from '../components/authorization/SwipeAuthorize';
 import { useRibbon, type ShellState } from '../StatusRibbon';
 import { paperObservationRemainingMs, readPaperSessionSnapshot, type PaperSessionSnapshot } from '../paperSessionSnapshot';
+import { canReviewPaperAction, observePaperAction, paperActionAcknowledged, type PaperSessionAction, type PaperSessionCommand } from '../paperSessionAction';
 
 export type Mind = 'FAST' | 'DEEP';
 export type Environment = 'PAPER' | 'LIVE';
@@ -76,10 +77,38 @@ const paperSessionLabels: Record<string, string> = {
 };
 const sessionTopics = ['mode', 'risk', 'health', 'bot', 'position', 'order'];
 const researchCheckIds = new Set(['connections', 'market-data', 'brainos-dependencies', 'execution-lane']);
+const SESSION_ACTION_TIMEOUT_MS = 12_000;
+
+type ActionReply = { status: 'accepted' | 'uncertain' } | { status: 'denied'; message: string };
+type ActionCheck = {
+  phase: 'checking' | 'unconfirmed'; action: PaperSessionAction; reply: ActionReply;
+  baseline: PaperSessionSnapshot; after: number; requestedByOwner: boolean;
+};
+type ActionFeedback = ActionCheck | { phase: 'submitting'; action: PaperSessionAction } |
+  { phase: 'reviewable'; action: PaperSessionAction; accepted: boolean } |
+  { phase: 'observed'; action: PaperSessionAction; accepted: boolean; changedAuthorization: boolean } |
+  { phase: 'denied'; action: PaperSessionAction; message: string };
+
+function actionLocked(feedback: ActionFeedback | null): boolean {
+  return feedback?.phase === 'submitting' || feedback?.phase === 'checking' || feedback?.phase === 'unconfirmed';
+}
+
+function knownActionDenial(failure: unknown): failure is ApiError {
+  return failure instanceof ApiError && (failure.status === 401 || failure.status === 403 ||
+    (failure.status === 409 && failure.code === 'PAPER_SESSION_VERSION_CHANGED'));
+}
 
 /** The session header and timeline share this single owner-authorized request. */
-export function usePaperSession(enabled: boolean) {
-  const paper = useApi<PaperSpotPreflight>(enabled ? '/api/session/paper-spot' : null,
+export function usePaperSession(runtimeAccess: boolean, selected: boolean) {
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
+  const attempt = useRef<ActionFeedback | null>(null);
+  const post = useRef<AbortController | null>(null);
+  const updateFeedback = useCallback((next: ActionFeedback) => {
+    attempt.current = next;
+    setFeedback(next);
+  }, []);
+  const actionBusy = feedback?.phase === 'submitting' || feedback?.phase === 'checking';
+  const paper = useApi<PaperSpotPreflight>(runtimeAccess && (selected || actionBusy) ? '/api/session/paper-spot' : null,
     { topics: sessionTopics, every: 15_000, isolatePath: true, nonOverlapping: true });
   const [deadlineVersion, expire] = useState(0);
   const hasSnapshot = !!paper.data && Object.hasOwn(paper.data, 'snapshot');
@@ -105,6 +134,65 @@ export function usePaperSession(enabled: boolean) {
     return () => window.clearTimeout(timer);
   }, [deadline, deadlineVersion]);
 
+  useEffect(() => () => {
+    const controller = post.current;
+    post.current = null;
+    controller?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!feedback || (feedback.phase !== 'checking' && feedback.phase !== 'unconfirmed') || feedback.reply.status === 'denied' ||
+      !available || paper.requestedAt === null || paper.requestedAt < feedback.after) return;
+    if (attempt.current !== feedback) return;
+    const accepted = feedback.reply.status === 'accepted';
+    const observed = observePaperAction(feedback.action, feedback.baseline, snapshot, accepted);
+    if (observed) updateFeedback({ phase: 'observed', action: feedback.action,
+      accepted, changedAuthorization: observed === 'authorization-changed' });
+    else if (feedback.requestedByOwner && canReviewPaperAction(feedback.baseline, snapshot))
+      updateFeedback({ phase: 'reviewable', action: feedback.action, accepted });
+  }, [available, feedback, paper.requestedAt, snapshot, updateFeedback]);
+
+  async function checkOutcome(check: ActionCheck) {
+    updateFeedback(check);
+    await paper.reload();
+    if (attempt.current !== check) return;
+    updateFeedback(check.reply.status === 'denied'
+      ? { phase: 'denied', action: check.action, message: check.reply.message }
+      : { ...check, phase: 'unconfirmed' });
+  }
+
+  async function submit(command: PaperSessionCommand) {
+    const { action } = command;
+    if (!runtimeAccess || !selected || !available || actionLocked(attempt.current) ||
+      !(action === 'run' ? currentData.canRun && readinessCurrent : currentData.canClose)) return;
+
+    // Revalidate the display deadline at the gesture. The server compares the session version inside the mutation.
+    const baseline = snapshot;
+    const expiresAt = action === 'run' ? baseline.readinessExpiresAt : baseline.expiresAt;
+    if (expiresAt === null || paperObservationRemainingMs(baseline.observedAt, expiresAt, paper.requestedAt, performance.now()) <= 0) return;
+    const expectedSessionVersion = baseline.session?.version ?? null;
+    if (command.action === 'run' && command.reviewedVersion !== expectedSessionVersion) return;
+    const mandate = command.action === 'run'
+      ? { password: command.password, capitalCeiling: command.capitalCeiling, durationHours: command.durationHours } : {};
+    const body = { ...mandate, expectedSessionVersion };
+    updateFeedback({ phase: 'submitting', action });
+    const controller = new AbortController();
+    post.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), SESSION_ACTION_TIMEOUT_MS);
+    let reply: ActionReply;
+    try {
+      const result = await api<unknown>(`/api/session/paper-spot/${action}`, { body, signal: controller.signal });
+      reply = { status: paperActionAcknowledged(action, result) ? 'accepted' : 'uncertain' };
+    } catch (failure) {
+      reply = knownActionDenial(failure) ? { status: 'denied', message: failure.message } : { status: 'uncertain' };
+    } finally {
+      window.clearTimeout(timer);
+    }
+    if (post.current !== controller) return;
+    post.current = null;
+    await checkOutcome({ phase: 'checking', action, reply, baseline, after: performance.now(), requestedByOwner: false });
+  }
+
   return {
     data: isLegacy ? currentData : available ? {
       ...currentData,
@@ -122,6 +210,15 @@ export function usePaperSession(enabled: boolean) {
     protectionCurrent,
     status: available ? 'current' as const : isLegacy ? 'legacy' as const :
       currentData && snapshot ? 'stale' as const : paper.error || paper.data ? 'unavailable' as const : 'waiting' as const,
+    feedback,
+    actionBusy,
+    actionLocked: actionLocked(feedback),
+    submit,
+    checkOutcome: () => {
+      const pending = attempt.current;
+      if (runtimeAccess && selected && pending?.phase === 'unconfirmed')
+        return checkOutcome({ ...pending, phase: 'checking', after: performance.now(), requestedByOwner: true });
+    },
     reload: paper.reload,
   };
 }
@@ -318,6 +415,32 @@ function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry 
   </section>;
 }
 
+function PaperActionStatus({ feedback }: { feedback: ActionFeedback }) {
+  const label = feedback.action === 'run' ? 'Run Session' : 'Close Session';
+  switch (feedback.phase) {
+    case 'submitting': return <p role="status" aria-label="PAPER session action">Submitting {label}…</p>;
+    case 'checking':
+      if (feedback.reply.status === 'denied') return <ErrorLine e={`${label} denied. ${feedback.reply.message}`} />;
+      return <p role="status" aria-label="PAPER session action">
+        {feedback.reply.status === 'accepted' && `${label} accepted. `}Checking outcome…
+      </p>;
+    case 'unconfirmed': return <p role="status" aria-label="PAPER session action">
+      {feedback.reply.status === 'accepted' && `${label} accepted. `}The recorded session outcome is unconfirmed.
+    </p>;
+    case 'reviewable': return <p role="status" aria-label="PAPER session action">
+      {feedback.accepted ? `The earlier ${label} was accepted. Its recorded outcome remains unconfirmed. `
+        : `The earlier ${label} response remains unconfirmed. `}Review the current session before making a new request.
+    </p>;
+    case 'denied': return <ErrorLine e={`${label} denied. ${feedback.message}`} />;
+    case 'observed': return <p role="status" aria-label="PAPER session action">
+      {feedback.changedAuthorization ? 'A different PAPER authorization is current. '
+        : 'The recorded PAPER session state was checked. '}
+      {feedback.accepted ? (feedback.changedAuthorization ? `The earlier ${label} was accepted.` : `${label} accepted.`)
+        : `The ${label} response remains unconfirmed.`}
+    </p>;
+  }
+}
+
 function SessionPreflight({ mind, environment, view, shell, identityOnly, paper }: {
   mind: Mind; environment: Environment; view: PreflightView; shell: ShellState; identityOnly: boolean; paper: PaperSessionView;
 }) {
@@ -325,11 +448,10 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
   const reasonId = useId();
   const capitalHint = useId();
   const [showStepUp, setShowStepUp] = useState(false);
+  const [reviewedVersion, setReviewedVersion] = useState<number | null | undefined>(undefined);
   const [credential, setCredential] = useState('');
   const [capital, setCapital] = useState('');
   const [durationHours, setDurationHours] = useState(24);
-  const [pending, setPending] = useState(false);
-  const [actionError, setActionError] = useState('');
   const { preflight, error, reload } = view;
   const researchChecks = preflight?.checks.filter(check => environment === 'LIVE' || researchCheckIds.has(check.id));
   const soak = useApi<PaperSoakTelemetry>(!identityOnly && environment === 'PAPER' ? '/api/session/paper-soak' : null,
@@ -345,40 +467,43 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
     !(paperState.state === 'RUNNING' && check.id === 'session-lifecycle'));
   const title = emergency ? 'Emergency stop active' : environment === 'LIVE' ? 'Live execution locked' :
     paperSessionLabel || (identityOnly ? 'BrainOS runtime awaiting activation' : paperUnavailable ? 'Readiness unavailable' :
-      closedWithHistory ? 'Paper session closed' : paperState?.canRun ? 'Ready to authorize' : paperBlocker ? 'Paper session blocked' : 'Checking readiness');
+      closedWithHistory ? 'Paper session closed' : paper.snapshot && paperState?.canRun ? 'Ready to authorize' :
+        paper.status === 'legacy' ? 'Session commands unavailable' : paperBlocker ? 'Paper session blocked' : 'Checking readiness');
   const details = emergency ? 'New entries are blocked. Review position protection in the Risk Center.'
     : environment === 'LIVE' ? 'Real-money execution is locked.'
     : identityOnly ? 'Autonomous Binance spot PAPER operation requires a qualified financial runtime and protection service.'
     : paper.status === 'stale' ? 'The PAPER session observation expired. Refresh checks to try again.'
     : paperState?.state === 'UNAVAILABLE' && paper.snapshot ? paper.snapshot.entry.reason
     : paperUnavailable ? 'Paper session readiness is unavailable. Refresh checks to try again.'
+    : paper.status === 'legacy' ? 'Session commands require a current versioned PAPER observation.'
     : paperState?.state === 'CLOSING_DRAINING_ENTRIES' ? 'New entries are blocked while pending work and open positions are reconciled.'
     : paperState?.state === 'RUNNING' && paper.snapshot ? paper.snapshot.entry.reason
     : paperBlocker?.detail ?? (paperState?.state === 'RUNNING'
       ? 'MIA is monitoring Binance spot markets and existing paper positions.'
       : 'Binance spot paper sessions use simulated funds.');
-  const canRun = !identityOnly && paperState?.canRun === true;
-  const canClose = !identityOnly && paperState?.canClose === true;
+  const commandsAvailable = !identityOnly && environment === 'PAPER' && !!paper.snapshot && !paper.actionLocked;
+  const canRun = commandsAvailable && paperState?.canRun === true;
+  const canClose = commandsAvailable && paperState?.canClose === true;
   const usesAuthenticator = authInfo.mode === 'privy';
   const maxCapital = paperState?.authorization?.maxCapital ?? 0;
   const capitalValue = Number(capital);
   const capitalValid = capital.trim() !== '' && Number.isFinite(capitalValue) && capitalValue > 0 && capitalValue <= maxCapital;
+  const currentVersion = paper.snapshot ? paper.snapshot.session?.version ?? null : undefined;
+  const reviewChanged = reviewedVersion !== currentVersion;
+
+  function openStepUp() {
+    setReviewedVersion(currentVersion);
+    setShowStepUp(true);
+  }
 
   async function changeSession(action: 'run' | 'close') {
-    if (pending || (action === 'run' ? !canRun || !credential || !capitalValid : !canClose)) return;
-    const body = action === 'run' ? { password: credential, capitalCeiling: capitalValue, durationHours } : {};
+    if (action === 'run' ? !canRun || !credential || !capitalValid || reviewChanged : !canClose) return;
+    const command: PaperSessionCommand = action === 'run'
+      ? { action, password: credential, capitalCeiling: capitalValue, durationHours, reviewedVersion } : { action };
     setCredential('');
     setShowStepUp(false);
-    setActionError('');
-    setPending(true);
-    try {
-      await api(`/api/session/paper-spot/${action}`, { body });
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not update the paper session.');
-    } finally {
-      await Promise.all([paper.reload(), reload(), soak.reload()]);
-      setPending(false);
-    }
+    await paper.submit(command);
+    await Promise.all([reload(), soak.reload()]);
   }
 
   function dismissStepUp() {
@@ -392,13 +517,15 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
         <h2 id={headingId}>Trading session</h2>
         <div className="row" role="status"><Badge v={title} tone={emergency ? 'b-bad' : paperUnavailable || paperBlocker ? 'b-warn' : 'b-neutral'} /></div>
         <p id={reasonId}>{details}</p>
-        <ErrorLine e={actionError} />
+        {!identityOnly && environment === 'PAPER' && paper.feedback && <PaperActionStatus feedback={paper.feedback} />}
       </div>
-      <div className="mia-session-actions" aria-busy={pending}>
-        <button type="button" className="primary" disabled={!canRun || pending} aria-describedby={reasonId} onClick={() => setShowStepUp(true)}>
+      <div className="mia-session-actions" aria-busy={environment === 'PAPER' && paper.actionBusy}>
+        <button type="button" className="primary" disabled={!canRun} aria-describedby={reasonId} onClick={openStepUp}>
           <Icon name="play" size={17} /> Run Session
         </button>
-        <button type="button" disabled={!canClose || pending} aria-describedby={reasonId} onClick={() => void changeSession('close')}>Close Session</button>
+        <button type="button" disabled={!canClose} aria-describedby={reasonId} onClick={() => void changeSession('close')}>Close Session</button>
+        {environment === 'PAPER' && paper.feedback?.phase === 'unconfirmed' &&
+          <button type="button" className="sm" onClick={() => void paper.checkOutcome()}>Check outcome</button>}
         {identityOnly
           ? <Link to="/settings#settings-guardian" className="mia-panel-link"><Icon name="shield" size={17} /> Guardian status</Link>
           : <Link to="/risk" className="mia-panel-link"><Icon name="shield" size={17} /> Emergency controls</Link>}
@@ -494,8 +621,9 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
           <div><dt>Session duration</dt><dd>{DURATIONS.find((option) => option.hours === durationHours)?.label}</dd></div>
           <div><dt>Withdrawal permission</dt><dd>Not granted</dd></div>
         </dl>
-        <SwipeAuthorize label="Swipe to authorize" busy={pending}
-          disabled={!credential || !capitalValid || !canRun}
+        {reviewChanged && <p role="status">The PAPER session changed during authorization. Reopen Run Session to review it.</p>}
+        <SwipeAuthorize label="Swipe to authorize" busy={paper.actionBusy}
+          disabled={!credential || !capitalValid || !canRun || reviewChanged}
           onAuthorize={() => void changeSession('run')} />
         <div className="row">
           <button type="button" onClick={dismissStepUp}>Cancel</button>

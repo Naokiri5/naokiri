@@ -55,7 +55,7 @@ test('legacy PAPER observations use completed checkpoints and clear on a failed 
   await page.route('**/api/session/paper-spot', async (route) => {
     const response = await route.fetch();
     const { snapshot: _snapshot, ...legacy } = await response.json();
-    await route.fulfill({ response, json: legacy });
+    await route.fulfill({ response, json: { ...legacy, canRun: true } });
   });
   await page.route('**/api/shell', async (route) => {
     if (shellUnavailable) return route.fulfill({ status: 503, json: { error: 'Temporary status failure' } });
@@ -76,6 +76,7 @@ test('legacy PAPER observations use completed checkpoints and clear on a failed 
   await expect(observations.locator('dd').first()).toHaveText(/^\d+[smhd] ago$/);
   await expect(observations.locator('time').nth(0)).toHaveAttribute('datetime', new Date(scanAt).toISOString());
   await expect(observations.locator('time').nth(1)).toHaveAttribute('datetime', new Date(protectionAt).toISOString());
+  await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   await expect(page.getByRole('region', { name: 'Paper account summary' })).toBeVisible();
 
   shellUnavailable = true;

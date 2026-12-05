@@ -146,6 +146,13 @@ The shared Zod Mini contract runs directly on Node and the browser. The existing
 shell and route aliases consume it. Broader lifecycle DTO and UI-state consolidation remains
 separate work.
 
+**Roadmap #60, #72 and #83 (Codex, #166):** the existing Run and Close commands accept the
+session version observed by Autopilot. The server compares that version inside the mutation
+transaction, so a stale tab cannot apply its action to a replacement session. Autopilot tracks
+the response and refreshes the canonical session view after an uncertain outcome without
+automatically resubmitting. Portfolio distinguishes a pending read, confirmed empty records,
+and unavailable data. Failed or malformed reads hide unverified balances and position controls.
+
 **Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
 make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit
 record format and PostgreSQL append helper from `core/audit.ts` and `exec/postgresUnit.ts`. Preserve both exports,
