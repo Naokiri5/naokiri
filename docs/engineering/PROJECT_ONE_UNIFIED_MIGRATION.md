@@ -175,6 +175,14 @@ Trader Joe and Academy share an optional Anthropic request admission cap in the 
 persistent SQLite settings store. Binance spot kline decoding sends malformed source values
 through the canonical market integrity veto. See [Provider usage and candle integrity](BRAINOS_SPEC_TRACEABILITY.md#provider-usage-and-candle-integrity).
 
+**V22 historical market data and PAPER verification (Codex V1, #161 from `58b269b`):** Strategy Lab
+pages history through the existing Binance Spot decoder with a fixed close cutoff. Missing numeric
+fields fail validation, observed zeros are preserved, and adjacent pages must be continuous.
+Academy uses the store-only label when the provider fails or supplies no usable candles. The existing
+real-book test uses the owner-authorized PAPER session and current engine fence. Its offline
+counterpart runs the same admission, fill, protection, close and reconciliation with mocked depth.
+The public-provider test remains opt-in. This work grants no execution authority to FAST, DEEP or Joe.
+
 **PAPER observation mandate boundary (Codex, extending #161 from `d3b299c`):** the existing
 collector, owner telemetry and staged verifier apply the same observation interval. Expired
 mandates stop contributing samples even if the runtime is still draining. In-window unhealthy

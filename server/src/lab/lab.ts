@@ -1,7 +1,7 @@
 import { STRATEGIES, strategyById } from './strategies.js';
-import { BACKTEST_MODEL_VERSION, backtest, stats, monteCarlo, type BtResult, type BtTrade } from './backtest.js';
+import { assertStrategyHistory, BACKTEST_MODEL_VERSION, backtest, stats, monteCarlo, type BtResult, type BtTrade } from './backtest.js';
 import { verifiedStrategyReturns } from '../ditas/tradeOutcomes.js';
-import { fetchProvider } from '../providers/http.js';
+import { klines } from '../providers/binance.js';
 import { all, get, run, tx, J, P } from '../db/db.js';
 import { uid } from '../core/util.js';
 import { audit } from '../core/audit.js';
@@ -51,16 +51,15 @@ export async function fetchHistory(symbol: string, interval: Interval, bars = 30
   const out: Candle[] = []; let end = closedThrough - 1;
   while (out.length < bars) {
     const lim = Math.min(1000, bars - out.length);
-    const batch = await klinesBefore(symbol, interval, lim, end);
+    const batch = await klines(symbol, interval, lim, end);
     if (!batch.length) break;
+    assertStrategyHistory(interval, batch);
+    // Check the join before using this page's first open time as the next cursor.
+    if (out.length) assertStrategyHistory(interval, [batch[batch.length - 1], out[0]]);
     out.unshift(...batch); end = batch[0].t - 1;
     if (batch.length < lim) break;
   }
   return out.filter((c) => c.t + duration <= closedThrough && (c.closeTime ?? 0) < closedThrough);
-}
-async function klinesBefore(symbol: string, interval: string, limit: number, endTime?: number) {
-  const raw: any[] = await fetchProvider('binance', `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}${endTime ? `&endTime=${endTime}` : ''}`);
-  return raw.map((k) => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5], qv: +k[7], n: +k[8], tbv: +k[9], closeTime: k[6] }));
 }
 export async function runBacktest(actor: string, strategyId: string, symbol: string, bars = 3000) {
   const s = strategyById(strategyId); if (!s) throw new Error('unknown strategy');

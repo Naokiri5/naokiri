@@ -68,9 +68,14 @@ function decodeKline(row: readonly unknown[]): Candle {
     closeTime: typeof closeTime === 'number' && Number.isSafeInteger(closeTime) ? closeTime : NaN };
 }
 
-export async function klines(symbol: string, interval: string, limit = 300): Promise<Candle[]> {
-  const raw: unknown = await fetchProvider('binance', `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`);
-  if (!Array.isArray(raw)) return [];
+export async function klines(symbol: string, interval: string, limit = 300, endTime?: number): Promise<Candle[]> {
+  const end = endTime === undefined ? '' : `&endTime=${endTime}`;
+  const raw: unknown = await fetchProvider('binance',
+    `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}${end}`);
+  if (!Array.isArray(raw)) {
+    if (endTime !== undefined) throw new ProviderError('binance', 'invalid historical kline response envelope');
+    return [];
+  }
   // Keep invalid rows in place so the fabric invalidates the batch before updating indicators.
   return raw.map((value: unknown) => {
     const row: readonly unknown[] = Array.isArray(value) ? value : [];

@@ -45,6 +45,8 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  { file: 'server/test/backtest-integrity.test.ts', fullName: 'backtest evidence integrity preserves observed zeros while requesting older pages with the frozen cutoff and prior open time' },
+  { file: 'server/test/live.providers.test.ts', fullName: 'rehearses the same fenced PAPER round trip offline against a mocked public depth response' },
   { file: 'server/test/quality.test.ts', fullName: 'data quality gate (Part 32.2) refuses invented source identities and excludes a registered, unrelated market' },
   { file: 'server/test/quality.test.ts', fullName: 'provider circuit entry safety blocks new entries on shared throttling while independent REFLEX settles a protective stop' },
   { file: 'server/test/fabric-contracts.test.ts', fullName: 'canonical JSON and payload hash refuses values JSON cannot represent faithfully' },
