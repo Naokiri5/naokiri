@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { freshDb, seedInstrument } from './helpers.js';
-import { submitFixtureEntry } from './entryFixtures.js';
+import { freshDb } from './helpers.js';
+import { readPaperExitState, stagePaperExitFixture } from './postgresExitFixture.js';
 import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, POSTGRES_REHEARSAL_MIGRATION_LOCK, type PgQuery } from '../src/ops/postgresMigration.js';
@@ -14,17 +14,15 @@ import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
-import { ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
+import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
 import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal, toUnits } from '../src/portfolio/money.js';
 import { PostgresExitSettlement, type PostgresExitRequest } from '../src/exec/postgresSettlement.js';
-import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
-import { updateControl } from '../src/core/mode.js';
+import { DEFAULT_POLICY } from '../src/risk/policy.js';
 import { market } from '../src/market/store.js';
 import { walkBook } from '../src/market/quality.js';
-import type { DecisionReport } from '../src/decision/engine.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
 
@@ -437,30 +435,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     // node-postgres. Consume only that victim's expected disconnection event.
     victim.on('error', () => {});
     try {
-      freshDb();
-      market.reset();
-      const {inst, last} = seedInstrument('ETHUSDT', {seed: 5});
-      acceptPolicy('owner', DEFAULT_POLICY);
-      updateControl('owner', {mode:'PAPER'});
-      ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000, 'synthetic-exit-fixture');
-      const report: DecisionReport = {
-        createdAt: new Date().toISOString(), id: 'dec-pg-exit-fixture', candidateId: 'cand-pg-exit-fixture',
-        traceId: 'tr-pg-exit-fixture', asset: inst.base, instrumentId: inst.id, market: 'crypto', venue: 'binance',
-        strategy: {id:'trend_pullback',version:'1.0.0'}, regime: 'TREND_UP', direction: 'LONG',
-        reason:'synthetic exit fault fixture',supportingEvidence:[],opposingEvidence:[],
-        entryCondition:'fixture',invalidation:'fixture',
-        entryRef: last, stopLoss: last * 0.97,
-        takeProfit: [{price:last*1.045,fraction:0.5,r:1.5},{price:last*1.09,fraction:0.5,r:3}],
-        consensus: {id:'q',state:'STRONG_CONSENSUS',support:0.7,opposition:0.1,expiresAt:new Date(Date.now()+60_000).toISOString()},
-        decision: 'PAPER_TRADE', opportunity: {score:70,version:'v',factors:[],missing:[]},
-        risk:null,positionSize:null,expectedCosts:{feesUsd:null,spreadBps:null,slippageBps:null,costR:null,funding:'N/A (spot)'},
-        riskAssessment:[],missingInformation:[],dataFreshness:{quoteAgeMs:0,candleAgeMs:0,bookAgeMs:0,status:'fixture'},
-        finalDecision:'ENTER',steps:[],indicators:[],disclaimer:'Synthetic fixture — not market evidence',
-      };
-      const entry = submitFixtureEntry(report, 'bot');
-      expect(entry).toMatchObject({ok:true});
-      const position = openPositions()[0];
-      expect(position?.qty).toBeGreaterThan(4 * inst.stepSize);
+      const { inst, position } = await stagePaperExitFixture(a, target, fixtureDir);
       // Explicit synthetic BOOK evidence, priced by the canonical depth walk.
       // This tests settlement, not real-market freshness or venue qualification.
       const book = market.deep.get(inst.id)?.book;
@@ -468,22 +443,9 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
         const fill = walkBook(book, 'sell', qty);
         return fill?.filledFully ? {price:fill.avgPrice,impactBps:fill.impactBps,basis:'BOOK'} : null;
       };
-      const key = Buffer.alloc(32, 41), evidence = Buffer.alloc(32, 43);
-      const backup = createBackup({dir:fixtureDir,key,nowTs:Date.now()});
-      const stage = join(fixtureDir,'stage');
-      stageBackupRestore(join(fixtureDir,backup.file),stage,key,evidence);
-      expect(await importPostgresSnapshot(stage,target,a)).toMatchObject({destinationVerified:true,persisted:true,runtimeActivated:false});
-
       const sa = new PostgresRehearsalSession(a,target), sb = new PostgresRehearsalSession(b,target);
       const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
-      const readState = async (query: PgQuery) => ({
-        orders:await query(`SELECT * FROM "${target}".orders ORDER BY id`),
-        fills:await query(`SELECT * FROM "${target}".fills ORDER BY id`),
-        positions:await query(`SELECT * FROM "${target}".positions ORDER BY id`),
-        ledger:await query(`SELECT * FROM "${target}".ledger_entries ORDER BY id`),
-        audit:await query(`SELECT * FROM "${target}".audit_log ORDER BY id`),
-        cash:BigInt(String((await query(`SELECT SUM(amount_units)::text AS balance FROM "${target}".ledger_entries WHERE account=$1`,[PAPER_ACCOUNT]))[0].balance)),
-      });
+      const readState = (query: PgQuery) => readPaperExitState(query, target);
       const reconciliation = new PostgresPaperReconciliation(sb);
       const verifyClean = async () => expect(await reconciliation.check()).toMatchObject({
         ok:true,unresolvedOrders:0,missingProtection:0,fillEvidenceMismatches:0,auditIntact:true,
