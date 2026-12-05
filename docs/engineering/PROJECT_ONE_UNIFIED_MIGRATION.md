@@ -131,7 +131,7 @@ An owner API regression exercises one real simulated authorization, duplicate Ru
 the existing protection lane completing reconciliation. The account activity feed retains its account scope.
 Candidate and outcome attribution to this session needs durable links for each event.
 
-V1 verified the hosting dependency locally. On #168 at `6c4777a`, a 15-second held book refresh
+V1 reproduced the protection scheduling dependency locally. On #168 at `6c4777a`, a 15-second held book refresh
 prevented the real simulated stop monitor from running until the refresh completed. On #157 at
 `b15bf37`, a second PostgreSQL 16 connection observed the protection group queued while the book
 executor was held. Independent hosted protection remains an R2 release requirement.

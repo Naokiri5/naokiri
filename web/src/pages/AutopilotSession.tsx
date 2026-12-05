@@ -75,6 +75,7 @@ const paperSessionLabels: Record<string, string> = {
   EMERGENCY_KILL_SWITCH: 'Emergency stop active',
 };
 const sessionTopics = ['mode', 'risk', 'health', 'bot', 'position', 'order'];
+const researchCheckIds = new Set(['connections', 'market-data', 'brainos-dependencies', 'execution-lane']);
 
 /** The session header and timeline share this single owner-authorized request. */
 export function usePaperSession(enabled: boolean) {
@@ -330,6 +331,7 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState('');
   const { preflight, error, reload } = view;
+  const researchChecks = preflight?.checks.filter(check => environment === 'LIVE' || researchCheckIds.has(check.id));
   const soak = useApi<PaperSoakTelemetry>(!identityOnly && environment === 'PAPER' ? '/api/session/paper-soak' : null,
     { topics: ['bot', 'mode'], every: 30_000, isolatePath: true, nonOverlapping: true });
   const paperState = paper.data;
@@ -421,18 +423,18 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
       <summary>Session readiness checklist</summary>
       {paperState && <>
         <h3>Binance spot paper checks</h3>
-        <ul className="mia-preflight-list">
+        <ul className="mia-preflight-list" role="list" aria-label="Binance spot paper checks">
           {paperState.checks.map((check) => <li key={check.id}>
             <div className="row between"><strong>{check.label}</strong><Badge v={check.status} /></div>
             <p className="hint">{check.detail}</p>
           </li>)}
         </ul>
-        <h3>{mind} research checks</h3>
       </>}
       {preflight ? <>
+      <h3>{mind} research checks</h3>
       <Freshness at={preflight.checkedAt} label="Research checked" />
-      <ul className="mia-preflight-list">
-        {preflight.checks.map((check) => <li key={check.id}>
+      <ul className="mia-preflight-list" role="list" aria-label={`${mind} research checks`}>
+        {researchChecks?.map((check) => <li key={check.id}>
           <div className="row between"><strong>{check.label}</strong><Badge v={check.status} /></div>
           <p className="hint">{check.detail}</p>
           {check.observedAt && <Freshness at={check.observedAt} label="Observed" />}

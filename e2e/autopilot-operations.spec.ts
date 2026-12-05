@@ -133,8 +133,10 @@ test('Autopilot retains the exact PAPER authorization while entry and protection
   await expect(session.getByRole('button', { name: 'Close Session' })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await session.getByText('Session readiness checklist').click();
-  const canExecute = session.getByRole('listitem').filter({ hasText: 'Spot paper execution' });
-  const protectionCheck = session.getByRole('listitem').filter({ hasText: 'Paper position protection' });
+  const paperChecks = session.getByRole('list', { name: 'Binance spot paper checks' });
+  const canExecute = paperChecks.getByRole('listitem').filter({ hasText: 'Spot paper execution' });
+  const protectionCheck = paperChecks.getByRole('listitem').filter({ hasText: 'Paper position protection' });
+  await expect(session.getByRole('list', { name: 'FAST research checks' }).getByText('Paper position protection')).toHaveCount(0);
   await expect(canExecute).toContainText('PASS');
   await expect(protectionCheck).toContainText('PASS');
 
