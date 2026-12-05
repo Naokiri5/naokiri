@@ -1,0 +1,422 @@
+import { useId, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api, authInfo, fmt, useApi } from '../api';
+import { Icon } from '../brand';
+import { Badge, Card, Empty, ErrorLine, Freshness, Meter, Modal } from '../ui';
+import { SwipeAuthorize } from '../components/authorization/SwipeAuthorize';
+
+export type Mind = 'FAST' | 'DEEP';
+type Environment = 'PAPER' | 'LIVE';
+type Check = {
+  id: string;
+  label: string;
+  status: 'PASS' | 'BLOCKED' | 'UNVERIFIED' | 'INFO';
+  detail: string;
+  observedAt?: number;
+};
+type Preflight = {
+  schemaVersion: 'mia.session.preflight.v1';
+  checkedAt: number;
+  mind: Mind;
+  environment: Environment;
+  state: 'PREFLIGHT' | 'EMERGENCY';
+  canRun: boolean;
+  canClose: boolean;
+  checks: Check[];
+};
+/** The owner's persisted trading mandate, as reported by the server. The server enforces it at the OMS. */
+type Mandate = {
+  market_scope: 'BINANCE_SPOT' | 'SOLANA_MEMECOIN' | 'FUTURES';
+  capital_ceiling: number;
+  risk_policy_version: number;
+  authorized_at: number;
+  expires_at: number;
+  openExposure: number | null;
+  realizedLoss: number | null;
+  capitalInUse: number | null;
+  verified?: boolean;
+  expired: boolean;
+};
+type PaperSpotPreflight = Pick<Preflight, 'canRun' | 'canClose' | 'checks'> & {
+  state: string;
+  mandate?: Mandate | null;
+  authorization?: { maxCapital: number; minDurationHours: number; maxDurationHours: number };
+};
+type PaperSoakTelemetry = {
+  schemaVersion: 'mia.paper-soak.telemetry.v1';
+  environment: 'PAPER';
+  sessionState: string | null;
+  capturedAt: number;
+  status: 'DISABLED' | 'NO_ACTIVE_SESSION' | 'MANDATE_TOO_SHORT' | 'NO_RECENT_SAMPLE' |
+    'UNVERIFIED_SAMPLE' | 'UNHEALTHY_SAMPLE' | 'STALE_SAMPLE' | 'RECORDED_SAMPLE';
+  detail: string;
+  latestObservationAt: number | null;
+  recordedSampleHealthy: boolean | null;
+  sessionAgeAtObservationMs: number | null;
+  targetObservationHours: number;
+  targetVerifiedClosedTrades: number;
+  continuousOperatingHours: null;
+  verifiedClosedTradeCount: null;
+  independentWatchdogUptimeBps: null;
+  zeroDriftVerified: null;
+  certified: false;
+  liveAllowed: false;
+};
+type PreflightView = { preflight: Preflight | null; error: string | null; reload: () => Promise<void> | void };
+
+const paperSessionLabels: Record<string, string> = {
+  RUNNING: 'Paper session running',
+  RECOVERING_ON_BOOT: 'Paper session recovering',
+  ENTRY_SUSPENDED_RISK_HALT: 'Paper entries suspended',
+  CLOSING_DRAINING_ENTRIES: 'Paper session closing',
+  EMERGENCY_KILL_SWITCH: 'Emergency stop active',
+};
+const sessionTopics = ['mode', 'risk', 'health', 'bot', 'position', 'order'];
+const scopeLabels: Record<Mandate['market_scope'], string> = {
+  BINANCE_SPOT: 'Binance spot', SOLANA_MEMECOIN: 'Solana memecoins', FUTURES: 'Perpetual futures',
+};
+const DURATIONS = [
+  { hours: 1, label: '1 hour' }, { hours: 8, label: '8 hours' }, { hours: 24, label: '24 hours' },
+  { hours: 72, label: '3 days' }, { hours: 168, label: '7 days' }, { hours: 720, label: '30 days' },
+];
+
+const MIND_CARDS: Record<Mind, { icon: 'bolt' | 'layers'; scope: string }> = {
+  FAST: {
+    icon: 'bolt', scope: 'Solana memecoins',
+  },
+  DEEP: {
+    icon: 'layers', scope: 'Perpetual futures',
+  },
+};
+
+function usePreflight(mind: Mind, environment: Environment): PreflightView {
+  const { data, error, reload } = useApi<Preflight>(`/api/session/preflight?mind=${mind}&environment=${environment}`,
+    { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
+  const preflight = !error && data?.schemaVersion === 'mia.session.preflight.v1'
+    && data.mind === mind && data.environment === environment ? data : null;
+  return { preflight, error, reload };
+}
+
+/** Readiness wording comes only from server checks: a research pathway is never shown as executable. */
+function mindReadiness({ preflight, error }: PreflightView) {
+  if (error) return { label: 'Readiness unavailable', tone: 'b-warn', detail: 'Refresh checks to try again.' };
+  if (!preflight) return { label: 'Checking', tone: 'b-neutral', detail: 'Waiting for server readiness checks.' };
+  if (preflight.state === 'EMERGENCY') return { label: 'Emergency stop', tone: 'b-bad', detail: 'New entries are blocked.' };
+  if (preflight.canRun) return { label: 'Ready', tone: 'b-good', detail: 'Server checks pass for this pathway.' };
+  const research = preflight.checks.find((check) => check.id === 'market-data')?.status === 'PASS';
+  const lane = preflight.checks.find((check) => check.id === 'execution-lane');
+  return {
+    label: lane?.status === 'BLOCKED' ? 'Research only' : 'Not ready',
+    tone: 'b-neutral',
+    detail: `${research ? 'Research data is current.' : 'Awaiting fresh research data.'} Execution is not certified.`,
+  };
+}
+
+function MindCard({ mind, selected, view, onSelect }: { mind: Mind; selected: boolean; view: PreflightView; onSelect: () => void }) {
+  const titleId = useId();
+  const detailId = useId();
+  const card = MIND_CARDS[mind];
+  const readiness = mindReadiness(view);
+  return <button type="button" className="mia-mind-card" data-mode={mind.toLowerCase()} aria-pressed={selected}
+    aria-labelledby={titleId} aria-describedby={detailId} onClick={onSelect}>
+    <span className="mia-mind-name">
+      <Icon name={card.icon} size={17} />
+      <strong id={titleId}>{mind}</strong>
+    </span>
+    <span className="mia-mind-scope">{card.scope}</span>
+    <span className="mia-mind-status" data-tone={readiness.tone}>{readiness.label}</span>
+    <span id={detailId} hidden>{card.scope}. {readiness.label}. {readiness.detail}</span>
+  </button>;
+}
+
+export function AutopilotSession({ mind, onMindChange }: { mind: Mind; onMindChange: (mind: Mind) => void }) {
+  const [environment, setEnvironment] = useState<Environment>('PAPER');
+  const environmentDescription = useId();
+  const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment), DEEP: usePreflight('DEEP', environment) };
+  return <>
+    <div className="card mia-session-panel">
+      <div className="mia-environment">
+        <div className="mia-segment mia-execution" role="group" aria-label="Execution environment" aria-describedby={environmentDescription}>
+          <button type="button" aria-pressed={environment === 'PAPER'} onClick={() => setEnvironment('PAPER')}>
+            <Icon name="flask" size={15} /> Paper
+          </button>
+          <button type="button" aria-pressed={environment === 'LIVE'} onClick={() => setEnvironment('LIVE')}>
+            <Icon name="lock" size={15} /> Live locked
+          </button>
+        </div>
+        <span id={environmentDescription} className="hint">
+          {environment === 'PAPER' ? 'Binance spot · Simulated funds' : <Link to="/qa">View Live readiness</Link>}
+        </span>
+      </div>
+      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} />
+    </div>
+    <div className="mia-mind-cards" role="group" aria-label="Intelligence view">
+      {(['FAST', 'DEEP'] as const).map((value) => <MindCard key={value} mind={value} selected={mind === value}
+        view={views[value]} onSelect={() => onMindChange(value)} />)}
+    </div>
+  </>;
+}
+
+function MandateSummary({ paper }: { paper: PaperSpotPreflight }) {
+  const mandate = paper.mandate;
+  const protection = paper.checks.find((check) => check.id === 'position-protection');
+  if (!mandate || paper.state === 'CLOSED') {
+    return <p className="hint mia-mandate-empty">
+      No active mandate. Run Session asks you to authorize capital and a duration before MIA may open paper positions.
+    </p>;
+  }
+  return <div className="mia-mandate">
+    <dl className="mia-mandate-summary" aria-label="Session mandate">
+      <div><dt>Market</dt><dd>{scopeLabels[mandate.market_scope]} · Paper</dd></div>
+      <div><dt>Risk policy</dt><dd>Version {mandate.risk_policy_version}</dd></div>
+      <div>
+        <dt>{mandate.expired ? 'Mandate expired' : 'Mandate expires'}</dt>
+        <dd><time dateTime={new Date(mandate.expires_at).toISOString()}>{fmt.time(mandate.expires_at)}</time></dd>
+      </div>
+      <div><dt>Position protection</dt><dd>{protection ? <Badge v={protection.status} /> : '—'}</dd></div>
+    </dl>
+    {mandate.capitalInUse !== null && mandate.verified !== false ? <Meter label="Authorized capital in use" value={mandate.capitalInUse} limit={mandate.capital_ceiling} unit=" USD" /> : <p role="status" className="warn">Session capital cannot be verified; new entries are blocked.</p>}
+    <p className="hint mia-mandate-breakdown">
+      {fmt.usd(mandate.openExposure)} in open positions · {fmt.usd(mandate.realizedLoss)} net realized loss under this mandate, fees included
+    </p>
+  </div>;
+}
+
+const soakStatusLabels: Record<PaperSoakTelemetry['status'], string> = {
+  DISABLED: 'Recording unavailable', NO_ACTIVE_SESSION: 'No active PAPER session', MANDATE_TOO_SHORT: 'Short mandate',
+  NO_RECENT_SAMPLE: 'No recent sample', UNVERIFIED_SAMPLE: 'Sample unverified', UNHEALTHY_SAMPLE: 'Unhealthy sample',
+  STALE_SAMPLE: 'Sample stale', RECORDED_SAMPLE: 'Recent sample recorded',
+};
+
+function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry | null; error: string | null }) {
+  const heading = useId();
+  const valid = !error && telemetry?.schemaVersion === 'mia.paper-soak.telemetry.v1' && telemetry.environment === 'PAPER' &&
+    telemetry.certified === false && telemetry.liveAllowed === false && telemetry.continuousOperatingHours === null &&
+    telemetry.verifiedClosedTradeCount === null && telemetry.independentWatchdogUptimeBps === null && telemetry.zeroDriftVerified === null &&
+    Object.hasOwn(soakStatusLabels, telemetry.status);
+  const data = valid ? telemetry : null;
+  const age = data?.sessionAgeAtObservationMs;
+  return <section className="mia-mandate" aria-labelledby={heading}>
+    <div className="row between">
+      <h3 id={heading}>Prospective PAPER soak</h3>
+      <Badge v={data ? soakStatusLabels[data.status] : error ? 'Telemetry unavailable' : 'Waiting for telemetry'}
+        tone={data?.status === 'UNHEALTHY_SAMPLE' || data?.status === 'STALE_SAMPLE' || data?.status === 'UNVERIFIED_SAMPLE' || error ? 'b-warn' : 'b-neutral'} />
+    </div>
+    <p className="hint">{data?.detail ?? 'No current sampled evidence is available.'} {data && <Freshness at={data.capturedAt} label="Read" />}</p>
+    {data && <dl className="mia-mandate-summary" aria-label="PAPER observation evidence">
+      <div><dt>Last recorded observation</dt><dd>{data.latestObservationAt !== null
+        ? <Freshness at={data.latestObservationAt} label="Recorded" /> : '—'}</dd></div>
+      <div><dt>Session age at sample (not uptime)</dt><dd>{typeof age === 'number' && Number.isFinite(age) && age >= 0
+        ? `${fmt.num(age / 3_600_000, 2)} h` : '—'}</dd></div>
+      <div><dt>Continuous operation</dt><dd>Not verified · {fmt.num(data.targetObservationHours, 0)} h target</dd></div>
+      <div><dt>Verified closed trades</dt><dd>Not verified · {fmt.num(data.targetVerifiedClosedTrades, 0)} target</dd></div>
+      <div><dt>Independent watchdog uptime</dt><dd>Not verified</dd></div>
+      <div><dt>Zero-drift accounting</dt><dd>Not verified</dd></div>
+    </dl>}
+    <p className="hint">Sample telemetry does not certify continuous operation or authorize trading. Full evidence requires staged qualification. <Link to="/qa">View release gates</Link>.</p>
+  </section>;
+}
+
+function SessionPreflight({ mind, environment, view }: { mind: Mind; environment: Environment; view: PreflightView }) {
+  const headingId = useId();
+  const reasonId = useId();
+  const capitalHint = useId();
+  const [showStepUp, setShowStepUp] = useState(false);
+  const [credential, setCredential] = useState('');
+  const [capital, setCapital] = useState('');
+  const [durationHours, setDurationHours] = useState(24);
+  const [pending, setPending] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const { preflight, error, reload } = view;
+  const paper = useApi<PaperSpotPreflight>(environment === 'PAPER' ? '/api/session/paper-spot' : null,
+    { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
+  const soak = useApi<PaperSoakTelemetry>(environment === 'PAPER' ? '/api/session/paper-soak' : null,
+    { topics: ['bot', 'mode'], every: 30_000, isolatePath: true, nonOverlapping: true });
+  const paperState = !paper.error && Array.isArray(paper.data?.checks) ? paper.data : null;
+  const emergency = preflight?.state === 'EMERGENCY' || paperState?.state === 'EMERGENCY_KILL_SWITCH';
+  const paperSessionLabel = paperState && paperSessionLabels[paperState.state];
+  const paperBlocker = paperState?.checks.find((check) =>
+    (check.status === 'BLOCKED' || check.status === 'UNVERIFIED') &&
+    !(paperState.state === 'RUNNING' && check.id === 'session-lifecycle'));
+  const title = emergency ? 'Emergency stop active' : environment === 'LIVE' ? 'Live execution locked' :
+    paperSessionLabel || (paper.error ? 'Readiness unavailable' : paperState?.canRun ? 'Ready to authorize' :
+      paperBlocker ? 'Paper session blocked' : 'Checking readiness');
+  const details = emergency ? 'New entries are blocked. Review position protection in the Risk Center.'
+    : environment === 'LIVE' ? 'Real-money execution is locked.'
+    : paper.error ? 'Paper session readiness is unavailable. Refresh checks to try again.'
+    : paperState?.state === 'CLOSING_DRAINING_ENTRIES' ? 'New entries are blocked while MIA protects and reconciles open positions.'
+    : paperBlocker?.detail ?? (paperState?.state === 'RUNNING'
+      ? 'MIA is monitoring Binance spot markets and existing paper positions.'
+      : 'Binance spot paper sessions use simulated funds.');
+  const canRun = paperState?.canRun === true;
+  const canClose = paperState?.canClose === true;
+  const usesAuthenticator = authInfo.mode === 'privy';
+  const maxCapital = paperState?.authorization?.maxCapital ?? 0;
+  const capitalValue = Number(capital);
+  const capitalValid = capital.trim() !== '' && Number.isFinite(capitalValue) && capitalValue > 0 && capitalValue <= maxCapital;
+
+  async function changeSession(action: 'run' | 'close') {
+    if (pending || (action === 'run' ? !canRun || !credential || !capitalValid : !canClose)) return;
+    const body = action === 'run' ? { password: credential, capitalCeiling: capitalValue, durationHours } : {};
+    setCredential('');
+    setShowStepUp(false);
+    setActionError('');
+    setPending(true);
+    try {
+      await api(`/api/session/paper-spot/${action}`, { body });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not update the paper session.');
+    } finally {
+      await Promise.all([paper.reload(), reload(), soak.reload()]);
+      setPending(false);
+    }
+  }
+
+  function dismissStepUp() {
+    setShowStepUp(false);
+    setCredential('');
+  }
+
+  return <section id="autopilot-session" tabIndex={-1} className="mia-session-hero" aria-labelledby={headingId}>
+    <div className="mia-session-main">
+      <div className="mia-session-copy">
+        <h2 id={headingId}>Trading session</h2>
+        <div className="row" role="status"><Badge v={title} tone={emergency ? 'b-bad' : paper.error || paperBlocker ? 'b-warn' : 'b-neutral'} /></div>
+        <p id={reasonId}>{details}</p>
+        <ErrorLine e={actionError} />
+      </div>
+      <div className="mia-session-actions" aria-busy={pending}>
+        <button type="button" className="primary" disabled={!canRun || pending} aria-describedby={reasonId} onClick={() => setShowStepUp(true)}>
+          <Icon name="play" size={17} /> Run Session
+        </button>
+        <button type="button" disabled={!canClose || pending} aria-describedby={reasonId} onClick={() => void changeSession('close')}>Close Session</button>
+        <Link to="/risk" className="mia-panel-link"><Icon name="shield" size={17} /> Emergency controls</Link>
+      </div>
+    </div>
+    {environment === 'PAPER' && paperState && <MandateSummary paper={paperState} />}
+    {environment === 'PAPER' && <PaperSoakSummary telemetry={soak.data} error={soak.error} />}
+    <details className="mia-session-checklist" open={error ? true : undefined}>
+      <summary>Session readiness checklist</summary>
+      {paperState && <>
+        <h3>Binance spot paper checks</h3>
+        <ul className="mia-preflight-list">
+          {paperState.checks.map((check) => <li key={check.id}>
+            <div className="row between"><strong>{check.label}</strong><Badge v={check.status} /></div>
+            <p className="hint">{check.detail}</p>
+          </li>)}
+        </ul>
+        <h3>{mind} research checks</h3>
+      </>}
+      {preflight ? <>
+      <Freshness at={preflight.checkedAt} label="Research checked" />
+      <ul className="mia-preflight-list">
+        {preflight.checks.map((check) => <li key={check.id}>
+          <div className="row between"><strong>{check.label}</strong><Badge v={check.status} /></div>
+          <p className="hint">{check.detail}</p>
+          {check.observedAt && <Freshness at={check.observedAt} label="Observed" />}
+        </li>)}
+      </ul></> : <p className="hint">{error ?? 'Waiting for server readiness checks.'}</p>}
+      <div className="mia-session-links">
+        {environment === 'PAPER' && <Link to="/bot#paper-controls">Paper Account</Link>}
+        <Link to="/risk">Review Risk Policy</Link>
+        <Link to="/connections">Connection Status</Link>
+        {environment === 'PAPER' && <Link to="/qa">Live Readiness</Link>}
+        <button type="button" className="sm" onClick={() => void Promise.all([reload(), paper.reload(), soak.reload()])}>Refresh checks</button>
+      </div>
+    </details>
+    {showStepUp && <Modal title="Authorize Binance spot paper session" onClose={dismissStepUp}>
+      <form className="mia-mandate-form" onSubmit={(event) => {
+        // Enter in a field never authorizes and never moves focus to the handle (a held key would then repeat on it).
+        // Only the swipe control's own explicit paths authorize.
+        event.preventDefault();
+      }}>
+        <p>
+          MIA may open Binance spot positions with simulated funds, within the current risk policy and the capital you
+          authorize. When the mandate expires, new entries stop and existing positions stay protected until they close.
+        </p>
+        <label>
+          <span className="mia-field-label">Authorized capital (USD)</span>
+          <input type="number" inputMode="decimal" max={maxCapital || undefined} step="any" value={capital}
+            onChange={(event) => setCapital(event.target.value)} aria-describedby={capitalHint} required autoFocus />
+          <span id={capitalHint} className="hint">
+            Up to {fmt.usd(maxCapital)} of paper capital. This limit includes positions that are already open.
+          </span>
+        </label>
+        <label>
+          <span className="mia-field-label">Mandate duration</span>
+          <select value={durationHours} onChange={(event) => setDurationHours(Number(event.target.value))}>
+            {DURATIONS.map((option) => <option key={option.hours} value={option.hours}>{option.label}</option>)}
+          </select>
+        </label>
+        <label>
+          <span className="mia-field-label">{usesAuthenticator ? 'Authenticator code' : 'Owner passphrase'}</span>
+          <input
+            type={usesAuthenticator ? 'text' : 'password'}
+            inputMode={usesAuthenticator ? 'numeric' : undefined}
+            maxLength={usesAuthenticator ? 6 : 1024}
+            pattern={usesAuthenticator ? '[0-9]{6}' : undefined}
+            autoComplete={usesAuthenticator ? 'one-time-code' : 'current-password'}
+            aria-label={usesAuthenticator ? 'Authenticator step-up code' : 'Owner passphrase for step-up authentication'}
+            placeholder={usesAuthenticator ? 'Six-digit authenticator code' : 'Owner passphrase (step-up)'}
+            value={credential}
+            onChange={(event) => setCredential(event.target.value)}
+            required
+          />
+        </label>
+        <dl className="mia-auth-preview" aria-label="Permissions you are authorizing">
+          <div><dt>Environment</dt><dd>PAPER (simulated funds)</dd></div>
+          <div><dt>Market</dt><dd>Binance Spot</dd></div>
+          <div><dt>Capital ceiling</dt><dd>{fmt.usd(capitalValid ? capitalValue : null)}</dd></div>
+          <div><dt>Session duration</dt><dd>{DURATIONS.find((option) => option.hours === durationHours)?.label}</dd></div>
+          <div><dt>Withdrawal permission</dt><dd>Not granted</dd></div>
+        </dl>
+        <SwipeAuthorize label="Swipe to authorize" busy={pending}
+          disabled={!credential || !capitalValid || !canRun}
+          onAuthorize={() => void changeSession('run')} />
+        <div className="row">
+          <button type="button" onClick={dismissStepUp}>Cancel</button>
+        </div>
+      </form>
+    </Modal>}
+  </section>;
+}
+
+type Activity = {
+  at: number;
+  kind: 'DECISION' | 'FILL' | 'REJECTION' | 'ALERT' | 'INCIDENT';
+  title: string;
+  detail: string;
+  tone: 'good' | 'bad' | 'warn' | 'info';
+  link: string | null;
+  count: number;
+  firstAt: number;
+};
+const categories: Record<Activity['kind'], string> = {
+  DECISION: 'Strategy', FILL: 'Execution', REJECTION: 'Risk', ALERT: 'System', INCIDENT: 'Position',
+};
+
+export function AutopilotActivity() {
+  const { data, error } = useApi<{ activity: Activity[] }>('/api/activity',
+    { topics: ['decision', 'order', 'position', 'notification', 'risk', 'scan'], every: 30_000, nonOverlapping: true });
+  return <Card title="MIA Activity" className="mia-activity" flush>
+    {error ? <Empty>Activity unavailable. <Link to="/connections">Check connections</Link></Empty>
+      : data?.activity.length ? <ul className="mia-activity-list">
+        {data.activity.slice(0, 8).map((item) => <li key={JSON.stringify([item.kind, item.at, item.title, item.detail])}>
+          <details>
+            <summary>
+              <span className="row between">
+                <Badge v={categories[item.kind]} tone={`b-${item.tone}`} />
+                <time className="hint" dateTime={new Date(item.at).toISOString()} title={fmt.time(item.at)}>
+                  {new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </time>
+              </span>
+              <strong>{item.title}</strong>
+              {item.count > 1 && <span className="hint"> · {item.count} events since {fmt.time(item.firstAt)}</span>}
+            </summary>
+            <p>{item.detail}</p>
+            {item.link && <Link to={item.link}>View recorded evidence <Icon name="arrow-up-right" size={13} /></Link>}
+          </details>
+        </li>)}
+      </ul> : <Empty>{data ? 'No decisions, paper fills or alerts have been recorded yet.' : 'Loading activity…'}</Empty>}
+  </Card>;
+}

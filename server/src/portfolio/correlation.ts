@@ -1,9 +1,15 @@
 import { market } from '../market/store.js';
+import { validateCandles } from '../chart/analysis.js';
 /** Pearson correlation of the last N 1h log returns. null ⇒ unknown (callers must be conservative). */
-export function correlation(a: string, b: string, n = 100): number | null {
+export function correlation(a: string, b: string, n = 100, asOf?: number): number | null {
   if (a === b) return 1;
-  const ca = market.deep.get(a)?.engines['1h'].candles; const cb = market.deep.get(b)?.engines['1h'].candles;
+  const da = market.deep.get(a), db = market.deep.get(b);
+  const ca = da?.engines['1h'].candles, cb = db?.engines['1h'].candles;
   if (!ca || !cb) return null;
+  // Exposure authorization requires point-in-time valid returns. Unknown or stale
+  // correlation is conservatively counted as correlated by the caller.
+  if (asOf !== undefined && (da?.integrityIssues?.['1h']?.length || db?.integrityIssues?.['1h']?.length ||
+      validateCandles(ca, '1h', asOf).length || validateCandles(cb, '1h', asOf).length)) return null;
   const mb = new Map(cb.map((c) => [c.t, c.c]));
   const pairs: [number, number][] = [];
   for (let i = 1; i < ca.length; i++) { const x0 = mb.get(ca[i - 1].t), x1 = mb.get(ca[i].t); if (x0 && x1) pairs.push([Math.log(ca[i].c / ca[i - 1].c), Math.log(x1 / x0)]); }

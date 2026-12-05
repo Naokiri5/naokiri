@@ -1,4 +1,5 @@
-import { INTERVAL_MS, type Candle, type Interval } from '../market/types.js';
+import { closedCandleMotion } from '../features/indicators.js';
+import { INTERVAL_MS, validCandleValues, type Candle, type Interval } from '../market/types.js';
 
 export interface Detection {
   instrument: string; timeframe: Interval; detectedAt: number; kind: string;
@@ -15,15 +16,18 @@ export interface ChartReport {
 /** Strict point-in-time validation. Never sort, deduplicate or fill gaps silently. */
 export function validateCandles(candles: readonly Candle[], timeframe: Interval, asOf: number): string[] {
   const issues = new Set<string>(); const duration = INTERVAL_MS[timeframe];
-  if (!duration || !Number.isFinite(asOf)) return ['invalid timeframe or analysis timestamp'];
+  if (!Object.hasOwn(INTERVAL_MS, timeframe) || !Number.isSafeInteger(asOf) || asOf < 0) return ['invalid timeframe or analysis timestamp'];
   if (!candles.length) issues.add('no closed candles');
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
-    if (![c.t, c.o, c.h, c.l, c.c, c.v].every(Number.isFinite) || c.t < 0 || Math.min(c.o, c.h, c.l, c.c) <= 0 || c.v < 0 || c.l > Math.min(c.o, c.c) || c.h < Math.max(c.o, c.c) || c.h < c.l) issues.add('invalid OHLCV');
+    if (!c || !validCandleValues(c)) { issues.add('invalid OHLCV'); continue; }
+    if (!Number.isSafeInteger(c.t) || !Number.isSafeInteger(c.t + duration)
+        || (c.closeTime != null && (!Number.isSafeInteger(c.closeTime)
+          || c.closeTime !== c.t + duration - 1))) issues.add('inconsistent candle timestamps');
     if (c.t + duration > asOf || (c.closeTime != null && (!Number.isFinite(c.closeTime) || c.closeTime >= asOf))) issues.add('future or forming candle');
-    if (i && c.t - candles[i - 1].t !== duration) issues.add('duplicate, unordered or missing candles');
+    if (i && (!candles[i - 1] || c.t - candles[i - 1].t !== duration)) issues.add('duplicate, unordered or missing candles');
   }
-  if (candles.length && asOf - (candles[candles.length - 1].t + duration) > 2 * duration) issues.add('stale candle history');
+  if (candles.at(-1) && asOf - (candles.at(-1)!.t + duration) > 2 * duration) issues.add('stale candle history');
   return [...issues];
 }
 
@@ -49,12 +53,20 @@ export function analyzeChart(instrument: string, timeframe: Interval, candles: r
     report.trend = highs[1].price > highs[0].price && lows[1].price > lows[0].price ? 'BULLISH' : highs[1].price < highs[0].price && lows[1].price < lows[0].price ? 'BEARISH' : 'RANGING';
     add('SWING_STRUCTURE', Math.min(...lows.map(s => s.price)), Math.max(...highs.map(s => s.price)), 'Strict two-left/two-right confirmed pivots', [...highs, ...lows].map(s => `${s.kind} at ${s.t}: ${s.price}`), 'A newly confirmed pivot changes the sequence');
   }
-  const range = last.h - last.l, body = Math.abs(last.c - last.o);
-  if (range > 0 && body / range <= 0.1) add('DOJI', last.l, last.h, 'Body <= 10% of candle range', [`body/range=${body / range}`], 'Context changes after next close');
+  const motion = closedCandleMotion(candles);
+  if (motion?.rangeToPriorAtr != null && motion.rangeToPriorAtr >= 2.5) {
+    add('CANDLE_RANGE_EXPANSION', last.l, last.h,
+      'True range >= 2.5 × prior-only Wilder ATR14; supplied closed prefix',
+      [`true range/previous ATR=${motion.rangeToPriorAtr}`, `body direction=${motion.direction}`,
+        `body fraction=${motion.bodyFraction}`],
+      'Reassess after next finalized bar; expansion alone does not establish trend');
+  }
+  const range = last.h - last.l, bodyFraction = motion?.bodyFraction;
+  if (range > 0 && bodyFraction != null && bodyFraction <= 0.1) add('DOJI', last.l, last.h, 'Body <= 10% of candle range', [`body/range=${bodyFraction}`], 'Context changes after next close');
   if (prev.c < prev.o && last.c > last.o && last.o <= prev.c && last.c >= prev.o) add('BULLISH_ENGULFING', last.l, last.h, 'Opposite-direction real-body engulfing', [`prior body=${prev.c}..${prev.o}`, `current body=${last.o}..${last.c}`], `Close below ${last.l}`);
   if (prev.c > prev.o && last.c < last.o && last.o >= prev.c && last.c <= prev.o) add('BEARISH_ENGULFING', last.l, last.h, 'Opposite-direction real-body engulfing', [`prior body=${prev.o}..${prev.c}`, `current body=${last.c}..${last.o}`], `Close above ${last.h}`);
   if (last.h < prev.h && last.l > prev.l) add('INSIDE_BAR', last.l, last.h, 'Strictly inside prior high/low', [`mother range=${prev.l}..${prev.h}`], 'Break of mother-bar range');
-  if (range > 0 && body / range <= 0.35) {
+  if (range > 0 && bodyFraction != null && bodyFraction <= 0.35) {
     if (Math.min(last.o, last.c) - last.l >= 0.6 * range) add('BULLISH_PIN_BAR', last.l, last.h, 'Lower wick >=60%, body <=35% of range', ['Long lower wick; reversal hypothesis only'], `Close below ${last.l}`);
     if (last.h - Math.max(last.o, last.c) >= 0.6 * range) add('BEARISH_PIN_BAR', last.l, last.h, 'Upper wick >=60%, body <=35% of range', ['Long upper wick; reversal hypothesis only'], `Close above ${last.h}`);
   }

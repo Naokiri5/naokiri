@@ -7,9 +7,12 @@
     "dev": "node scripts/run.mjs dev",
     "start": "node scripts/run.mjs start",
     "backup": "node scripts/run.mjs backup",
+    "simulate": "node scripts/run.mjs simulate",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "cross-env NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
+    "qa:authority": "npm test -- test/brainos7-authority.audit.test.ts test/security-rules.test.ts",
+    "preqa": "npm run qa:authority",
     "qa": "cross-env NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run --reporter=default --reporter=json --outputFile.json=../data/qa/test-results.json",
     "test:live": "cross-env NODE_USE_ENV_PROXY=1 MIA_LIVE_TESTS=1 NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run test/live"
   },
@@ -20,11 +23,15 @@
     "fastify": "^5.12.8",
     "jose": "^4.15.9",
     "pdfjs-dist": "^6.5.438",
+    "pg": "8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
     "@types/node": "^26.6.6",
+    "@types/pg": "8.23.1",
     "cross-env": "^10.1.0",
+    "rolldown": "1.2.19",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
