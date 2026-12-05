@@ -64,7 +64,7 @@ test('Central Command renders offline, paper reconciliation and research states 
   await expect(command.getByText('Awaiting samples', { exact: true })).toHaveCount(2);
   await expect(command.getByRole('link', { name: 'Release gates' })).toHaveAttribute('href', '/qa');
   await expect(page.getByText('REFLEX · Protection observation', { exact: true })).toBeVisible();
-  await expect(page.getByText('No fresh protection evidence.', { exact: true })).toBeVisible();
+  await expect(page.getByText('No recorded protection observation.', { exact: true })).toBeVisible();
   await expect(page.getByText('REFLECT · Learning evidence', { exact: true })).toBeVisible();
   await expect(page.getByText('Read-only observation. Neither process grants order authority or certifies trading readiness.', { exact: true })).toBeVisible();
 });
@@ -301,6 +301,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
     await page.goto('/app');
     await firstStarted;
     const session = page.getByRole('region', { name: 'Trading session' });
+    await session.getByText('PAPER qualification telemetry', { exact: true }).click();
     const soak = session.getByRole('region', { name: 'Prospective PAPER soak' });
     await expect(soak).toContainText('Waiting for telemetry');
     await session.getByText('Session readiness checklist').click();

@@ -7,7 +7,7 @@ import { Action, Badge, Card, Chg, Empty, ErrorLine, Modal, Page, Sparkline, Sta
 import { Icon } from '../brand';
 import { GroupTabs } from '../Navigation';
 import { useRibbon, type ShellState } from '../StatusRibbon';
-import { AutopilotActivity, AutopilotSession, type Mind } from './AutopilotSession';
+import { AutopilotActivity, AutopilotSession, usePaperSession, type Environment, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
 import { PaperAllocationControls } from '../components/PaperAllocationControls';
 import { ConnectedWallets } from '../privy/WalletLogin';
@@ -68,17 +68,19 @@ type InternalProcesses = {
 };
 
 function InternalProcessStatus({ view }: { view?: InternalProcesses }) {
-  const protection = view?.autonomicProtection.observation;
+  const protection = view?.autonomicProtection?.observation;
   const learning = view?.continuousLearning;
-  const state = learning?.state ?? 'IDLE';
+  const state = learning?.state;
   return <Card title="Internal cognitive processes">
     <div className="col">
       <div className="row between"><strong>REFLEX · Protection observation</strong>
-        <Badge v={!protection ? 'Not observed' : protection.status === 'OBSERVED' ? 'Current' : 'Deferred'} tone={!protection || protection.status === 'DEFERRED' ? 'b-warn' : 'b-neutral'} /></div>
-      <p className="hint">{protection ? (protection.reason ?? 'Protection monitor observed') + ' · ' + fmt.ago(protection.observedAt) : 'No fresh protection evidence.'}</p>
+        <Badge v={!protection ? 'Not observed' : protection.status === 'OBSERVED' ? 'Observed' : 'Deferred'} tone={!protection || protection.status === 'DEFERRED' ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{protection ? (protection.reason ?? 'Last recorded protection observation') + ' · ' + fmt.ago(protection.observedAt) : 'No recorded protection observation.'}</p>
       <div className="row between"><strong>REFLECT · Learning evidence</strong>
-        <Badge v={state} tone={['FAILED', 'STALLED', 'DEFERRED', 'STALE'].includes(state) ? 'b-warn' : 'b-neutral'} /></div>
-      <p className="hint">{state === 'STALLED' ? 'Reflection is overdue; the original attempt remains guarded against overlap.' : 'Existing background lane · ' + fmt.ago(learning?.stateAt)}</p>
+        <Badge v={state ?? 'Not observed'} tone={!state || ['FAILED', 'STALLED', 'DEFERRED', 'STALE'].includes(state) ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{!state ? 'No learning observation is available.'
+        : state === 'STALLED' ? 'Reflection is overdue; the original attempt remains guarded against overlap.'
+        : learning?.stateAt ? `Learning state recorded ${fmt.ago(learning.stateAt)}` : 'A learning state was reported without an observation time.'}</p>
       <p className="hint">Read-only observation. Neither process grants order authority or certifies trading readiness.</p>
     </div>
   </Card>;
@@ -225,6 +227,8 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
   const { data, error, reload } = useApi(identityOnly ? null : '/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
   const [pw, setPw] = useState('');
   const [mind, setMind] = useState<Mind>('FAST');
+  const [environment, setEnvironment] = useState<Environment>('PAPER');
+  const paper = usePaperSession(!identityOnly && environment === 'PAPER');
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
   const command: CommandStatus | undefined = error ? undefined : data?.command;
   const marksMissing = a?.marksMissing.length ?? 0;
@@ -235,7 +239,8 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
     <Link className="mia-panel-link" to="/overview">Account overview <Icon name="arrow-up-right" size={15} /></Link>
   }>
     <ErrorLine e={error} />
-    <AutopilotSession mind={mind} onMindChange={setMind} shell={shell} identityOnly={identityOnly} />
+    <AutopilotSession mind={mind} onMindChange={setMind} shell={shell} environment={environment} onEnvironmentChange={setEnvironment}
+      paper={paper} identityOnly={identityOnly} />
     {!identityOnly && <>
     <SectionIndex sections={autopilotSections} label="Autopilot sections" />
     <section id="autopilot-overview" tabIndex={-1} className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">
@@ -247,7 +252,8 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
       <RiskSummary shell={shell} command={command} />
     </section>
     <ResearchWorkspace mind={mind} source={!data || error ? undefined : command ? 'command' : 'market'} paperPositions={rows}
-      positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} activity={<AutopilotActivity />} />
+      positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />}
+      activity={<AutopilotActivity paper={paper} environment={environment} />} />
     <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>
       <summary>Advanced Details</summary>
       {!legacy && <GroupTabs />}

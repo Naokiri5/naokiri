@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { all, closeDb, run } from '../src/db/db.js';
 import { buildApp } from '../src/index.js';
+import { _test as engineTest, attachBoundedRuntime, drainBot } from '../src/bot/bot.js';
+import { config } from '../src/config.js';
 import { getControl, updateControl } from '../src/core/mode.js';
 import { FAST_RESEARCH_MAX_AGE_MS } from '../src/choice/dualResearch.js';
 import { runDualResearchPass, _resetDualResearchForTests } from '../src/choice/dualRuntime.js';
@@ -43,6 +45,45 @@ describe('Autopilot session preflight', () => {
     expect((await read(selected('OBSERVE', 'PAPER'))).statusCode).toBe(400);
     expect((await read(selected('DEEP', 'BOUNDED_LIVE'))).statusCode).toBe(400);
     expect((await read(`${selected('DEEP', 'LIVE')}&mind=FAST`)).statusCode).toBe(400);
+  });
+
+  it('authorizes one PAPER session and shows a single reconciled close through the owner API', async () => {
+    const originalOffline = config.offline;
+    const sessionPath = '/api/session/paper-spot';
+    const command = (name: 'run' | 'close', payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: `${sessionPath}/${name}`, headers: { cookie, 'x-mia-csrf': '1' }, payload });
+    try {
+      config.offline = false;
+      acceptPolicy('owner', DEFAULT_POLICY);
+      ledger(PAPER_ACCOUNT, 'DEPOSIT', 1_000);
+      updateControl('owner', { mode: 'PAPER' });
+      attachBoundedRuntime();
+      expect(engineTest.holdEngine()).toBe(true);
+      expect((await engineTest.protectionLane()).status).toBe('COMPLETED');
+
+      const request = { password: 'session readiness owner', capitalCeiling: 500, durationHours: 1 };
+      expect((await command('run', request)).json()).toEqual({ state: 'RUNNING' });
+      const duplicate = await command('run', request);
+      expect(duplicate.statusCode).toBeGreaterThanOrEqual(400);
+      expect(duplicate.json().error).toMatch(/SESSION_NOT_CLOSED/);
+      expect((await read(sessionPath)).json().snapshot).toMatchObject({
+        session: { state: 'RUNNING' }, lifecycle: [{ kind: 'OWNER_OPEN_SPOT_PAPER_SESSION' }],
+      });
+
+      expect((await command('close', {})).json()).toEqual({ state: 'CLOSING_DRAINING_ENTRIES' });
+      expect((await command('close', {})).json()).toEqual({ state: 'CLOSING_DRAINING_ENTRIES' });
+      expect((await engineTest.protectionLane()).status).toBe('COMPLETED');
+      expect((await read(sessionPath)).json().snapshot).toMatchObject({
+        session: { state: 'CLOSED' },
+        lifecycle: [{ kind: 'DRAIN_COMPLETE' }, { kind: 'OWNER_CLOSE_REQUESTED' }, { kind: 'OWNER_OPEN_SPOT_PAPER_SESSION' }],
+        reconciliation: { status: 'RECONCILED' },
+      });
+      expect(all("SELECT id FROM audit_log WHERE action='session.paper_spot.run'")).toHaveLength(1);
+      expect(all('SELECT id FROM orders')).toEqual([]);
+    } finally {
+      try { expect(await drainBot()).toBe(true); }
+      finally { config.offline = originalOffline; }
+    }
   });
 
   it('reports missing prerequisites and leaves every authority record intact', async () => {

@@ -1,13 +1,14 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, authInfo, fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { Badge, Card, Empty, ErrorLine, Freshness, Meter, Modal } from '../ui';
 import { SwipeAuthorize } from '../components/authorization/SwipeAuthorize';
 import { useRibbon, type ShellState } from '../StatusRibbon';
+import { paperObservationRemainingMs, readPaperSessionSnapshot, type PaperSessionSnapshot } from '../paperSessionSnapshot';
 
 export type Mind = 'FAST' | 'DEEP';
-type Environment = 'PAPER' | 'LIVE';
+export type Environment = 'PAPER' | 'LIVE';
 type Check = {
   id: string;
   label: string;
@@ -42,6 +43,7 @@ type PaperSpotPreflight = Pick<Preflight, 'canRun' | 'canClose' | 'checks'> & {
   state: string;
   mandate?: Mandate | null;
   authorization?: { maxCapital: number; minDurationHours: number; maxDurationHours: number };
+  snapshot?: unknown;
 };
 type PaperSoakTelemetry = {
   schemaVersion: 'mia.paper-soak.telemetry.v1';
@@ -73,6 +75,57 @@ const paperSessionLabels: Record<string, string> = {
   EMERGENCY_KILL_SWITCH: 'Emergency stop active',
 };
 const sessionTopics = ['mode', 'risk', 'health', 'bot', 'position', 'order'];
+
+/** The session header and timeline share this single owner-authorized request. */
+export function usePaperSession(enabled: boolean) {
+  const paper = useApi<PaperSpotPreflight>(enabled ? '/api/session/paper-spot' : null,
+    { topics: sessionTopics, every: 15_000, isolatePath: true, nonOverlapping: true });
+  const [deadlineVersion, expire] = useState(0);
+  const hasSnapshot = !!paper.data && Object.hasOwn(paper.data, 'snapshot');
+  const snapshot = paper.data && hasSnapshot ? readPaperSessionSnapshot(paper.data.snapshot, paper.data.state) : null;
+  const currentData = !paper.error && Array.isArray(paper.data?.checks) ? paper.data : null;
+  const isLegacy = !!currentData && !hasSnapshot;
+  const now = performance.now();
+  const fresh = (expiry: number | null | undefined) => !!snapshot && expiry != null &&
+    paperObservationRemainingMs(snapshot.observedAt, expiry, paper.requestedAt, now) > 0;
+  const available = !!currentData && !!snapshot && fresh(snapshot.expiresAt);
+  const runtimeCurrent = available && fresh(snapshot.runtimeGeneration?.expiresAt);
+  const protectionCurrent = runtimeCurrent && fresh(snapshot.protection.expiresAt);
+  const readinessCurrent = protectionCurrent && fresh(snapshot.readinessExpiresAt);
+  const readinessReason = protectionCurrent ? 'A new readiness observation is required.' : 'A new protection observation is required.';
+  const deadline = available && paper.requestedAt !== null ? Math.min(...[
+    snapshot.expiresAt, snapshot.readinessExpiresAt, snapshot.protection.expiresAt, snapshot.runtimeGeneration?.expiresAt,
+  ].filter((expiry): expiry is number => fresh(expiry))) - snapshot.observedAt + paper.requestedAt : null;
+
+  useEffect(() => {
+    if (deadline === null) return;
+    const delay = Math.max(0, Math.min(deadline - performance.now(), 2_147_483_647));
+    const timer = window.setTimeout(() => expire((version) => version + 1), Math.ceil(delay));
+    return () => window.clearTimeout(timer);
+  }, [deadline, deadlineVersion]);
+
+  return {
+    data: isLegacy ? currentData : available ? {
+      ...currentData,
+      canRun: currentData.canRun && readinessCurrent,
+      checks: currentData.checks.map(check => check.status === 'PASS' &&
+        ((check.id === 'position-protection' && !protectionCurrent) || (check.id === 'execution-lane' && !readinessCurrent))
+        ? { ...check, status: 'UNVERIFIED' as const, detail: readinessReason } : check),
+    } : null,
+    snapshot: available ? {
+      ...snapshot,
+      runtimeGeneration: runtimeCurrent ? snapshot.runtimeGeneration : null,
+      entry: snapshot.entry.status === 'SESSION_GATE_CLEAR' && !readinessCurrent
+        ? { status: 'UNAVAILABLE' as const, reason: readinessReason } : snapshot.entry,
+    } : null,
+    protectionCurrent,
+    status: available ? 'current' as const : isLegacy ? 'legacy' as const :
+      currentData && snapshot ? 'stale' as const : paper.error || paper.data ? 'unavailable' as const : 'waiting' as const,
+    reload: paper.reload,
+  };
+}
+type PaperSessionView = ReturnType<typeof usePaperSession>;
+
 const scopeLabels: Record<Mandate['market_scope'], string> = {
   BINANCE_SPOT: 'Binance spot', SOLANA_MEMECOIN: 'Solana memecoins', FUTURES: 'Perpetual futures',
 };
@@ -130,20 +183,20 @@ function MindCard({ mind, selected, view, onSelect, identityOnly }: { mind: Mind
   </button>;
 }
 
-export function AutopilotSession({ mind, onMindChange, shell, identityOnly = false }: {
-  mind: Mind; onMindChange: (mind: Mind) => void; shell: ShellState; identityOnly?: boolean;
+export function AutopilotSession({ mind, onMindChange, shell, environment, onEnvironmentChange, paper, identityOnly = false }: {
+  mind: Mind; onMindChange: (mind: Mind) => void; shell: ShellState; environment: Environment;
+  onEnvironmentChange: (environment: Environment) => void; paper: PaperSessionView; identityOnly?: boolean;
 }) {
-  const [environment, setEnvironment] = useState<Environment>('PAPER');
   const environmentDescription = useId();
   const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment, identityOnly), DEEP: usePreflight('DEEP', environment, identityOnly) };
   return <>
     <div className="card mia-session-panel">
       <div className="mia-environment">
         <div className="mia-segment mia-execution" role="group" aria-label="Execution environment" aria-describedby={environmentDescription}>
-          <button type="button" aria-pressed={environment === 'PAPER'} onClick={() => setEnvironment('PAPER')}>
+          <button type="button" aria-pressed={environment === 'PAPER'} onClick={() => onEnvironmentChange('PAPER')}>
             <Icon name="flask" size={15} /> Paper
           </button>
-          <button type="button" aria-pressed={environment === 'LIVE'} onClick={() => setEnvironment('LIVE')}>
+          <button type="button" aria-pressed={environment === 'LIVE'} onClick={() => onEnvironmentChange('LIVE')}>
             <Icon name="lock" size={15} /> Live locked
           </button>
         </div>
@@ -151,7 +204,8 @@ export function AutopilotSession({ mind, onMindChange, shell, identityOnly = fal
           {environment === 'PAPER' ? 'Binance spot · Simulated funds' : <Link to={identityOnly ? '/settings#settings-guardian' : '/qa'}>View Live readiness</Link>}
         </span>
       </div>
-      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} shell={shell} identityOnly={identityOnly} />
+      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} shell={shell}
+        identityOnly={identityOnly} paper={paper} />
     </div>
     <div className="mia-mind-cards" role="group" aria-label="Intelligence view">
       {(['FAST', 'DEEP'] as const).map((value) => <MindCard key={value} mind={value} selected={mind === value}
@@ -160,7 +214,7 @@ export function AutopilotSession({ mind, onMindChange, shell, identityOnly = fal
   </>;
 }
 
-function ObservationTime({ at, serverTime }: { at?: number; serverTime?: number }) {
+function ObservationTime({ at, serverTime }: { at?: number | null; serverTime?: number }) {
   if (typeof at !== 'number' || at <= 0 || serverTime === undefined || at > serverTime) return <>Unavailable</>;
   const date = new Date(at);
   if (!Number.isFinite(date.getTime())) return <>Unavailable</>;
@@ -171,6 +225,7 @@ function RuntimeObservations({ shell }: { shell: ShellState }) {
   const ribbon = useRibbon(shell);
   const snapshot = !shell.error && !ribbon.stale && ribbon.lastConfirmedAgo ? shell.data : null;
   return <div className="mia-mandate">
+    <p className="hint">Last recorded engine observations</p>
     <dl className="mia-mandate-summary" aria-label="Runtime observations">
       <div><dt>Status last confirmed</dt><dd>{snapshot ? `${ribbon.lastConfirmedAgo} ago` : 'Unavailable'}</dd></div>
       <div><dt>Last completed scan</dt><dd><ObservationTime at={snapshot?.bot.lanes?.scan?.completedAt} serverTime={snapshot?.serverTime} /></dd></div>
@@ -179,7 +234,30 @@ function RuntimeObservations({ shell }: { shell: ShellState }) {
   </div>;
 }
 
-function MandateSummary({ paper }: { paper: PaperSpotPreflight }) {
+function PaperOperationSummary({ snapshot, protectionCurrent }: { snapshot: PaperSessionSnapshot; protectionCurrent: boolean }) {
+  const { session, runtimeGeneration, observedAt, entry, protection, reconciliation } = snapshot;
+  const protectionLabel = protection.status === 'CURRENT' ? (protectionCurrent ? 'Current' : 'Observation expired') :
+    protection.status === 'BLOCKED' ? 'Unprotected exposure' : protection.status === 'UNVERIFIED' ? 'Unverified' : 'Unavailable';
+  return <div className="mia-mandate">
+    <dl className="mia-mandate-summary" aria-label="Current PAPER session evidence">
+      <div><dt>Session observation</dt><dd><ObservationTime at={observedAt} serverTime={observedAt} /></dd>
+        <dd className="hint">{session ? <>PAPER · {session.id} · version {session.version}
+          {session.openedVersion !== null && ` · opened at version ${session.openedVersion}`}</> : 'No matching PAPER session in this observation'}
+          {runtimeGeneration && ` · runtime generation ${runtimeGeneration.epoch}`}</dd></div>
+      <div><dt>Entry eligibility</dt><dd>{entry.status === 'SESSION_GATE_CLEAR' ? 'Session checks clear' :
+        entry.status === 'BLOCKED' ? 'New entries blocked' : 'Unavailable'}</dd><dd className="hint">{entry.reason}</dd></div>
+      <div><dt>Position protection</dt><dd>{protectionLabel}</dd>
+        <dd className="hint">{protection.status === 'CURRENT' && !protectionCurrent ? 'A new protection observation is required.' : protection.reason}</dd>
+        <dd className="hint">Last completed pass (historical) <ObservationTime at={protection.lastCompletedAt} serverTime={observedAt} /></dd>
+        <dd className="hint"><Link to="/risk">Risk Center</Link></dd></div>
+      <div><dt>PAPER account reconciliation</dt><dd>{reconciliation.status === 'RECONCILED' ? 'Reconciled' :
+        reconciliation.status === 'MISMATCH' ? 'Reconciliation required' : 'Unavailable'}</dd>
+        <dd className="hint">{reconciliation.reason} <Link to="/history">Trading history</Link></dd></div>
+    </dl>
+  </div>;
+}
+
+function MandateSummary({ paper, showProtection }: { paper: PaperSpotPreflight; showProtection: boolean }) {
   const mandate = paper.mandate;
   const protection = paper.checks.find((check) => check.id === 'position-protection');
   if (!mandate || paper.state === 'CLOSED') {
@@ -195,7 +273,7 @@ function MandateSummary({ paper }: { paper: PaperSpotPreflight }) {
         <dt>{mandate.expired ? 'Mandate expired' : 'Mandate expires'}</dt>
         <dd><time dateTime={new Date(mandate.expires_at).toISOString()}>{fmt.time(mandate.expires_at)}</time></dd>
       </div>
-      <div><dt>Position protection</dt><dd>{protection ? <Badge v={protection.status} /> : '—'}</dd></div>
+      {showProtection && <div><dt>Position protection</dt><dd>{protection ? <Badge v={protection.status} /> : '—'}</dd></div>}
     </dl>
     {mandate.capitalInUse !== null && mandate.verified !== false ? <Meter label="Authorized capital in use" value={mandate.capitalInUse} limit={mandate.capital_ceiling} unit=" USD" /> : <p role="status" className="warn">Session capital cannot be verified; new entries are blocked.</p>}
     <p className="hint mia-mandate-breakdown">
@@ -224,7 +302,7 @@ function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry 
       <Badge v={data ? soakStatusLabels[data.status] : error ? 'Telemetry unavailable' : 'Waiting for telemetry'}
         tone={data?.status === 'UNHEALTHY_SAMPLE' || data?.status === 'STALE_SAMPLE' || data?.status === 'UNVERIFIED_SAMPLE' || error ? 'b-warn' : 'b-neutral'} />
     </div>
-    <p className="hint">{data?.detail ?? 'No current sampled evidence is available.'} {data && <Freshness at={data.capturedAt} label="Read" />}</p>
+    <p className="hint">{data?.detail ?? 'No qualification sample is available.'} {data && <Freshness at={data.capturedAt} label="Read" />}</p>
     {data && <dl className="mia-mandate-summary" aria-label="PAPER observation evidence">
       <div><dt>Last recorded observation</dt><dd>{data.latestObservationAt !== null
         ? <Freshness at={data.latestObservationAt} label="Recorded" /> : '—'}</dd></div>
@@ -235,12 +313,12 @@ function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry 
       <div><dt>Independent watchdog uptime</dt><dd>Not verified</dd></div>
       <div><dt>Zero-drift accounting</dt><dd>Not verified</dd></div>
     </dl>}
-    <p className="hint">Sample telemetry does not certify continuous operation or authorize trading. Full evidence requires staged qualification. <Link to="/qa">View release gates</Link>.</p>
+    <p className="hint">Qualification samples arrive separately from the session timeline. Sample telemetry does not certify continuous operation or authorize trading. <Link to="/qa">View release gates</Link>.</p>
   </section>;
 }
 
-function SessionPreflight({ mind, environment, view, shell, identityOnly }: {
-  mind: Mind; environment: Environment; view: PreflightView; shell: ShellState; identityOnly: boolean;
+function SessionPreflight({ mind, environment, view, shell, identityOnly, paper }: {
+  mind: Mind; environment: Environment; view: PreflightView; shell: ShellState; identityOnly: boolean; paper: PaperSessionView;
 }) {
   const headingId = useId();
   const reasonId = useId();
@@ -252,24 +330,28 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly }: {
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState('');
   const { preflight, error, reload } = view;
-  const paper = useApi<PaperSpotPreflight>(!identityOnly && environment === 'PAPER' ? '/api/session/paper-spot' : null,
-    { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
   const soak = useApi<PaperSoakTelemetry>(!identityOnly && environment === 'PAPER' ? '/api/session/paper-soak' : null,
     { topics: ['bot', 'mode'], every: 30_000, isolatePath: true, nonOverlapping: true });
-  const paperState = !paper.error && Array.isArray(paper.data?.checks) ? paper.data : null;
+  const paperState = paper.data;
+  const observedSession = paper.snapshot?.session;
+  const closedWithHistory = observedSession?.state === 'CLOSED' && observedSession.openedVersion !== null;
+  const paperUnavailable = paper.status === 'stale' || paper.status === 'unavailable' || paperState?.state === 'UNAVAILABLE';
   const emergency = preflight?.state === 'EMERGENCY' || paperState?.state === 'EMERGENCY_KILL_SWITCH';
   const paperSessionLabel = paperState && paperSessionLabels[paperState.state];
   const paperBlocker = paperState?.checks.find((check) =>
     (check.status === 'BLOCKED' || check.status === 'UNVERIFIED') &&
     !(paperState.state === 'RUNNING' && check.id === 'session-lifecycle'));
   const title = emergency ? 'Emergency stop active' : environment === 'LIVE' ? 'Live execution locked' :
-    paperSessionLabel || (identityOnly ? 'BrainOS runtime awaiting activation' : paper.error ? 'Readiness unavailable' : paperState?.canRun ? 'Ready to authorize' :
-      paperBlocker ? 'Paper session blocked' : 'Checking readiness');
+    paperSessionLabel || (identityOnly ? 'BrainOS runtime awaiting activation' : paperUnavailable ? 'Readiness unavailable' :
+      closedWithHistory ? 'Paper session closed' : paperState?.canRun ? 'Ready to authorize' : paperBlocker ? 'Paper session blocked' : 'Checking readiness');
   const details = emergency ? 'New entries are blocked. Review position protection in the Risk Center.'
     : environment === 'LIVE' ? 'Real-money execution is locked.'
     : identityOnly ? 'Autonomous Binance spot PAPER operation requires a qualified financial runtime and protection service.'
-    : paper.error ? 'Paper session readiness is unavailable. Refresh checks to try again.'
-    : paperState?.state === 'CLOSING_DRAINING_ENTRIES' ? 'New entries are blocked while MIA protects and reconciles open positions.'
+    : paper.status === 'stale' ? 'The PAPER session observation expired. Refresh checks to try again.'
+    : paperState?.state === 'UNAVAILABLE' && paper.snapshot ? paper.snapshot.entry.reason
+    : paperUnavailable ? 'Paper session readiness is unavailable. Refresh checks to try again.'
+    : paperState?.state === 'CLOSING_DRAINING_ENTRIES' ? 'New entries are blocked while pending work and open positions are reconciled.'
+    : paperState?.state === 'RUNNING' && paper.snapshot ? paper.snapshot.entry.reason
     : paperBlocker?.detail ?? (paperState?.state === 'RUNNING'
       ? 'MIA is monitoring Binance spot markets and existing paper positions.'
       : 'Binance spot paper sessions use simulated funds.');
@@ -306,7 +388,7 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly }: {
     <div className="mia-session-main">
       <div className="mia-session-copy">
         <h2 id={headingId}>Trading session</h2>
-        <div className="row" role="status"><Badge v={title} tone={emergency ? 'b-bad' : paper.error || paperBlocker ? 'b-warn' : 'b-neutral'} /></div>
+        <div className="row" role="status"><Badge v={title} tone={emergency ? 'b-bad' : paperUnavailable || paperBlocker ? 'b-warn' : 'b-neutral'} /></div>
         <p id={reasonId}>{details}</p>
         <ErrorLine e={actionError} />
       </div>
@@ -327,9 +409,14 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly }: {
         <div><dt>Runtime and protection evidence</dt><dd>Unavailable</dd></div>
         <div><dt>FAST and DEEP research data</dt><dd>Unavailable</dd></div>
       </dl>
-    </div> : environment === 'PAPER' && <RuntimeObservations shell={shell} />}
-    {!identityOnly && environment === 'PAPER' && paperState && <MandateSummary paper={paperState} />}
-    {!identityOnly && environment === 'PAPER' && <PaperSoakSummary telemetry={soak.data} error={soak.error} />}
+    </div> : environment === 'PAPER' && (paper.snapshot
+      ? <PaperOperationSummary snapshot={paper.snapshot} protectionCurrent={paper.protectionCurrent} />
+      : paper.status === 'legacy' && <RuntimeObservations shell={shell} />)}
+    {!identityOnly && environment === 'PAPER' && paperState && <MandateSummary paper={paperState} showProtection={paper.status === 'legacy'} />}
+    {!identityOnly && environment === 'PAPER' && <details className="mia-session-checklist">
+      <summary>PAPER qualification telemetry</summary>
+      <PaperSoakSummary telemetry={soak.data} error={soak.error} />
+    </details>}
     {!identityOnly && <details className="mia-session-checklist" open={error ? true : undefined}>
       <summary>Session readiness checklist</summary>
       {paperState && <>
@@ -429,11 +516,40 @@ type Activity = {
 const categories: Record<Activity['kind'], string> = {
   DECISION: 'Strategy', FILL: 'Execution', REJECTION: 'Risk', ALERT: 'System', INCIDENT: 'Position',
 };
+const lifecycleTitles: Record<string, string> = {
+  OWNER_OPEN_SPOT_PAPER_SESSION: 'Session authorized', OWNER_CLOSE_REQUESTED: 'Owner requested close',
+  DRAIN_COMPLETE: 'Session closed after reconciliation', MANDATE_EXPIRED: 'Mandate expired',
+  DRAIN_RECOVERY_FENCED: 'New runtime took over close', BOOT_RECOVERY_STARTED: 'Recovery started',
+  BOOT_RECOVERY_LOCKED: 'Recovery locked entries', RISK_HALT: 'Risk governor suspended entries',
+  EMERGENCY_STOP_TRIGGERED: 'Emergency stop activated',
+};
 
-export function AutopilotActivity() {
-  const { data, error } = useApi<{ activity: Activity[] }>('/api/activity',
-    { topics: ['decision', 'order', 'position', 'notification', 'risk', 'scan'], every: 30_000, nonOverlapping: true });
+function SessionTimeline({ snapshot }: { snapshot: PaperSessionSnapshot }) {
+  if (!snapshot.lifecycle.length) return <Empty>No verified lifecycle transitions are available for this PAPER authorization.</Empty>;
+  return <ol className="mia-activity-list" role="list" aria-label="Recorded PAPER session transitions">
+    {snapshot.lifecycle.map(event => <li key={event.id}>
+      <div className="row between">
+        <strong>{lifecycleTitles[event.kind] ?? 'Session state changed'}</strong>
+        <span className="hint"><ObservationTime at={event.at} serverTime={snapshot.observedAt} /></span>
+      </div>
+      <p>{paperSessionLabels[event.fromState] ?? 'Paper session closed'} → {paperSessionLabels[event.toState] ?? 'Paper session closed'}</p>
+    </li>)}
+  </ol>;
+}
+
+export function AutopilotActivity({ paper, environment }: { paper: PaperSessionView; environment: Environment }) {
+  const legacy = environment === 'PAPER' && paper.status === 'legacy';
+  const { data, error } = useApi<{ activity: Activity[] }>(legacy ? '/api/activity' : null,
+    { topics: ['decision', 'order', 'position', 'notification', 'risk', 'scan'], every: 30_000, isolatePath: true, nonOverlapping: true });
+  if (!legacy) return <Card title="MIA Activity" className="mia-activity">
+    <h3>Session timeline</h3>
+    {environment === 'LIVE' ? <Empty>Live execution is locked.</Empty>
+      : paper.snapshot ? <SessionTimeline snapshot={paper.snapshot} />
+      : <Empty>{paper.status === 'waiting' ? 'Waiting for PAPER session evidence.' : 'PAPER session timeline unavailable.'}</Empty>}
+    {environment === 'PAPER' && <Link to="/overview#account-activity">Account-wide activity in Overview</Link>}
+  </Card>;
   return <Card title="MIA Activity" className="mia-activity" flush>
+    <Empty>Recent account activity across sessions</Empty>
     {error ? <Empty>Activity unavailable. <Link to="/connections">Check connections</Link></Empty>
       : data?.activity.length ? <ul className="mia-activity-list">
         {data.activity.slice(0, 8).map((item) => <li key={JSON.stringify([item.kind, item.at, item.title, item.detail])}>

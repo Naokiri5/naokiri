@@ -61,12 +61,13 @@ import { configuredWatchdogKey, observeWatchdogHealth } from '../ops/watchdogHea
 import { authorizeWatchdogRequest, signWatchdogHealth, watchdogRequestCredentials, WATCHDOG_PATH } from '../ops/watchdogProtocol.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
-import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
+import { SESSION_ENVIRONMENTS, SESSION_MINDS, sessionPreflight } from '../ops/sessionPreflight.js';
+import { paperSpotSessionView } from '../ops/paperSpotSessionView.js';
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
-import { all, get, P, readSnapshot, tx } from '../db/db.js';
+import { all, get, isDbOpen, P, readSnapshot, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { config, inContainer } from '../config.js';
@@ -82,6 +83,7 @@ import { limiter, RateLimitError } from '../core/ratelimit.js';
 import { sha256 } from '../core/util.js';
 
 const tokenOf = (req: FastifyRequest) => readSessionCookie(req.headers.cookie);
+const PAPER_SPOT_SESSION_PATH = '/api/session/paper-spot';
 const bad = (reply: FastifyReply, code: number, msg: string) => reply.code(code).send({ error: msg });
 /** Step-up shares the login brute-force limits (per client + global), so it can no longer be guessed freely. */
 const stepUp = (req: FastifyRequest, body: any) => verifyStepUp(
@@ -166,6 +168,8 @@ export async function routes(app: FastifyInstance) {
     // The exact GET machine endpoint checks its independent challenge proof before
     // any database read. Never extend this exemption to HEAD, POST or other routes.
     if (route === WATCHDOG_PATH && req.method === 'GET' && req.raw.url === WATCHDOG_PATH) return;
+    // Owner-session lookup itself reads SQLite. For this observation, do not reopen missing storage to authenticate.
+    if (route === PAPER_SPOT_SESSION_PATH && !isDbOpen()) return bad(reply, 503, 'PAPER session observation unavailable');
     if (!publicRoutes.has(route) && !auth.validSession(tokenOf(req)))
       return bad(reply, 401, 'authentication required');
     if (req.method !== 'GET' && !csrfExemptSignIn.has(route) && req.headers['x-mia-csrf'] !== '1')
@@ -179,9 +183,9 @@ export async function routes(app: FastifyInstance) {
     const { mind, environment } = z.object({ mind: z.enum(SESSION_MINDS), environment: z.enum(SESSION_ENVIRONMENTS) }).strict().parse(req.query);
     return sessionPreflight(botStatus, mind, environment);
   });
-  app.get('/api/session/paper-spot', async (_req, reply) => {
+  app.get(PAPER_SPOT_SESSION_PATH, async (_req, reply) => {
     reply.header('cache-control', 'no-store');
-    return paperSpotSessionPreflight(botStatus);
+    return paperSpotSessionView(botStatus);
   });
   app.get('/api/session/paper-soak', async (_req, reply) => {
     reply.header('cache-control', 'no-store');

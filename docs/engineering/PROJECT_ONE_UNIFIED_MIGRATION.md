@@ -122,6 +122,20 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | Atelier V22 dashboard restoration | Codex | Starts at deployed wallet recovery `a866067` (#163), which already contains the #142 merge. Use the shared Atelier shell for verified owner sessions. Keep BrainOS requests scoped to the runtime and surface existing auth health, security checks, and release evidence in Guardian. | IMPLEMENTED (production-line review) |
 | Atelier operating readiness | Codex | Starts at `983461c` (#166). `web/src/pages/Trading.tsx`, `web/src/pages/AutopilotSession.tsx` and `web/src/status.ts` consolidate unavailable wallet-only panels into session readiness and show completed scan/protection times from the existing shell in full-runtime PAPER. `e2e/autopilot-operations.spec.ts` covers capability isolation and failed status refresh. | TESTED (workspace typecheck, 134 web unit and 11 focused browser cases passed) |
 
+**Autopilot current PAPER session (Codex, #166 from `66d86a8`):** the existing owner session response adds
+a query-only observation of the current Binance spot mandate, generation, entry checks, protection,
+account reconciliation and durable lifecycle events. The existing OMS inspection receives one as-of
+clock and reports the expiry of its quote and book evidence. This shared-file change is scoped to
+inspection. Protection and Run readiness expire independently of the recorded lifecycle and eligible Close.
+An owner API regression exercises one real simulated authorization, duplicate Run and Close requests, and
+the existing protection lane completing reconciliation. The account activity feed retains its account scope.
+Candidate and outcome attribution to this session needs durable links for each event.
+
+V1 verified the hosting dependency locally. On #168 at `6c4777a`, a 15-second held book refresh
+prevented the real simulated stop monitor from running until the refresh completed. On #157 at
+`b15bf37`, a second PostgreSQL 16 connection observed the protection group queued while the book
+executor was held. Independent hosted protection remains an R2 release requirement.
+
 **Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
 make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit
 record format and PostgreSQL append helper from `core/audit.ts` and `exec/postgresUnit.ts`. Preserve both exports,

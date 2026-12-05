@@ -40,7 +40,10 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(preflight.statusCode).toBe(200);
     expect(preflight.headers['cache-control']).toBe('no-store');
     expect(preflight.json()).toMatchObject({ canRun: false, canClose: false, mandate: null,
-      authorization: { minDurationHours: 1, maxDurationHours: 720 } });
+      authorization: { minDurationHours: 1, maxDurationHours: 720 }, snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', session: null, runtimeGeneration: null,
+        entry: { status: 'BLOCKED' }, protection: { status: 'UNAVAILABLE', lastCompletedAt: null, expiresAt: null }, lifecycle: [],
+      } });
     const mandate = { capitalCeiling: 1_000, durationHours: 24 };
     expect((await post('run', mandate, { cookie, 'x-mia-csrf': '0' })).statusCode).toBe(403);
     expect((await post('run', mandate)).statusCode).toBe(403);

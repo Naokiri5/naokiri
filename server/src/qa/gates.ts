@@ -116,6 +116,12 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   { file: 'server/test/postgres-migration-dryrun.test.ts', fullName: 'PostgreSQL full dry run and transaction certainty fails closed before schema creation if the advisory lock is not acquired' },
   { file: 'server/test/worker-reliability.test.ts', fullName: 'worker reliability from verified outcomes excludes altered consensus packets and duplicate worker votes from automatic reliability evidence' },
   { file: 'server/test/ops-readiness.test.ts', fullName: 'readiness probe blocks readiness if the current lease and protection checkpoint lack integrity proof' },
+  ...[
+    'reads a coherent authorized snapshot without writing to the account or runtime',
+    'separates replacement-generation protection from the recovered session and excludes an earlier authorization',
+    'expires verified protection at the executable book deadline and rejects a future quote',
+  ].map(title => ({ file: 'server/test/paper-spot-session-view.test.ts', fullName: `owner spot PAPER session observation ${title}` })),
+  { file: 'server/test/session-preflight.test.ts', fullName: 'Autopilot session preflight authorizes one PAPER session and shows a single reconciled close through the owner API' },
   { file: 'server/test/trade-bars.test.ts', fullName: 'trade-built bars: ordering, lateness and quarantine refuses model candles when a time-final bar still contains provisional trades' },
   { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary rejects an uncommitted report, including offline executions, without new orders or fills' },
   { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary revalidates evidence on approval and does not alter the pending order when unavailable' },
