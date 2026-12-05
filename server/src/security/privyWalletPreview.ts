@@ -1,51 +1,77 @@
 import { isIP } from 'node:net';
 import pg from 'pg';
+import { z } from 'zod';
 import { RateLimitError } from '../core/ratelimit.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { AuthError, readSessionCookie, sessionCookie } from './authSession.js';
+import { authHealthTick, type AuthHealth } from './authHealth.js';
 import { allowsApiOrigin } from './origins.js';
 import { PostgresPrivySessions } from './postgresPrivySessions.js';
 import { isPrivyUserId, privyClientConfig, privyEnabled, privySignInBody } from './privyToken.js';
 
 const MAX_LOGIN_BYTES = 8192;
+const HEALTH_CACHE_MS = 30_000;
+let healthCache: { at: number; health: Promise<AuthHealth> } | null = null;
+/** Test hook. */
+export function _resetAuthHealthCache() { healthCache = null; }
 const ROUTES = new Map([
   ['/api/auth/state', 'GET'], ['/api/auth/privy/config', 'GET'],
-  ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'],
+  ['/api/auth/privy/login', 'POST'], ['/api/auth/logout', 'POST'], ['/api/auth/health', 'GET'],
+  ['/api/auth/sessions/revoke-others', 'POST'], ['/api/auth/mfa/enroll', 'POST'], ['/api/auth/mfa/verify', 'POST'],
 ]);
+const IDENTITY_READINESS = {
+  authentication: 'ready',
+  dashboardData: 'unavailable',
+  paperExecution: 'locked',
+  liveExecution: 'locked',
+} as const;
+const otpCode = z.string().regex(/^\d{6}$/);
+const mfaEnrollBody = z.discriminatedUnion('step', [
+  z.strictObject({ step: z.literal('begin'), enrollCode: z.string().min(8).max(64).optional(), otp: otpCode.optional() }),
+  z.strictObject({ step: z.literal('confirm'), otp: otpCode }),
+]);
+const mfaVerifyBody = z.strictObject({ otp: otpCode });
 
 /**
- * The two deployments that may serve wallet identity routes. Each has its own switch, schema, login role and
- * database variable so a preview credential can never reach production data and vice versa. Neither grants
- * dashboard, execution or wallet-action authority: every other /api path stays behind the runtime gate.
+ * Each approved branch uses a distinct schema and login role with branch-scoped Preview bindings. Production
+ * uses its own switch and database variable. The profiles only grant wallet identity, so every other /api
+ * path stays behind the runtime gate.
  */
 const DEPLOYMENTS = {
   preview: { schema: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview',
     databaseVar: 'MIA_WALLET_PREVIEW_DATABASE_URL', applicationName: 'mia_privy_wallet_preview' },
+  privyOnePreview: { schema: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview',
+    databaseVar: 'MIA_WALLET_PREVIEW_DATABASE_URL', applicationName: 'mia_privy_one_preview' },
   production: { schema: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production',
     databaseVar: 'MIA_WALLET_DATABASE_URL', applicationName: 'mia_privy_wallet_production' },
 } as const;
-const PREVIEW_BRANCH = 'codex/mia-privy-wallet-preview';
 
 export type WalletDeployment = { owner: string; connectionString: string; schema: string; applicationName: string };
 
-/** Production serves only the exact configured canonical HTTPS origin; anything else falls through to the gate. */
+/** The exact canonical HTTPS origin is the only possible production identity host. */
 function productionOrigin(origin: URL) {
-  if (process.env.VERCEL_ENV !== 'production' || process.env.MIA_WALLET_PRODUCTION !== '1') return false;
+  if (process.env.VERCEL_ENV !== 'production') return false;
   const canonical = URL.parse(process.env.MIA_PUBLIC_ORIGIN?.trim() ?? '');
-  return !!canonical && canonical.protocol === 'https:' && canonical.pathname === '/' && !canonical.search &&
+  return !!canonical && canonical.protocol === 'https:' && canonical.pathname === '/' && !canonical.search && !canonical.hash &&
     origin.protocol === 'https:' && origin.origin === canonical.origin;
 }
 
-function previewOrigin(origin: URL) {
-  if (process.env.VERCEL_ENV !== 'preview' || process.env.VERCEL_GIT_COMMIT_REF !== PREVIEW_BRANCH ||
-      process.env.MIA_WALLET_PREVIEW !== '1') return false;
+function previewDeployment(origin: URL) {
+  if (process.env.VERCEL_ENV !== 'preview' || process.env.MIA_WALLET_PREVIEW !== '1') return null;
   const hosts = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL];
-  return origin.protocol === 'https:' && /^[a-z0-9-]+\.vercel\.app$/.test(origin.host) && hosts.includes(origin.host);
+  if (origin.protocol !== 'https:' || !/^[a-z0-9-]+\.vercel\.app$/.test(origin.host) || !hosts.includes(origin.host))
+    return null;
+  switch (process.env.VERCEL_GIT_COMMIT_REF) {
+    case 'codex/mia-privy-wallet-preview': return DEPLOYMENTS.preview;
+    case 'codex/mia-privy-one-owner-wallets': return DEPLOYMENTS.privyOnePreview;
+    default: return null;
+  }
 }
 
 export function walletDeployment(origin: URL): WalletDeployment | null {
-  const target = productionOrigin(origin) ? DEPLOYMENTS.production : previewOrigin(origin) ? DEPLOYMENTS.preview : null;
+  const target = productionOrigin(origin) && process.env.MIA_WALLET_PRODUCTION === '1'
+    ? DEPLOYMENTS.production : previewDeployment(origin);
   if (!target) return null;
   const owner = process.env.MIA_PRIVY_OWNER_ID?.trim();
   const credentials = URL.parse(process.env[target.databaseVar] ?? '');
@@ -57,7 +83,7 @@ export function walletDeployment(origin: URL): WalletDeployment | null {
   return { owner, connectionString: credentials.href, schema: target.schema, applicationName: target.applicationName };
 }
 
-type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout'>;
+type WalletSessions = Pick<PostgresPrivySessions, 'sessionState' | 'signIn' | 'logout' | 'revokeOtherSessions' | 'mfa'>;
 type WithSessions = <T>(config: WalletDeployment, work: (sessions: WalletSessions) => Promise<T>) => Promise<T>;
 
 const withWalletSessions: WithSessions = async ({ owner, connectionString, schema, applicationName }, work) => {
@@ -83,13 +109,14 @@ function json(body: object, status = 200, headers?: Record<string, string>) {
   } });
 }
 
-async function loginProof(request: Request) {
+/** Reads a small JSON body with a hard byte limit, then validates it with the given schema. */
+async function jsonBody<T>(request: Request, schema: z.ZodType<T>, invalid: string): Promise<T> {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    throw new AuthError('The login body must be JSON.', 415);
+    throw new AuthError('The request body must be JSON.', 415);
   }
-  if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The login request is too large.', 413);
+  if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The request is too large.', 413);
   const reader = request.body?.getReader();
-  if (!reader) throw new AuthError('A valid Privy access token is required.', 400);
+  if (!reader) throw new AuthError(invalid, 400);
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
@@ -99,13 +126,20 @@ async function loginProof(request: Request) {
       bytes += value.byteLength;
       if (bytes > MAX_LOGIN_BYTES) {
         await reader.cancel().catch(() => {});
-        throw new AuthError('The login request is too large.', 413);
+        throw new AuthError('The request is too large.', 413);
       }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
-  try { return privySignInBody.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).accessToken; }
-  catch { throw new AuthError('A valid Privy access token is required.', 400); }
+  try { return schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+  catch { throw new AuthError(invalid, 400); }
+}
+
+/** Vercel's own forwarded address; the gateway refuses to rate-limit an unverifiable client. */
+function clientAddress(request: Request) {
+  const ip = request.headers.get('x-vercel-forwarded-for');
+  if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
+  return ip;
 }
 
 /** Undefined hands the request back to the existing fail-closed Vercel gate. */
@@ -113,7 +147,27 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   const url = new URL(request.url);
   if (ROUTES.get(url.pathname) !== request.method) return undefined;
   const config = walletDeployment(url);
-  if (!config) return undefined;
+  if (!config) {
+    if (url.pathname === '/api/auth/health' && (productionOrigin(url) || previewDeployment(url)))
+      return json(await authHealthTick(null), 503);
+    return undefined;
+  }
+  if (url.pathname === '/api/auth/health') {
+    // Status only: booleans and a reachability probe. No session, owner id, address or secret is returned.
+    // One probe per instance per HEALTH_CACHE_MS bounds database load from anonymous callers.
+    const now = Date.now();
+    if (!healthCache || now - healthCache.at >= HEALTH_CACHE_MS) {
+      healthCache = { at: now, health: authHealthTick(() => withSessions(config, async sessions => {
+        const state = await sessions.sessionState(undefined);
+        if (!state.linked) throw new Error('Owner binding unavailable.');
+      })) };
+    }
+    const health = await healthCache.health;
+    return json(health, health.status === 'ok' ? 200 : 503);
+  }
+  const mfaEnabled = (config.schema === DEPLOYMENTS.privyOnePreview.schema && process.env.MIA_WALLET_PREVIEW_MFA === '1') ||
+    (config.schema === DEPLOYMENTS.production.schema && process.env.MIA_WALLET_PRODUCTION_MFA === '1');
+  if (url.pathname.startsWith('/api/auth/mfa/') && !mfaEnabled) return undefined;
 
   const origin = request.headers.get('origin');
   if (!allowsApiOrigin(Object.fromEntries(request.headers), 'https', url.origin) ||
@@ -124,26 +178,52 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
   try {
     const token = readSessionCookie(request.headers.get('cookie') ?? undefined);
     if (url.pathname === '/api/auth/privy/login') {
-      const accessToken = await loginProof(request);
-      const ip = request.headers.get('x-vercel-forwarded-for');
-      if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
+      const { accessToken } = await jsonBody(request, privySignInBody, 'A valid Privy access token is required.');
+      const ip = clientAddress(request);
       const session = await withSessions(config, sessions => sessions.signIn(accessToken, ip));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(session, true) });
+    }
+    if (url.pathname === '/api/auth/mfa/enroll') {
+      const body = await jsonBody(request, mfaEnrollBody, 'A setup step and a 6-digit code are required.');
+      const ip = clientAddress(request);
+      // The secret is returned once, to the session that started the setup, and never again.
+      const result: object = await withSessions(config, async sessions => body.step === 'begin'
+        ? sessions.mfa.beginEnrollment(token, body, ip) : sessions.mfa.confirmEnrollment(token, body.otp, ip));
+      return json({ ok: true, ...result });
+    }
+    if (url.pathname === '/api/auth/mfa/verify') {
+      const { otp } = await jsonBody(request, mfaVerifyBody, 'A 6-digit authenticator code is required.');
+      const ip = clientAddress(request);
+      await withSessions(config, sessions => sessions.mfa.verify(token, otp, ip));
+      return json({ ok: true, verified: true });
+    }
+    if (url.pathname === '/api/auth/sessions/revoke-others') {
+      const revoked = await withSessions(config, sessions => sessions.revokeOtherSessions(token));
+      return json({ ok: true, revoked });
     }
     if (url.pathname === '/api/auth/logout') {
       await withSessions(config, sessions => sessions.logout(token));
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(undefined, true) });
     }
 
-    const { linked, expiresAt } = await withSessions(config, sessions => sessions.sessionState(token));
-    const privy = privyClientConfig(linked);
+    const state = await withSessions(config, sessions => sessions.sessionState(token, mfaEnabled));
+    const privy = privyClientConfig(state.linked);
     return json(url.pathname === '/api/auth/privy/config' ? privy : {
-      mode: 'privy', scope: 'wallet-only', setup: linked, authenticated: expiresAt !== null, privy,
+      mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
+      readiness: IDENTITY_READINESS,
+      ...(state.expiresAt !== null ? {
+        sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
+        // Server-derived only: true after this session passed a fresh authenticator code.
+        mfaEnabled, mfaEnrolled: mfaEnabled && state.mfa.enrolled, mfaVerified: mfaEnabled && state.mfa.verified,
+        // Show linked addresses only on the canonical origin. Preview remains identity-only.
+        ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
+      } : {}),
     });
   } catch (error) {
     if (error instanceof RateLimitError) return json({ error: error.message }, 429, { 'retry-after': String(error.retryAfterSec) });
-    if (error instanceof AuthError) return json({ error: error.message }, error.statusCode);
+    if (error instanceof AuthError)
+      return json({ error: error.message }, error.statusCode, error.statusCode === 503 ? { 'retry-after': '5' } : undefined);
     console.error('Privy wallet sign-in dependency failed', url.pathname);
-    return json({ error: 'The MIA wallet sign-in service is temporarily unavailable.' }, 503);
+    return json({ error: 'The MIA sign-in service is temporarily unavailable.' }, 503, { 'retry-after': '5' });
   }
 }

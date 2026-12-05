@@ -4,6 +4,7 @@ import { api, fmt, useApi } from '../api';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Page, Stat, Tabs } from '../ui';
 import { StepUp } from './Trading';
 import { LatencyReliabilityCockpit } from '../components/LatencyReliabilityCockpit';
+import { ConnectedAccounts } from '../privy/WalletLogin';
 
 /** Asset Discovery — ranked lists from live feeds only. */
 export function Discover() {
@@ -50,12 +51,13 @@ export function Qhef() {
 }
 
 /** Security Center — live checks, sessions, auth events. Never shows secret values. */
-export function SecurityCenter() {
+export function SecurityCenter({ walletOwnerId }: { walletOwnerId?: string }) {
   const { data, error, reload } = useApi('/api/security'); const [pw, setPw] = useState(''); const [area, setArea] = useState('All');
   const areas = ['All', ...new Set<string>((data?.checks ?? []).map((c: any) => c.area))];
   const checks = (data?.checks ?? []).filter((c: any) => area === 'All' || c.area === area);
   return <Page title="Security Center" sub="Live security checks, sessions and sign-in activity. Secrets are reported as configured or not, never shown.">
     <ErrorLine e={error} />
+    {walletOwnerId && <ConnectedAccounts ownerId={walletOwnerId} />}
     <div className="grid g3" style={{ marginBottom: 14 }}><Stat k="Passing" v={data?.summary.pass ?? '—'} tone="up" /><Stat k="Warnings" v={data?.summary.warn ?? '—'} tone={data?.summary.warn ? 'warn' : undefined} /><Stat k="Failing" v={data?.summary.fail ?? '—'} tone={data?.summary.fail ? 'down' : undefined} /></div>
     <Card title="Security checks" flush right={<select value={area} onChange={(e) => setArea(e.target.value)} aria-label="Area">{areas.map((a) => <option key={a}>{a}</option>)}</select>}>
       <table><tbody>{checks.map((c: any) => <tr key={c.id}><td className="mono faint">{c.id}</td><td>{c.area}</td><td><b>{c.name}</b><div className="hint">{c.detail}</div></td><td><Badge v={c.status} tone={c.status === 'PASS' ? 'b-good' : c.status === 'FAIL' ? 'b-bad' : c.status === 'WARN' ? 'b-warn' : 'b-neutral'} /></td></tr>)}</tbody></table></Card>

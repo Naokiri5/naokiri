@@ -66,7 +66,7 @@ import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose,
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
-import { all, get, P, tx } from '../db/db.js';
+import { all, get, P, readSnapshot, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { config, inContainer } from '../config.js';
@@ -225,11 +225,18 @@ export async function routes(app: FastifyInstance) {
     return reply.code(health.ready ? 200 : 503).send(await signWatchdogHealth(key, health));
   });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
-  app.get('/api/auth/state', async (req) => ({
-    mode: authMode(), setup: auth.isSetup(), authenticated: auth.validSession(tokenOf(req)),
-    privy: privy.privyPublicConfig(),
-    ...(auth.validSession(tokenOf(req)) ? { stepUp: stepUpMethod() } : {}),
-  }));
+  app.get('/api/auth/state', async (req, reply) => {
+    reply.header('cache-control', 'no-store, max-age=0');
+    return readSnapshot(() => {
+      const mode = authMode();
+      const sessionExpiresAt = auth.activeSessionExpiry(tokenOf(req));
+      const authenticated = sessionExpiresAt !== null;
+      const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
+      return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
+        ...(sessionExpiresAt === null ? {} : { stepUp: stepUpMethod(), sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
+        ...(walletOwnerId ? { walletOwnerId } : {}) };
+    });
+  });
   app.post('/api/auth/setup', async (req, reply) => {
     // First-run setup is only accepted from this machine: on a 0.0.0.0 bind any visitor could otherwise claim ownership.
     // Containers/Codespaces reach MIA through a port forwarder (never loopback), so they are allowed too.

@@ -161,6 +161,32 @@ names changed, and a test keeps them identical. Preview credentials cannot enabl
 session is wallet identity only: the dashboard, SSE, execution, MFA settings and every other /api path still answer
 the runtime gate's 503, and LIVE stays locked. The Privy dashboard must list the exact production origin.
 
+**Privy One owner wallet details.** Codex stacks on Claude's #155 production candidate and owns the public Privy
+login method configuration, authenticated owner metadata, and the linked-wallet card. Wallet sign-in is the default.
+Email and Google can be offered when approved and configured in Privy. The card requires an active MIA session
+and a matching Privy browser account. The production identity gateway and the existing full Wallet and Smart
+Portfolio pages can show it. The protected Vercel preview stays identity-only, and the hosted dashboard API is gated.
+Provider-reported addresses are separate from paper capital. Wallet provisioning, durable public-account eligibility,
+MFA and execution stay with their existing release gates.
+
+**Privy One protected rehearsal.** Codex owns the exact-branch selection for #158 and its scoped PostgreSQL
+grants. The rehearsal uses a dedicated login role and auth-only schema in the approved Neon Free resource.
+It reuses the four owner identity routes and uses the protected Vercel branch alias for the owner check.
+Claude's #155 rehearsal and the production release remain separate. The sign-in rehearsal has no wallet,
+ledger, or scheduler authority.
+
+**Wallet Nexus V2.** Codex and Claude combine the shared Autopilot sign-in, browser session recovery, and
+Security Center in #158. The Privy provider and gateway serve all three views. Claude restored the canonical
+identity routes with `ba7192d` and added session revocation, authenticator setup and auth health to the draft.
+Codex keeps the dashboard and execution readiness separate and restricts MFA to an explicitly enabled scope.
+The preview rehearsal uses the restricted MFA grants. Successful and rejected attempts acquire throttle and audit
+locks in the same order, and tab logout still refreshes other tabs when notification storage is full.
+Retry inside Privy's wallet dialog keeps the original sign-in attempt eligible for its remaining time. Closing
+the dialog clears that attempt. The sign-in card guides owners of Privy-created wallets to their original account login.
+The existing owner remains bound. The protected preview keeps its own role and displays no linked addresses.
+Google and email account linking need provider-enforced step-up or a supported server-mediated ceremony. The
+owner must complete the wallet, linked-provider and authenticator checks before this draft is promoted.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below

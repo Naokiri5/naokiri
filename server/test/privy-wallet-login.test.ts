@@ -3,7 +3,9 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { buildApp } from '../src/index.js';
 import { freshDb } from './helpers.js';
 import { failureGate } from '../src/core/ratelimit.js';
+import { getDb } from '../src/db/db.js';
 import { bindOwner, _setPrivyKeyForTests } from '../src/security/privy.js';
+import { base32Decode, beginEnrollment, confirmEnrollment, totpAt, twoFactorStatus, verifyTotpStepUp } from '../src/security/totp.js';
 import type { FastifyInstance } from 'fastify';
 
 const APP = 'cmtestprivyapp00000000001';
@@ -15,8 +17,8 @@ const post = (url: string, payload: object, cookie?: string) => app.inject({
   method: 'POST', url, headers: { 'x-mia-csrf': '1', ...(cookie ? { cookie } : {}) },
   payload,
 });
-async function token(sub = OWNER, appId = APP) {
-  return new SignJWT({})
+async function token(sub = OWNER, appId = APP, claims: Record<string, unknown> = { sid: 'test-privy-session' }) {
+  return new SignJWT(claims)
     .setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io').setAudience(appId)
     .setSubject(sub).setIssuedAt().setExpirationTime('10m').sign(key);
 }
@@ -36,13 +38,15 @@ afterEach(async () => {
   delete process.env.MIA_PRIVY_APP_ID;
   delete process.env.MIA_PRIVY_OWNER_ID;
   delete process.env.MIA_PRIVY_VERIFICATION_KEY;
+  delete process.env.MIA_PRIVY_LOGIN_METHODS;
 });
 
 describe('MIA wallet-first Privy integration into main — fail closed', () => {
   it('reports Privy as the public sign-in and refuses passphrase login and setup', async () => {
     const status = await app.inject({ method: 'GET', url: '/api/auth/state' });
     expect(status.statusCode).toBe(200);
-    expect(status.json()).toMatchObject({ mode: 'privy', authenticated: false, privy: { appId: APP, enabled: true } });
+    expect(status.json()).toMatchObject({ mode: 'privy', authenticated: false, privy: { appId: APP, enabled: true, loginMethods: ['wallet'] } });
+    expect(status.json()).not.toHaveProperty('walletOwnerId');
     expect((await post('/api/auth/setup', { password: 'long-secret-owner-passphrase' })).statusCode).toBe(403);
     expect((await post('/api/auth/login', { password: 'long-secret-owner-passphrase' })).statusCode).toBe(403);
     expect((await post('/api/settings/password', { current: 'unused', next: 'unused' })).statusCode).toBe(401);
@@ -61,12 +65,31 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect(res.statusCode).toBe(200);
     const cookie = String(res.headers['set-cookie']).split(';')[0]!;
     expect(res.headers['set-cookie']).toContain('HttpOnly');
+    const state = await app.inject({ method: 'GET', url: '/api/auth/state', headers: { cookie } });
+    expect(state.json()).toMatchObject({ authenticated: true, walletOwnerId: OWNER });
+    expect(state.headers['cache-control']).toContain('no-store');
     expect((await app.inject({ method: 'GET', url: '/api/shell', headers: { cookie } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/api/shell' })).statusCode).toBe(401);
+  });
+  it('advertises approved login methods while still requiring the existing owner', async () => {
+    process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,email,google,passkey';
+    bindOwner(OWNER, 'server-cli');
+    const configuration = await app.inject({ method: 'GET', url: '/api/auth/privy/config' });
+    expect(configuration.json()).toMatchObject({ loginMethods: ['wallet', 'email', 'google', 'passkey'], linked: true });
+    expect(configuration.json()).not.toHaveProperty('walletOwnerId');
+    expect((await post('/api/auth/privy/login', { accessToken: await token(STRANGER) })).statusCode).toBe(401);
+    process.env.MIA_PRIVY_LOGIN_METHODS = 'wallet,unknown';
+    expect((await post('/api/auth/privy/login', { accessToken: await token() })).statusCode).toBe(404);
   });
   it('rejects a token intended for a different Privy app', async () => {
     bindOwner(OWNER, 'server-cli');
     const res = await post('/api/auth/privy/login', { accessToken: await token(OWNER, 'cmothertestprivy000000001') });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers['set-cookie']).toBeUndefined();
+  });
+  it('rejects an identity token signed for the correct app and owner', async () => {
+    bindOwner(OWNER, 'server-cli');
+    const res = await post('/api/auth/privy/login', { accessToken: await token(OWNER, APP, { linked_accounts: '[]' }) });
     expect(res.statusCode).toBe(401);
     expect(res.headers['set-cookie']).toBeUndefined();
   });
@@ -96,6 +119,28 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect(pending.json().needsProof).toBe('console-code-or-passphrase');
     const denied = await post('/api/security/2fa/begin', { consoleCode: 'bad' }, cookie);
     expect(denied.statusCode).toBe(403);
+  });
+  it('rolls back authenticator enrollment if the audit write fails, and consumes later step-up codes once', () => {
+    const nowMs = 1_800_000_000_000;
+    const client = 'totp-fixture-client';
+    const enrollment = beginEnrollment({}, client, { directLocal: true, nowMs });
+    if (!('secret' in enrollment)) throw new Error('missing test enrollment secret');
+    const secret = base32Decode(enrollment.secret);
+    const code = totpAt(secret, nowMs);
+    const db = getDb();
+    db.exec(`CREATE TEMP TRIGGER fail_test_enrollment_audit BEFORE INSERT ON audit_log
+      WHEN NEW.action='auth.2fa.enrolled' BEGIN SELECT RAISE(ABORT, 'test enrollment audit unavailable'); END`);
+    try {
+      expect(() => confirmEnrollment(code, client, { nowMs })).toThrow('test enrollment audit unavailable');
+      expect(twoFactorStatus(nowMs)).toMatchObject({ enrolled: false, pending: true });
+    } finally {
+      db.exec('DROP TRIGGER fail_test_enrollment_audit');
+    }
+    expect(confirmEnrollment(code, client, { nowMs })).toEqual({ enrolled: true });
+    const next = nowMs + 30_000;
+    const stepUpCode = totpAt(secret, next);
+    verifyTotpStepUp(stepUpCode, client, { nowMs: next });
+    expect(() => verifyTotpStepUp(stepUpCode, client, { nowMs: next })).toThrow('already used');
   });
   it('blocks logout CSRF without revoking the legitimate owner session', async () => {
     bindOwner(OWNER, 'server-cli');

@@ -25,19 +25,29 @@ async function refuseStepUp(button: Locator, passphrase: Locator, path: string) 
 test.describe.configure({ mode: 'serial' });
 let page: Page;
 test.beforeAll(async ({ browser }) => {
-  page = await browser.newPage();
+  const context = await browser.newContext();
+  page = await context.newPage();
   // Offline suite must not depend on Google Fonts availability or external TLS certificates.
   await page.context().route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   watch(page);
 });
+test.afterAll(async () => { await page?.context().close(); });
 
 test('owner setup and sign-in', async () => {
-  await page.goto('/app');
-  const pws = page.locator('input[type=password]'); await pws.nth(0).fill(PW); await pws.nth(1).fill(PW);
-  await page.getByRole('button', { name: 'Create owner' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Autopilot', exact: true })).toBeVisible();
-  await expect(page.locator('.mode')).toHaveText('READ-ONLY');
-  await expect(page.getByText('Market data is stale or disconnected')).toBeVisible(); // offline ⇒ honest stale banner
+  const other = await page.context().newPage();
+  try {
+    await page.goto('/app');
+    await other.goto('/autopilot');
+    await expect(other.getByRole('heading', { name: 'Owner setup' })).toBeVisible();
+
+    const pws = page.locator('input[type=password]'); await pws.nth(0).fill(PW); await pws.nth(1).fill(PW);
+    await page.getByRole('button', { name: 'Create owner' }).click();
+    for (const tab of [page, other])
+      await expect(tab.getByRole('heading', { level: 1, name: 'Autopilot', exact: true })).toBeVisible();
+    await expect(other).toHaveURL(/\/autopilot$/);
+    await expect(page.locator('.mode')).toHaveText('READ-ONLY');
+    await expect(page.getByText('Market data is stale or disconnected')).toBeVisible(); // offline ⇒ honest stale banner
+  } finally { await other.close(); }
 });
 
 test('status ribbon tells the truth about an offline server', async () => {
