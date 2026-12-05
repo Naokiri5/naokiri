@@ -245,7 +245,7 @@ const outcomeEvidencePayload = z.object({
   settlement: z.object({ status: z.literal('VERIFIED'), issues: z.array(z.string()).length(0),
     ledgerNet: z.number(), ledgerNetUnits: z.number().int().optional(), recordedPnl: z.number() }),
   decision: z.object({ id: z.string(), regime: z.string().nullable() }).nullable(),
-  execution: z.object({ entrySlippageBps: z.number().nullable(), exitReason: z.string().nullable() }),
+  execution: z.object({ entryNotional: z.number().positive(), entrySlippageBps: z.number().nullable(), exitReason: z.string().nullable() }),
   attribution: z.object({
     grossPnl: z.number(), costs: z.number().nonnegative(), netR: z.number().nullable(), maxFavorableR: z.number(),
     costsRemovedEdge: z.boolean(), reachedOneRBeforeStop: z.boolean(), lossBeyondPlannedRisk: z.boolean(),
@@ -261,8 +261,11 @@ function verifiedOutcomePayload(row: StoredOutcomeEvidence) {
         (row.net_r !== null && !Number.isFinite(row.net_r))) return null;
     const parsed = outcomeEvidencePayload.safeParse(P<unknown>(row.payload));
     if (!parsed.success) return null;
-    const { decision, settlement, attribution } = parsed.data;
+    const { decision, execution, settlement, attribution } = parsed.data;
+    // Older v1 settlements used a notional-scaled rounding tolerance before exact units were recorded.
+    const tolerance = settlement.ledgerNetUnits === undefined ? MONEY_TOLERANCE * Math.max(1, execution.entryNotional) : MONEY_TOLERANCE;
     if ((decision && decision.id !== row.decision_id) || row.net_pnl !== settlement.ledgerNet || attribution.netR !== row.net_r ||
+        Math.abs(settlement.ledgerNet - settlement.recordedPnl) > tolerance ||
         (settlement.ledgerNetUnits !== undefined && fromUnits(settlement.ledgerNetUnits) !== row.net_pnl)) return null;
     return parsed.data;
   } catch { return null; }

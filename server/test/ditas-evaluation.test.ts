@@ -5,6 +5,7 @@ import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
+import { fromUnits } from '../src/portfolio/money.js';
 import { executeExit } from '../src/exec/oms.js';
 import { linkClosedTrades, MIN_OUTCOME_SAMPLE, storedContentHash } from '../src/ditas/tradeOutcomes.js';
 import { intelligenceEvaluation, wilsonInterval } from '../src/ditas/evaluation.js';
@@ -111,6 +112,15 @@ describe('BrainOS intelligence evaluation', () => {
     run('UPDATE positions SET closed_at=? WHERE id=?', row.closed_at + 1, row.position_id);
     await expectExcluded();
     run('UPDATE positions SET closed_at=? WHERE id=?', row.closed_at, row.position_id);
+
+    const mismatchedPnl = JSON.parse(row.payload);
+    mismatchedPnl.settlement.ledgerNetUnits += 1_000_000;
+    mismatchedPnl.settlement.ledgerNet = fromUnits(mismatchedPnl.settlement.ledgerNetUnits);
+    const badRow = { ...row, net_pnl: mismatchedPnl.settlement.ledgerNet, payload: J(mismatchedPnl) };
+    run('UPDATE ditas_trade_outcomes SET net_pnl=?,payload=?,hash=? WHERE position_id=?',
+      badRow.net_pnl, badRow.payload, storedContentHash(badRow), row.position_id);
+    await expectExcluded();
+    run('UPDATE ditas_trade_outcomes SET net_pnl=? WHERE position_id=?', row.net_pnl, row.position_id);
 
     const legacy = JSON.parse(row.payload);
     delete legacy.settlement.ledgerNetUnits;

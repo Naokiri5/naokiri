@@ -90,6 +90,11 @@ describe('CORTEX observed futures input lineage', () => {
     expect(await calibrationFor(record.cohort)).toMatchObject({ sample: 1, sourceVerified: {
       inputEvidence: { locallyObserved: 1, legacy: 0, excluded: 0 }, tradingAuthority: false, automaticPromotion: false,
     } });
+    vi.setSystemTime(forecast.targetAt + 2000);
+    expect(await calibrationFor(record.cohort)).toMatchObject({ sample: 0, sourceVerified: {
+      inputEvidence: { locallyObserved: 0, legacy: 0, excluded: 1 },
+    } });
+    vi.setSystemTime(forecast.targetAt + 2001);
 
     run('DROP TRIGGER ditas_outcomes_no_update');
     run("UPDATE ditas_outcomes SET payload=json_set(payload,'$.score.brierScore',0) WHERE forecast_id=?", record.id);

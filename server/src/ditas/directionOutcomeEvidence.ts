@@ -34,14 +34,16 @@ const storedOutcome = z.object({
 /** Read provider-backed outcome evidence without treating stored scores as independent measurements. */
 export function verifyStoredDirectionOutcome(
   forecast: DirectionForecast, symbol: FuturesResearchSymbol, outcomeRow: { createdAt: number; outcome: number; payload: string },
+  reviewedAt: number,
 ) {
   let raw: unknown;
   try { raw = JSON.parse(outcomeRow.payload); } catch { return null; }
   const decoded = storedOutcome.safeParse(raw);
   if (!decoded.success) return null;
   const p = decoded.data;
-  // Parse for validation, then hash the site's original JSON field order, as the settlement writer did.
-  if (p.observedAt !== forecast.targetAt || p.receivedAt !== outcomeRow.createdAt || p.receivedAt < forecast.targetAt ||
+  // Preserve the original bar field order used by the settlement writer's hash.
+  if (p.observedAt !== forecast.targetAt || p.receivedAt !== outcomeRow.createdAt ||
+      p.receivedAt < forecast.targetAt || p.receivedAt > reviewedAt ||
       p.observedPrice !== p.bar.c || p.sourceReference !== directionOutcomeSourceReference(symbol, forecast.horizon, p.bar.t) ||
       p.barHash !== sha256(J((raw as { bar: unknown }).bar))) return null;
   const derived = deriveDirectionOutcomeEvidence(forecast, p.bar);

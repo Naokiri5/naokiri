@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
-import { all, get, inTransaction, run, tx, J, P } from '../db/db.js';
+import { all, get, inTransaction, readSnapshot, run, tx, J, P } from '../db/db.js';
 import { uid, sha256 } from '../core/util.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { getControl } from '../core/mode.js';
@@ -52,19 +52,20 @@ export async function calibrationFor(cohort?: string) {
 export async function sourceVerifiedCalibration(cohort: string) {
   const provenance = cohort.startsWith(`["${DIRECTION_FORECAST_TARGET}",`) ? DIRECTION_FORECAST_SOURCE : 'BINANCE_PUBLIC_CLOSED_BAR';
   const windowLimit = 200;
-  const direction = provenance === DIRECTION_FORECAST_SOURCE ? await verifiedDirectionCalibration(cohort, windowLimit) : undefined;
+  const reviewedAt = Date.now();
+  const direction = provenance === DIRECTION_FORECAST_SOURCE ? await verifiedDirectionCalibration(cohort, windowLimit, reviewedAt) : undefined;
   const rows = direction?.rows ?? all<{ probability: number; outcome: 0 | 1 }>(
     `SELECT f.probability,o.outcome
     FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
     WHERE f.cohort=? AND CASE WHEN json_valid(o.payload) THEN json_extract(o.payload,'$.provenance') END=?
-      AND f.created_at<f.target_at AND f.target_at<=o.created_at
-    ORDER BY f.target_at DESC,f.id DESC LIMIT ?`, cohort, provenance, windowLimit);
+      AND f.created_at<f.target_at AND f.target_at<=o.created_at AND o.created_at<=?
+    ORDER BY f.target_at DESC,f.id DESC LIMIT ?`, cohort, provenance, reviewedAt, windowLimit);
   return { ...calibrationReport(rows), cohort, windowLimit,
     provenance, ...(direction ? { direction: direction.metrics, inputEvidence: direction.inputEvidence, binaryProjection: 'BULLISH' as const } : {}),
     tradingAuthority: false as const, automaticPromotion: false as const };
 }
 
-async function verifiedDirectionCalibration(cohort: string, windowLimit: number) {
+async function verifiedDirectionCalibration(cohort: string, windowLimit: number, reviewedAt: number) {
   const candidates = all<StoredDirectionForecastRow & { outcome: number; outcome_at: number; outcome_payload: string }>(
     `SELECT f.*,o.outcome,o.created_at outcome_at,o.payload outcome_payload
     FROM ditas_forecasts f JOIN ditas_outcomes o ON o.forecast_id=f.id
@@ -78,7 +79,7 @@ async function verifiedDirectionCalibration(cohort: string, windowLimit: number)
     if (!claim) continue;
     const settled = verifyStoredDirectionOutcome(claim.forecast, claim.symbol, {
       createdAt: candidate.outcome_at, outcome: candidate.outcome, payload: candidate.outcome_payload,
-    });
+    }, reviewedAt);
     if (!settled) continue;
     rows.push({ probability: claim.forecast.probabilities.BULLISH, outcome: settled.outcome });
     brier += settled.score.brierScore;
@@ -90,14 +91,17 @@ async function verifiedDirectionCalibration(cohort: string, windowLimit: number)
     inputEvidence: { locallyObserved, legacy: sample - locallyObserved, excluded: candidates.length - sample } };
 }
 export async function ditasOverview(cohort?: string) {
-  const events = memoryEvents(100);
-  const twins = all<any>('SELECT * FROM ditas_twin_runs ORDER BY created_at DESC LIMIT 50').map(r => ({ id: r.id, eventId: r.event_id, createdAt: r.created_at, result: P(r.result) }));
-  const positions = get<any>("SELECT COUNT(*) n,COALESCE(SUM(realized_pnl),0) pnl FROM positions WHERE status='CLOSED' AND account=?", PAPER_ACCOUNT)!;
-  const fingerprints = all<any>(`SELECT e.id event_id,json_extract(s.payload,'$.fingerprint') fingerprint FROM ditas_events e JOIN ditas_snapshots s ON s.id=e.snapshot_id WHERE json_extract(s.payload,'$.fingerprint') IS NOT NULL ORDER BY e.seq DESC LIMIT 100`).map(r => ({ ...P(r.fingerprint), eventId: r.event_id }));
-  return { counts: { snapshots: count('ditas_snapshots'), events: count('ditas_events'), twins: count('ditas_twin_runs'), forecasts: count('ditas_forecasts'), outcomes: count('ditas_outcomes') },
-    dataHealth: market.universe.slice(0, 100).map(instrumentId => ({ instrumentId, ...assessQuality(instrumentId) })), passports: strategyPassports(), events, twins, calibration: await calibrationFor(cohort), fingerprints,
-    actual: { label: 'PAPER', orders: get<any>('SELECT COUNT(*) n FROM orders WHERE account=?', PAPER_ACCOUNT)!.n, fills: get<any>('SELECT COUNT(*) n FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.account=?', PAPER_ACCOUNT)!.n, closedPositions: positions.n, realizedPnl: positions.pnl, fees: get<any>('SELECT COALESCE(SUM(f.fee),0) n FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.account=?', PAPER_ACCOUNT)!.n },
-    coverage: DITAS_COVERAGE, controls: getControl(), memoryIntegrity: { status: 'NOT_CHECKED', verificationEndpoint: '/api/ditas/verify' }, note: 'Research evidence only. Simulations are separate from the paper OMS; no live certification or automatic strategy changes.' };
+  const view = readSnapshot(() => {
+    const events = memoryEvents(100);
+    const twins = all<any>('SELECT * FROM ditas_twin_runs ORDER BY created_at DESC LIMIT 50').map(r => ({ id: r.id, eventId: r.event_id, createdAt: r.created_at, result: P(r.result) }));
+    const positions = get<any>("SELECT COUNT(*) n,COALESCE(SUM(realized_pnl),0) pnl FROM positions WHERE status='CLOSED' AND account=?", PAPER_ACCOUNT)!;
+    const fingerprints = all<any>(`SELECT e.id event_id,json_extract(s.payload,'$.fingerprint') fingerprint FROM ditas_events e JOIN ditas_snapshots s ON s.id=e.snapshot_id WHERE json_extract(s.payload,'$.fingerprint') IS NOT NULL ORDER BY e.seq DESC LIMIT 100`).map(r => ({ ...P(r.fingerprint), eventId: r.event_id }));
+    return { counts: { snapshots: count('ditas_snapshots'), events: count('ditas_events'), twins: count('ditas_twin_runs'), forecasts: count('ditas_forecasts'), outcomes: count('ditas_outcomes') },
+      dataHealth: market.universe.slice(0, 100).map(instrumentId => ({ instrumentId, ...assessQuality(instrumentId) })), passports: strategyPassports(), events, twins, fingerprints,
+      actual: { label: 'PAPER', orders: get<any>('SELECT COUNT(*) n FROM orders WHERE account=?', PAPER_ACCOUNT)!.n, fills: get<any>('SELECT COUNT(*) n FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.account=?', PAPER_ACCOUNT)!.n, closedPositions: positions.n, realizedPnl: positions.pnl, fees: get<any>('SELECT COALESCE(SUM(f.fee),0) n FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.account=?', PAPER_ACCOUNT)!.n },
+      coverage: DITAS_COVERAGE, controls: getControl(), memoryIntegrity: { status: 'NOT_CHECKED', verificationEndpoint: '/api/ditas/verify' }, note: 'Research evidence only. Simulations are separate from the paper OMS; no live certification or automatic strategy changes.' };
+  });
+  return { ...view, calibration: await calibrationFor(cohort) };
 }
 
 export function runDecisionTwin(eventId: string, candles: Candle[], assumptions: Omit<TwinAssumptions, 'availableNotional' | 'liquidityObservedAt'>, sourceReference: string) {

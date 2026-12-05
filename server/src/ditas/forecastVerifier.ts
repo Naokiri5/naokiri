@@ -85,6 +85,8 @@ export async function verifyDueForecasts(fence: LeaseFence) {
         note: futures ? 'Observed venue close for the frozen research forecast.'
           : 'Public venue historical close; forecast probability remains owner-registered. No execution or strategy authority.',
         ...(direction ? { realizedClass: direction.realizedClass, score: direction.score } : {}) };
+      if (Date.now() < receivedAt) return false;
+      assertWriteFence(fence);
       run('INSERT INTO ditas_outcomes(id,forecast_id,created_at,outcome,payload) VALUES (?,?,?,?,?)',
         uid('outcome'),f.id,receivedAt,outcome,J(payload));
       return true;
