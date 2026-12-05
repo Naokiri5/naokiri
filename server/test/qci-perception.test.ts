@@ -93,6 +93,14 @@ function project(row: ConsensusRow) {
   return detail.perception;
 }
 
+function storeDecision(id: string, row: ConsensusRow) {
+  const report = { id, candidateId: row.candidate_id, instrumentId: row.instrument, consensus: { id: row.id } };
+  run(`INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,consensus_id,created_at,report)
+    VALUES (?,?,?,'crypto','LONG','trend_pullback','WAIT_FOR_CONFIRMATION',?,?,?)`,
+    id, row.candidate_id, row.instrument, row.id, CUTOFF, J(report));
+  return report;
+}
+
 describe('CORTEX-02 perception', () => {
   beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(CAPTURED_AT); freshDb(); });
   afterEach(() => vi.restoreAllMocks());
@@ -228,6 +236,71 @@ describe('CORTEX-02 perception', () => {
       expect(JSON.stringify(reply.json().perception)).not.toContain(receipt);
       expect(rowFor(row.id).record).toBe(row.record);
       expect(committedConsensus(row.id, CUTOFF, receipt)).toEqual(before);
+    } finally { await app.close(); }
+  });
+
+  it('projects the same scoped perception on the owner decision route without writing evidence', async () => {
+    const ctx = capturedContext();
+    const { row, receipt } = store(ctx, 'qci-decision-read', sample(ctx));
+    const report = storeDecision('decision-with-perception', row);
+    const proof = committedConsensus(row.id, CUTOFF, receipt);
+    const app = await buildApp();
+    try {
+      const url = '/api/decisions/' + report.id;
+      expect((await app.inject({ url })).statusCode).toBe(401);
+      const cookie = 'mia_session=' + createSession('127.0.0.1', 'passphrase');
+      const before = get<{ n: number }>('SELECT total_changes() n')!.n;
+      const direct = await app.inject({ url: '/api/consensus/' + row.id, headers: { cookie } });
+      const decision = await app.inject({ url, headers: { cookie } });
+      expect(direct.statusCode).toBe(200);
+      expect(decision.statusCode).toBe(200);
+      expect(decision.headers['cache-control']).toBe('no-store');
+      expect(decision.json()).toEqual({ report, consensus: direct.json() });
+      expect(decision.json().consensus.perception).toMatchObject({ status: 'READY', tradingAuthority: false });
+      expect(JSON.stringify(decision.json().consensus.perception)).not.toContain(receipt);
+      expect(get<{ n: number }>('SELECT total_changes() n')!.n).toBe(before);
+      expect(rowFor(row.id)).toEqual(row);
+      expect(committedConsensus(row.id, CUTOFF, receipt)).toEqual(proof);
+    } finally { await app.close(); }
+  });
+
+  it('keeps the decision readable with an unavailable or mismatched consensus link', async () => {
+    const ctx = capturedContext();
+    const { row } = store(ctx, 'qci-linked', sample(ctx));
+    const missing = storeDecision('decision-missing', { ...row, id: 'qci-missing' });
+    const candidate = storeDecision('decision-wrong-candidate', { ...row, candidate_id: 'other-candidate' });
+    const instrument = storeDecision('decision-wrong-instrument', { ...row, instrument: 'crypto:binance:BTCUSDT' });
+    const changedLink = storeDecision('decision-wrong-consensus', row);
+    const anotherRound = store(ctx, 'qci-another-round', sample(ctx)).row;
+    expect(project(anotherRound).status).toBe('READY');
+    run('UPDATE decisions SET consensus_id=? WHERE id=?', anotherRound.id, changedLink.id);
+    const missingBinding = { ...storeDecision('decision-missing-consensus-binding', anotherRound), consensus: {} };
+    run('UPDATE decisions SET report=? WHERE id=?', J(missingBinding), missingBinding.id);
+    const corrupt = storeDecision('decision-corrupt', row);
+    const legacy = store(ctx, 'qci-decision-legacy', sample(ctx), {
+      method: { id: 'domain-capped-weighted-v3', support_threshold: 0.5, max_opposition: 0.25,
+        min_response_ratio: 0.6, calibration: 'NOT_CALIBRATED' },
+    }).row;
+    const historic = storeDecision('decision-legacy', legacy);
+    const app = await buildApp();
+    try {
+      const cookie = 'mia_session=' + createSession('127.0.0.1', 'passphrase');
+      const read = (id: string) => app.inject({ url: '/api/decisions/' + id, headers: { cookie } });
+      expect((await read('unavailable-decision')).statusCode).toBe(404);
+      for (const report of [missing, candidate, instrument, changedLink, missingBinding]) {
+        const response = await read(report.id);
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ report, consensus: null });
+      }
+      run('UPDATE consensus_records SET record=? WHERE id=?', '{', row.id);
+      const invalid = await read(corrupt.id);
+      expect(invalid.statusCode).toBe(200);
+      expect(invalid.json()).toEqual({ report: corrupt, consensus: null });
+      const historical = await read(historic.id);
+      expect(historical.statusCode).toBe(200);
+      expect(historical.json()).toMatchObject({ report: historic, consensus: {
+        perception: { status: 'ABSTAIN', reasons: ['CONSENSUS_METHOD_UNSUPPORTED'], frame: null, tradingAuthority: false },
+      } });
     } finally { await app.close(); }
   });
 

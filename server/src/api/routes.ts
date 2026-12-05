@@ -464,7 +464,19 @@ export async function routes(app: FastifyInstance) {
     const projection = sequenceForDecision(idOf(req));
     return projection ?? bad(reply, 404, 'not found');
   });
-  app.get('/api/decisions/:id', async (req, reply) => { const r = get<any>('SELECT report, consensus_id FROM decisions WHERE id=?', idOf(req)); if (!r) return bad(reply, 404, 'not found'); const c = get<any>('SELECT record FROM consensus_records WHERE id=?', r.consensus_id); return { report: P(r.report), consensus: c ? P(c.record) : null }; });
+  app.get('/api/decisions/:id', async (req, reply) => {
+    const row = get<{ report: string } & (ConsensusRow | { id: null })>(
+      `SELECT d.report, c.* FROM decisions d
+       LEFT JOIN consensus_records c ON c.id=d.consensus_id AND c.candidate_id=d.candidate_id AND c.instrument=d.instrument
+       WHERE d.id=?`, idOf(req),
+    );
+    if (!row) return bad(reply, 404, 'not found');
+    const report = P<{ consensus?: { id?: unknown } | null } | null>(row.report);
+    // Reanalysis can record multiple rounds for the same candidate. Require the original report's link.
+    const consensus = row.id !== null && report?.consensus?.id === row.id
+      ? readConsensusDetail(row) : null;
+    return { report, consensus };
+  });
   app.post('/api/analyze', async (req) => { const { symbol, strategyId } = z.object({ symbol: z.string().min(1).max(20), strategyId: z.string().max(60).optional() }).parse(req.body); const i = market.bySymbol(symbol); if (!i) throw httpError(404, 'unknown symbol'); limit(req, 'analyze', 'analysis'); return analyzeInstrument(i.id, strategyId); });
 
   // ── AI intelligence (workers / QCI) ──

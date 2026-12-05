@@ -77,6 +77,8 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'surfaces recorded mandatory failures, stale inputs and a veto with an unknown regime',
     'refuses corrupt or compacted evidence while retaining historical receipt compatibility',
     'serves owner-only perception without changing committed evidence',
+    'projects the same scoped perception on the owner decision route without writing evidence',
+    'keeps the decision readable with an unavailable or mismatched consensus link',
     'distinguishes absent historical recall from invalid captured memory without recomputing it',
   ].map(title => ({ file: 'server/test/qci-perception.test.ts', fullName: `CORTEX-02 perception ${title}` })),
   ...[
