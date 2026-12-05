@@ -167,6 +167,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     const privy = privyClientConfig(state.linked);
     return json(url.pathname === '/api/auth/privy/config' ? privy : {
       mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
+      readiness: { authentication: 'ready', dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' },
       ...(state.expiresAt !== null ? {
         sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.

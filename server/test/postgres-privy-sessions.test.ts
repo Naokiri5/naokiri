@@ -259,7 +259,10 @@ describe('PostgreSQL Privy session rehearsal', () => {
 
       const before = await dispatch('/api/auth/state');
       expect(before?.headers.get('cache-control')).toContain('no-store');
-      expect(await before?.json()).toMatchObject({ mode: 'privy', scope: 'wallet-only', setup: true, authenticated: false, privy: { appId, embeddedWallets: false } });
+      expect(await before?.json()).toMatchObject({
+        mode: 'privy', scope: 'wallet-only', setup: true, authenticated: false, privy: { appId, embeddedWallets: false },
+        readiness: { authentication: 'ready', dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' },
+      });
       expect(await (await dispatch('/api/auth/privy/config'))?.json()).toMatchObject({ appId, walletActions: 'LOCKED' });
       const foreign = await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: JSON.stringify({ accessToken: await proof(stranger) }) });
       expect(foreign?.status).toBe(401);
