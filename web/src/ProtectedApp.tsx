@@ -12,12 +12,12 @@ import { CommandPalette } from './palette';
 import { StaleBanner, StatusRibbon } from './StatusRibbon';
 import type { ShellDto } from './status';
 import { ALL_PAGES } from './nav';
-import { GroupTabs, PrimaryNav } from './Navigation';
-import { Icon, MiaWordmark } from './brand';
+import { GroupTabs } from './Navigation';
+import { Icon } from './brand';
 import { AccessScreen } from './AccessScreen';
+import { AtelierFrame } from './AtelierFrame';
 import { useMiaTheme } from './theme';
 import { useWorkspacePreferences } from './workspacePreferences';
-import './cockpit.css';
 
 type AuthReply = {
   mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
@@ -213,22 +213,26 @@ function Shell({ onLogout, walletOwnerId }: { onLogout: () => void | Promise<voi
     : loc;
   const cockpit = routeLocation.pathname === '/' || routeLocation.pathname === '/autopilot';
   const joePage = ['/joe', '/trader-joe'].includes(routeLocation.pathname);
-  return <div className={'shell mia-operator-shell' + (collapsed ? ' collapsed' : '')}>
-    <a className="mia-skip-link" href="#mia-main-content">Skip to main content</a>
-    <header className="top">
-      <Link className="brand" to="/app" aria-label="MIA Autopilot"><MiaWordmark /></Link>
-      <div className="mia-top-status"><StatusRibbon shell={shell} /></div>
-      <div className="mia-top-actions">
+  return <AtelierFrame collapsed={collapsed} onToggleCollapse={() => update('sidebarCollapsed', !collapsed)}
+    status={<StatusRibbon shell={shell} />}
+    actions={<>
         <Search />
         <button className="ghost mia-top-icon" onClick={() => setPalette(true)} aria-label="Open command palette" title="Open command palette (Ctrl/⌘K)"><Icon name="compass" size={18} /></button>
         {!joePage && <button className="ghost mia-top-icon" onClick={() => setJoe(true)} aria-label="Ask Trader Joe" title="Ask Trader Joe"><Icon name="message" size={18} /></button>}
         <button className="ghost mia-top-icon" onClick={() => nav('/notifications')} aria-label="Notifications" title="Notifications"><Icon name="bell" size={17} />{s?.unread ? <span>{s.unread}</span> : null}</button>
         <button className="ghost mia-top-icon" onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} /></button>
         <button className="ghost mia-sign-out" onClick={async () => { setSignOutError(null); try { await onLogout(); } catch (e) { setSignOutError(e instanceof Error ? e.message : 'Sign out failed'); } }}>Sign out</button>
-      </div>
-    </header>
-    <PrimaryNav collapsed={collapsed} onToggleCollapse={() => update('sidebarCollapsed', !collapsed)} />
-    <main id="mia-main-content" tabIndex={-1}>
+    </>}
+    overlays={<>
+      {palette && <CommandPalette pages={ALL_PAGES} onClose={() => setPalette(false)} extra={[
+        { id: 'act:pause', label: 'Pause new orders', hint: 'risk-reducing', group: 'Action', run: async () => { await api('/api/emergency/pause', { body: {} }); shell.reload(); } },
+        { id: 'act:protect', label: 'Verify position protection', hint: 'Risk Center', group: 'Action', run: async () => { await api('/api/emergency/protect', { body: {} }); nav('/risk'); } },
+        { id: 'act:news', label: 'Refresh news now', group: 'Action', run: async () => { await api('/api/news/refresh', { body: {} }); nav('/news'); } },
+        { id: 'act:joe', label: 'Ask Trader Joe', group: 'Action', run: () => setJoe(true) },
+        { id: 'act:theme', label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, group: 'Action', run: toggleTheme },
+      ]} />}
+      {joe && <JoeDrawer context={loc.pathname} onClose={() => setJoe(false)} />}
+    </>}>
       <div className="mia-notices" aria-label="Workspace notices">
         <StaleBanner shell={shell} />
         {signOutError && <div className="banner stale" role="alert">Unable to sign out completely. {signOutError}</div>}
@@ -259,16 +263,7 @@ function Shell({ onLogout, walletOwnerId }: { onLogout: () => void | Promise<voi
         <Route path="/copy" element={<P.CopyTrading />} /><Route path="/history" element={<P.History />} /><Route path="/decision/:id" element={<P.DecisionPage />} />
         <Route path="*" element={<div className="empty">Not found</div>} />
       </Routes>
-    </main>
-    {palette && <CommandPalette pages={ALL_PAGES} onClose={() => setPalette(false)} extra={[
-      { id: 'act:pause', label: 'Pause new orders', hint: 'risk-reducing', group: 'Action', run: async () => { await api('/api/emergency/pause', { body: {} }); shell.reload(); } },
-      { id: 'act:protect', label: 'Verify position protection', hint: 'Risk Center', group: 'Action', run: async () => { await api('/api/emergency/protect', { body: {} }); nav('/risk'); } },
-      { id: 'act:news', label: 'Refresh news now', group: 'Action', run: async () => { await api('/api/news/refresh', { body: {} }); nav('/news'); } },
-      { id: 'act:joe', label: 'Ask Trader Joe', group: 'Action', run: () => setJoe(true) },
-      { id: 'act:theme', label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, group: 'Action', run: toggleTheme },
-    ]} />}
-    {joe && <JoeDrawer context={loc.pathname} onClose={() => setJoe(false)} />}
-  </div>;
+  </AtelierFrame>;
 }
 
 function Search() {
