@@ -25,6 +25,12 @@ export function PrivyShell({ appId, loginMethods = ['wallet'], children }: { app
   }}>{children}</PrivyProvider>;
 }
 
+/** The server verified the Privy proof but it belongs to a different Privy user than the bound owner. */
+export const OWNER_MISMATCH = 'This Privy account is not the configured MIA owner.';
+export const ownerMismatchHelp = (multipleMethods: boolean) => multipleMethods
+  ? 'That sign-in belongs to a different Privy account, so MIA signed it out. Use the wallet, email or Google login you first used for MIA. A new email or Google login creates a separate Privy account until you link it to your owner account.'
+  : 'That wallet belongs to a different Privy account, so MIA signed it out. Connect the wallet you first used for MIA.';
+
 function friendly(e: unknown) {
   if (e instanceof ApiError) return e.status === 503
     ? 'Privy verification is unavailable. Retry when the service recovers.'
@@ -67,10 +73,16 @@ export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods
         if (!accessToken) throw new Error('Privy did not return an authenticated access token.');
         await api('/api/auth/privy/login', { body: { accessToken } });
         onDone(); // server session is authoritative
-      } catch (e) { setError(friendly(e)); }
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401 && e.message === OWNER_MISMATCH) {
+          // Never leave the browser signed in to a Privy account MIA rejected; sign it out so the next try starts clean.
+          requirePrivyLogout(appId); setLoggingOut(true);
+          setError(ownerMismatchHelp(multipleMethods));
+        } else setError(friendly(e));
+      }
       finally { exchanging.current = false; setBusy(false); }
     })();
-  }, [ready, authenticated, getAccessToken, appId, loggingOut, onDone, attempt]);
+  }, [ready, authenticated, getAccessToken, appId, loggingOut, onDone, attempt, multipleMethods]);
 
   useEffect(() => {
     if (!loggingOut || !ready) return;
@@ -97,9 +109,9 @@ export function WalletLogin({ appId, onDone, walletOnly = false, multipleMethods
       {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : multipleMethods ? 'Continue with Privy' : 'Connect wallet with Privy'}
     </button>
     {authenticated && !loggingOut &&
-      <button className="ghost mia-wallet-button" onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use another wallet</button>}
+      <button className="ghost mia-wallet-button" onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>{multipleMethods ? 'Use another sign-in method' : 'Use another wallet'}</button>}
     {loggingOut && <div className="hint" role="status">Disconnecting your previous Privy session…</div>}
-    {loggingOut && error && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
+    {loggingOut && error && error !== ownerMismatchHelp(multipleMethods) && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
     {slow && !ready && <div className="hint" role="status">Privy is not responding. Verify the App ID, allowed domain, installed wallet and internet access.</div>}
     {error && <div className="banner stale" role="alert">{error}</div>}
     <div className="mia-wallet-security"><span>Verified owner sign-in</span><span>Owner access protected</span><span>LIVE trading locked</span></div>
