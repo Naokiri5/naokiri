@@ -27,8 +27,13 @@ function filterSql(f: Filters) {
   return { where: w.join(' AND '), params: p };
 }
 const COLS = `k.id chunk_id, k.text, k.chapter, k.heading, k.page_start, k.page_end, k.kind, d.id document_id, d.title, d.filename, d.authors, d.edition, d.published, d.discipline, d.evidence_class, d.status`;
+export function passageLocation({ pageStart, pageEnd, chapter }: Pick<Hit, 'pageStart' | 'pageEnd' | 'chapter'>): string {
+  if (pageStart) return pageEnd && pageEnd !== pageStart ? `pp. ${pageStart}–${pageEnd}` : `p. ${pageStart}`;
+  return chapter ? `chapter “${chapter}”` : 'no page reference (reflowable format)';
+}
+
 function toHit(r: any, score: number): Hit {
-  const page = r.page_start ? (r.page_end && r.page_end !== r.page_start ? `pp. ${r.page_start}–${r.page_end}` : `p. ${r.page_start}`) : r.chapter ? `chapter “${r.chapter}”` : 'no page reference (reflowable format)';
+  const page = passageLocation({ pageStart: r.page_start, pageEnd: r.page_end, chapter: r.chapter });
   return { chunkId: r.chunk_id, score, documentId: r.document_id, title: r.title, filename: r.filename, authors: r.authors, edition: r.edition, published: r.published, discipline: r.discipline,
     evidenceClass: r.evidence_class, documentStatus: r.status, chapter: r.chapter, heading: r.heading, pageStart: r.page_start, pageEnd: r.page_end, kind: r.kind, excerpt: r.text.slice(0, 900),
     source: `${r.title ?? r.filename}${r.authors ? ` — ${r.authors}` : ''}${r.edition ? `, ${r.edition}` : ''}${r.published ? ` (${String(r.published).slice(0, 4)})` : ''}, ${page}` };

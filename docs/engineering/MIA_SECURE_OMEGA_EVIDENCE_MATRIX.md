@@ -21,7 +21,7 @@ log redaction of cookies, tokens and passwords (`index.ts`); hash-chained audit 
 - **MIA-SEC custom rules as architecture tests** (`server/test/security-rules.test.ts`, helper `test/ast-scan.ts`).
   Each rule runs on the real tree (must be clean) and on a synthetic tree that breaks it (must be caught):
   - MIA-SEC-001: no signer identifiers or signing packages anywhere (server, web, dependencies).
-  - MIA-SEC-002: Trader Joe imports only `listPositions` and the risk-reducing `pauseNewOrders` from the OMS and no other mutator.
+  - MIA-SEC-002: Trader Joe reads positions from the OMS and cannot import execution or trading-control mutators.
   - MIA-SEC-003/005: `submitEntry` is referenced only by the gated bot lane and the OMS owner-approval path.
   - MIA-SEC-006: the browser bundle never imports server code, reads `process`, or reads non-public `import.meta.env` keys.
   - MIA-SEC-009: learning and evaluation modules import no strategy, policy, mode or money mutator.

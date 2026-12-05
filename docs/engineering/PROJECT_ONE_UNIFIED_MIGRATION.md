@@ -94,6 +94,14 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
+**#140 review follow-up (Codex):** Academy and Trader Joe pass retrieved text and metadata in
+bounded, untrusted document blocks. Trader Joe explains the Risk Center pause action and cannot
+change execution controls. The owner keeps the existing pause and emergency options. PAPER
+allocation recovery stores an opaque request ID in the browser. The existing authenticated writer
+and audit log determine whether that request booked or was cancelled, including after a lost reply.
+F2 must preserve these cancellation audit records and enforce them in the PostgreSQL writer
+transaction before cutover. An imported cancelled request must remain ineligible to book.
+
 **Integrated into #140 and verified at `8adae56`:** Vercel inert build + fail-closed `/api` gate; PRs #142, #127,
 #111, #88, #145, #146 (the owner directed merging the stacked Codex PRs, so #140 is no longer
 stabilization-only); QCI capacity-quarantine fix; in-process bounded lane tick (`runBoundedTick`,
@@ -119,6 +127,12 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry and logout against canonical PostgreSQL rehearsal settings and sessions. | Rehearsal only. Vercel serves the wallet interface and its API remains gated. |
+
+**V22 allocation recovery check (Codex V1, #170 from `95a2718`):** the SQLite owner cancellation
+is an audit receipt. The PostgreSQL allocation rehearsal must consult the same receipt under
+its incumbent ledger and audit locks before replaying or applying an imported request. Scoped
+file claim for this package is `portfolio/postgresAllocation.ts` and its independent-connection
+verification. Claude retains the F1/F2 port and the writer switch. No PostgreSQL path is promoted.
 
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner

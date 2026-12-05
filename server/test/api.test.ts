@@ -93,15 +93,42 @@ describe('HTTP API (auth, permissions, release gate)', () => {
   it('deduplicates keyed PAPER allocation requests through the authenticated API', async () => {
     const body = { direction:'DEPOSIT', amount:12.34, requestId:'a0000000-0000-4000-8000-000000000020' };
     const request = () => app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:body });
+    const receiptUrl = `/api/bot/allocation/${body.requestId}`;
+    expect((await app.inject({ url: receiptUrl })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/bot/allocation/invalid-id', headers: { cookie } })).statusCode).toBe(400);
+    expect((await app.inject({ url: receiptUrl, headers: { cookie } })).json()).toEqual({ status: 'UNCONFIRMED', requestId: body.requestId });
     const before = (await app.inject({ url:'/api/bot', headers:H() })).json().account.cash;
     const first = await request();
     expect(first.statusCode).toBe(200);
     expect(first.json().allocationReceipt).toEqual({ ledgerId: 'allocation_' + body.requestId, replayed: false });
+    const financialRows = () => ({ ledger: all('SELECT * FROM ledger_entries'), audit: all('SELECT * FROM audit_log') });
+    const committed = financialRows();
+    const recovered = await app.inject({ url: receiptUrl, headers: { cookie } });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.headers['cache-control']).toBe('no-store');
+    expect(recovered.json()).toEqual({ status: 'BOOKED', ledgerId: 'allocation_' + body.requestId });
+    const resolved = await app.inject({ method: 'POST', url: `${receiptUrl}/finalize`, headers: H(), payload: {} });
+    expect(resolved.json()).toEqual(recovered.json());
+    expect(financialRows()).toEqual(committed);
     const retry = (await request()).json();
     expect(retry.cash).toBeCloseTo(before + 12.34, 8);
     expect(retry.allocationReceipt).toEqual({ ledgerId: 'allocation_' + body.requestId, replayed: true });
     expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ ...body, amount:13 } })).statusCode).toBe(409);
     expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ amount:12.34, direction:'WITHDRAW' } })).json().cash).toBeCloseTo(before, 8);
+  });
+  it('requires owner CSRF to durably cancel an unbooked PAPER allocation and blocks late delivery', async () => {
+    const requestId = 'a0000000-0000-4000-8000-000000000021';
+    const url = `/api/bot/allocation/${requestId}`;
+    expect((await app.inject({ method: 'POST', url: `${url}/finalize`, payload: {} })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `${url}/finalize`, headers: { cookie }, payload: {} })).statusCode).toBe(403);
+    const ledgerBefore = all('SELECT * FROM ledger_entries');
+    const resolved = await app.inject({ method: 'POST', url: `${url}/finalize`, headers: H(), payload: {} });
+    expect(resolved.statusCode).toBe(200);
+    expect(resolved.json()).toEqual({ status: 'CANCELLED', requestId });
+    expect((await app.inject({ url, headers: { cookie } })).json()).toEqual(resolved.json());
+    const late = await app.inject({ method: 'POST', url: '/api/bot/allocation', headers: H(), payload: { requestId, amount: 25, direction: 'DEPOSIT' } });
+    expect(late.statusCode).toBe(409);
+    expect(all('SELECT * FROM ledger_entries')).toEqual(ledgerBefore);
   });
   it('keeps dashboard and portfolio GETs from writing PAPER risk checkpoints', async () => {
     const marks = () => all("SELECT key,value,updated_at FROM settings WHERE key='marks2:paper-bot'");
@@ -193,10 +220,10 @@ describe('HTTP API (auth, permissions, release gate)', () => {
         expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload })).statusCode).toBe(403);
         expect(snapshot()).toEqual(before);
       }
-      expect(() => updateControl('trader-joe', { pausedNewOrders: false })).toThrow(/may not resume/);
       updateControl('owner', { disabledStrategies: [id] }); const beforeActor = snapshot();
-      expect(() => updateControl('trader-joe', { disabledStrategies: [] })).toThrow(/may not re-enable/);
-      expect(() => updateControl('trader-joe', { disabledStrategies: ['replacement'] })).toThrow(/may not re-enable/);
+      expect(() => updateControl('trader-joe', { pausedNewOrders: false })).toThrow(/advisory only/);
+      expect(() => updateControl('trader-joe', { disabledStrategies: [] })).toThrow(/advisory only/);
+      expect(() => updateControl('trader-joe', { disabledStrategies: ['replacement'] })).toThrow(/advisory only/);
       expect(() => setStrategyStatus('trader-joe', id, 'PAPER')).toThrow(/only the owner/);
       expect(() => setStrategyStatus('trader-joe', id, 'RESEARCH')).toThrow(/only the owner/);
       expect(() => releaseQuarantine('trader-joe', worker)).toThrow(/only the owner/);
@@ -262,12 +289,16 @@ describe('HTTP API (auth, permissions, release gate)', () => {
   it('Trader Joe has no order/limit/mode/withdraw tools and refuses such commands', async () => {
     expect([...JOE_TOOL_NAMES].sort()).toEqual(['analyze_instrument', 'explain_decision', 'get_instrument', 'get_large_prints', 'get_market_overview', 'get_news', 'get_opportunities', 'get_portfolio', 'get_risk_status', 'get_status', 'search_knowledge']);
     expect(await commandMode('buy 10 BTC now')).toMatch(/can’t place orders/);
-    await commandMode('pause'); expect(getControl().pausedNewOrders).toBe(true);
-    const r = await app.inject({ method: 'POST', url: '/api/joe', headers: H(), payload: { message: 'help' } });
-    expect(r.json().mode).toBe('COMMAND');
+    const before = getControl();
+    expect(await commandMode('pause')).toMatch(/Risk Center/);
+    const r = await app.inject({ method: 'POST', url: '/api/joe', headers: H(), payload: { message: '[viewing Risk Center] pause' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ mode: 'COMMAND', reply: expect.stringContaining('Risk Center'), toolsUsed: [] });
+    expect(getControl()).toEqual(before);
   });
   it('clearing a paper entry pause does not restore a prior BrainOS session grant', async () => {
     run("UPDATE brainos_sessions SET state='RUNNING', started_at=?", Date.now());
+    updateControl('owner', { pausedNewOrders: true });
     const resume = await app.inject({ method: 'POST', url: '/api/control', headers: H(),
       payload: { pausedNewOrders: false, password: 'correct horse battery' } });
     expect(resume.statusCode).toBe(200);

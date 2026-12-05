@@ -2,7 +2,8 @@ import { auditRecord } from '../core/audit.js';
 import { postgresClock, postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { LEDGER_BALANCE_PROJECTION } from './money.js';
 import {
-  ALLOCATION_ACTION, ALLOCATION_AUDIT_PROJECTION, assertAllocationAudit, assertAllocationBalance, assertAllocationReplay,
+  ALLOCATION_ACTION, ALLOCATION_AUDIT_PROJECTION, ALLOCATION_CANCEL_ACTION, AllocationConflict,
+  assertAllocationAudit, assertAllocationBalance, assertAllocationReplay,
   prepareAllocation, type PaperAllocationRequest,
 } from './allocationContract.js';
 
@@ -19,6 +20,9 @@ export class PostgresPaperAllocation {
     return this.session.transaction(async query => {
       await query('LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE');
       await query('LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE');
+      const cancellation = await query('SELECT 1 FROM audit_log WHERE actor=$1 AND action=$2 AND detail=$3 LIMIT 1',
+        ['owner', ALLOCATION_CANCEL_ACTION, JSON.stringify({ requestId: plan.ref })]);
+      if (cancellation.length) throw new AllocationConflict('This PAPER allocation request was cancelled');
       const existing = (await query(`SELECT account,kind,amount,amount_units::text,ref,note,ts::text
         FROM ledger_entries WHERE id=$1`, [plan.ledgerId]))[0];
       if (existing) {
