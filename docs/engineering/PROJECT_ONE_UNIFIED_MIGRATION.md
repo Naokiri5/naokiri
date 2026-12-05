@@ -153,6 +153,12 @@ the response and refreshes the canonical session view after an uncertain outcome
 automatically resubmitting. Portfolio distinguishes a pending read, confirmed empty records,
 and unavailable data. Failed or malformed reads hide unverified balances and position controls.
 
+**Wallet gateway request handling (Codex, #166):** the existing hosted Privy gateway from #155
+now cancels oversized, stalled or aborted login bodies before authentication. Malformed session
+cookies cannot reach the revocation database path. Logout clears the same secure cookie and uses
+PostgreSQL only when the request carries a well-formed token. This incorporates the focused #162
+defenses. Owner MFA and hosted trading verification remain separate release work.
+
 **Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
 make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit
 record format and PostgreSQL append helper from `core/audit.ts` and `exec/postgresUnit.ts`. Preserve both exports,

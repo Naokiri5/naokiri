@@ -6,11 +6,13 @@ import { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { AuthError, readSessionCookie, sessionCookie } from './authSession.js';
 import { authHealthTick, type AuthHealth } from './authHealth.js';
 import { allowsApiOrigin } from './origins.js';
-import { PostgresPrivySessions } from './postgresPrivySessions.js';
+import { PostgresPrivySessions, SESSION_TOKEN } from './postgresPrivySessions.js';
 import { isPrivyUserId, privyClientConfig, privyEnabled, privySignInBody, PrivyVerificationUnavailable } from './privyToken.js';
 import { WalletDatabaseFailure, withWalletDatabase, type WalletDatabaseReport } from './walletDatabase.js';
 
 const MAX_LOGIN_BYTES = 8192;
+const LOGIN_BODY_TIMEOUT_MS = 5_000;
+const LOGIN_BODY_INTERRUPTED = 'The MIA sign-in request was interrupted or timed out.';
 const HEALTH_CACHE_MS = 30_000;
 let healthCache: { at: number; requestId: string; health: Promise<AuthHealth> } | null = null;
 /** Test hook. */
@@ -98,22 +100,39 @@ async function loginProof(request: Request) {
   if (Number(request.headers.get('content-length')) > MAX_LOGIN_BYTES) throw new AuthError('The login request is too large.', 413);
   const reader = request.body?.getReader();
   if (!reader) throw new AuthError('A valid Privy access token is required.', 400);
+  const timeout = new AuthError(LOGIN_BODY_INTERRUPTED, 408);
+  let interrupted = false;
+  const cancel = () => {
+    if (interrupted) return;
+    interrupted = true;
+    // A stream source may never finish its cleanup. The response must not wait for it.
+    void reader.cancel().catch(() => {});
+  };
+  const deadline = performance.now() + LOGIN_BODY_TIMEOUT_MS;
+  const timer = setTimeout(cancel, LOGIN_BODY_TIMEOUT_MS);
+  request.signal.addEventListener('abort', cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
+    if (request.signal.aborted) throw timeout;
     for (;;) {
       const { done, value } = await reader.read();
+      if (interrupted || performance.now() >= deadline) throw timeout;
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_LOGIN_BYTES) {
-        await reader.cancel().catch(() => {});
-        throw new AuthError('The login request is too large.', 413);
-      }
-      chunks.push(value);
+      if (bytes > MAX_LOGIN_BYTES) throw new AuthError('The login request is too large.', 413);
+      if (value.byteLength) chunks.push(value);
     }
-  } finally { reader.releaseLock(); }
-  try { return privySignInBody.parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).accessToken; }
-  catch { throw new AuthError('A valid Privy access token is required.', 400); }
+    return privySignInBody.parse(JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'))).accessToken;
+  } catch (error) {
+    cancel();
+    if (error instanceof AuthError) throw error;
+    throw new AuthError('A valid Privy access token is required.', 400);
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
 }
 
 /** Undefined hands the request back to the existing fail-closed Vercel gate. */
@@ -169,18 +188,21 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
     const token = readSessionCookie(request.headers.get('cookie') ?? undefined);
     if (url.pathname === '/api/auth/privy/login') {
       const accessToken = await loginProof(request);
+      if (request.signal.aborted) throw new AuthError(LOGIN_BODY_INTERRUPTED, 408);
       const ip = request.headers.get('x-vercel-forwarded-for');
       if (!ip || !isIP(ip)) throw new AuthError('MIA could not verify the client address.', 503);
       const session = await withSessions(config, sessions => sessions.signIn(accessToken, ip), databaseReport);
       report('session', 'authenticated', 'none', 200);
       return respond({ ok: true }, 200, { 'set-cookie': sessionCookie(session, true) });
     }
+    const hasWellFormedToken = token !== undefined && SESSION_TOKEN.test(token);
     if (url.pathname === '/api/auth/sessions/revoke-others') {
+      if (!hasWellFormedToken) throw new AuthError('An active MIA owner session is required.');
       const revoked = await withSessions(config, sessions => sessions.revokeOtherSessions(token), databaseReport);
       return respond({ ok: true, revoked });
     }
     if (url.pathname === '/api/auth/logout') {
-      await withSessions(config, sessions => sessions.logout(token), databaseReport);
+      if (hasWellFormedToken) await withSessions(config, sessions => sessions.logout(token), databaseReport);
       return respond({ ok: true }, 200, { 'set-cookie': sessionCookie(undefined, true) });
     }
 
