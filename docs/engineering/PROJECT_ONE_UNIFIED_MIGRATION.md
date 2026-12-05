@@ -161,6 +161,27 @@ names changed, and a test keeps them identical. Preview credentials cannot enabl
 session is wallet identity only: the dashboard, SSE, execution, MFA settings and every other /api path still answer
 the runtime gate's 503, and LIVE stays locked. The Privy dashboard must list the exact production origin.
 
+**Privy One owner wallet details.** Codex stacks on Claude's #155 production candidate and owns the public Privy
+login method configuration, authenticated owner metadata, and the linked-wallet card. Wallet sign-in is the default.
+Email and Google can be offered when approved and configured in Privy. The card requires an active MIA session
+and a matching Privy browser account. The production identity gateway and the existing full Wallet and Smart
+Portfolio pages can show it. The protected Vercel preview stays identity-only, and the hosted dashboard API is gated.
+Provider-reported addresses are separate from paper capital. Wallet provisioning, durable public-account eligibility,
+MFA and execution stay with their existing release gates.
+
+**Privy One protected rehearsal.** Codex owns the exact-branch selection for #158 and its scoped PostgreSQL
+grants. The rehearsal uses a dedicated login role and auth-only schema in the approved Neon Free resource.
+It reuses the four owner identity routes and uses the protected Vercel branch alias for the owner check.
+Claude's #155 rehearsal and the production release remain separate. The sign-in rehearsal has no wallet,
+ledger, or scheduler authority.
+
+**Wallet to Autopilot recovery.** Codex prepared a hotfix from deployed `ba7192d` for the wallet retry and
+the signed-in owner workspace. The browser keeps an explicit wallet attempt available while the Privy retry
+dialog is active. MIA verifies the same owner before opening Wallet, Autopilot, or Security Center. Autopilot
+reports the identity deployment's data availability. The existing trading API and stream require the separate
+runtime qualification. Test the canonical owner sign-in, dashboard navigation, refresh, and sign-out during
+release verification.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below

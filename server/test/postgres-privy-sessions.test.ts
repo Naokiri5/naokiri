@@ -33,7 +33,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
   let importedToken: string;
 
   async function proof(subject = owner.userId, audience = appId, expiresAt: string | number = '10m') {
-    return new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+    return new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
       .setAudience(audience).setSubject(subject).setIssuedAt().setExpirationTime(expiresAt).sign(privateKey);
   }
 
@@ -79,12 +79,39 @@ describe('PostgreSQL Privy session rehearsal', () => {
     expect(stored).toEqual([{ token_hash: expect.stringMatching(/^[a-f0-9]{64}$/), ttl: String(SESSION_MS) }]);
     expect(stored[0].token_hash).not.toBe(token);
     expect(await sessions.activeSessionExpiry(token)).toBeGreaterThan(Date.now());
+    expect(await sessions.sessionState(token)).toMatchObject({ ownerId: owner.userId });
     const audit = await query(`SELECT * FROM "${schema}".audit_log ORDER BY id`);
     expect(audit.at(-1)).toMatchObject({ actor: 'owner', action: 'auth.login', detail: '{"method":"privy","rehearsal":true}' });
     expect(verifyAuditChain(audit).ok).toBe(true);
     await sessions.logout(token);
     expect(await sessions.activeSessionExpiry(token)).toBeNull();
     expect((await rows()).map(row => row.token_hash)).toEqual(before);
+  });
+
+  it('counts live owner sessions and signs out every other session only from a live session', async () => {
+    const first = await sessions.signIn(await proof(), client);
+    const second = await sessions.signIn(await proof(), client);
+    try {
+      expect(await sessions.sessionState(second)).toMatchObject({ activeSessions: expect.any(Number) });
+      const before = (await sessions.sessionState(second) as { activeSessions: number }).activeSessions;
+      expect(before).toBeGreaterThanOrEqual(2);
+      // A malformed, unknown or missing token cannot evict anyone.
+      for (const token of [undefined, 'nope', 'f'.repeat(64)])
+        await expect(sessions.revokeOtherSessions(token)).rejects.toMatchObject({ statusCode: 401 });
+      expect((await sessions.sessionState(second) as { activeSessions: number }).activeSessions).toBe(before);
+
+      expect(await sessions.revokeOtherSessions(second)).toBeGreaterThanOrEqual(1);
+      expect(await sessions.activeSessionExpiry(first)).toBeNull();
+      expect(await sessions.sessionState(second)).toMatchObject({ activeSessions: 1 });
+      // The ended session can no longer evict the survivor.
+      await expect(sessions.revokeOtherSessions(first)).rejects.toMatchObject({ statusCode: 401 });
+      expect(await sessions.activeSessionExpiry(second)).toBeGreaterThan(Date.now());
+    } finally {
+      await sessions.logout(first);
+      await sessions.logout(second);
+      // Leave the sign-in admission budget as later tests expect it.
+      await query(`DELETE FROM "${schema}".settings WHERE key='privy_auth_throttle_v1'`);
+    }
   });
 
   it('refuses foreign proofs and an absent or malformed owner binding without writing sessions', async () => {
@@ -136,7 +163,7 @@ describe('PostgreSQL Privy session rehearsal', () => {
     expect(await sessions.activeSessionExpiry(first)).toBeGreaterThan(Date.now());
     expect(storedFirst).toBeDefined();
     await query(`UPDATE "${schema}".sessions SET expires_at=1 WHERE token_hash=$1`, [storedFirst!.token_hash]);
-    expect(await sessions.activeSessionExpiry(first)).toBeNull();
+    expect(await sessions.sessionState(first)).toEqual({ linked: true, expiresAt: null });
     expect(await sessions.activeSessionExpiry(second)).toBeGreaterThan(Date.now());
     try {
       await replaceBinding({ userId: stranger, linkedAt: owner.linkedAt + 1 });
@@ -188,18 +215,22 @@ describe('PostgreSQL Privy session rehearsal', () => {
     }
   });
 
-  it('opens and revokes a wallet preview session through the exact protected HTTP routes', async () => {
+  it.each([
+    { label: '#155', branch: 'codex/mia-privy-wallet-preview', schema: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview' },
+    { label: '#158', branch: 'codex/mia-privy-one-owner-wallets', schema: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview' },
+  ])('opens and revokes a $label wallet preview session through its exact protected HTTP routes', async (profile) => {
     const host = 'miaai-test-preview.vercel.app';
     const origin = `https://${host}`;
     const previewEnv = {
-      VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'codex/mia-privy-wallet-preview', VERCEL_URL: host,
+      VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: profile.branch, VERCEL_URL: host,
       MIA_WALLET_PREVIEW: '1', MIA_PRIVY_OWNER_ID: owner.userId,
-      MIA_WALLET_PREVIEW_DATABASE_URL: 'postgresql://mia_wallet_preview:fixture@db-fixture.neon.tech/fixture',
+      MIA_WALLET_PREVIEW_DATABASE_URL: `postgresql://${profile.role}:fixture@db-fixture.neon.tech/fixture`,
     };
     const previous = Object.fromEntries(Object.keys(previewEnv).map(key => [key, process.env[key]]));
     for (const [key, value] of Object.entries(previewEnv)) vi.stubEnv(key, value);
     const open = vi.fn();
-    const withSessions = async <T,>(config: { owner: string }, work: (session: PostgresPrivySessions) => Promise<T>) => {
+    const withSessions = async <T,>(config: { owner: string; schema: string }, work: (session: PostgresPrivySessions) => Promise<T>) => {
+      expect(config.schema).toBe(profile.schema);
       open();
       return work(new PostgresPrivySessions(new PostgresRehearsalSession(query, schema), config.owner));
     };
@@ -228,7 +259,10 @@ describe('PostgreSQL Privy session rehearsal', () => {
 
       const before = await dispatch('/api/auth/state');
       expect(before?.headers.get('cache-control')).toContain('no-store');
-      expect(await before?.json()).toMatchObject({ mode: 'privy', scope: 'wallet-only', setup: true, authenticated: false, privy: { appId, embeddedWallets: false } });
+      expect(await before?.json()).toMatchObject({
+        mode: 'privy', scope: 'wallet-only', setup: true, authenticated: false, privy: { appId, embeddedWallets: false },
+        readiness: { authentication: 'ready', dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' },
+      });
       expect(await (await dispatch('/api/auth/privy/config'))?.json()).toMatchObject({ appId, walletActions: 'LOCKED' });
       const foreign = await dispatch('/api/auth/privy/login', { method: 'POST', headers, body: JSON.stringify({ accessToken: await proof(stranger) }) });
       expect(foreign?.status).toBe(401);
@@ -239,7 +273,9 @@ describe('PostgreSQL Privy session rehearsal', () => {
       expect(login?.status).toBe(200);
       expect(issued).toMatch(/^mia_session=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Strict; Secure; Max-Age=43200$/);
       const cookie = issued!.split(';')[0];
-      expect(await (await dispatch('/api/auth/state', { headers: { cookie } }))?.json()).toMatchObject({ authenticated: true });
+      const previewState = await (await dispatch('/api/auth/state', { headers: { cookie } }))?.json();
+      expect(previewState).toMatchObject({ authenticated: true, sessionTtlMs: expect.any(Number) });
+      expect(previewState).not.toHaveProperty('walletOwnerId');
       expect((await dispatch('/api/auth/logout', { method: 'POST', headers: { cookie } }))?.status).toBe(403);
       const logout = await dispatch('/api/auth/logout', { method: 'POST', headers: { ...headers, cookie } });
       expect(logout?.status).toBe(200);
@@ -247,6 +283,39 @@ describe('PostgreSQL Privy session rehearsal', () => {
       expect(await (await dispatch('/api/auth/state', { headers: { cookie } }))?.json()).toMatchObject({ authenticated: false });
     } finally {
       await throttle();
+      for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value);
+    }
+  });
+
+  it('discloses linked-wallet identity only to a live owner session on the production origin', async () => {
+    const origin = 'https://www.miaai.trade';
+    const env = {
+      VERCEL_ENV: 'production', MIA_WALLET_PRODUCTION: '1', MIA_PUBLIC_ORIGIN: origin,
+      MIA_PRIVY_OWNER_ID: owner.userId,
+      MIA_WALLET_DATABASE_URL: 'postgresql://mia_wallet_production:fixture@db-fixture.neon.tech/fixture',
+    };
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const withSessions = async <T,>(config: { owner: string }, work: (session: PostgresPrivySessions) => Promise<T>) =>
+      work(new PostgresPrivySessions(new PostgresRehearsalSession(query, schema), config.owner));
+    const request = (path: string, token?: string, host = origin) =>
+      handlePrivyWalletPreview(new Request(host + path, { headers: token ? { cookie: 'mia_session=' + token } : {} }), withSessions);
+    let token: string | undefined;
+    try {
+      token = await sessions.signIn(await proof(), 'synthetic-production-wallet-client');
+      expect(await request('/api/auth/state', token, 'https://preview.vercel.app')).toBeUndefined();
+      expect(await request('/api/portfolio', token)).toBeUndefined();
+      const response = await request('/api/auth/state', token);
+      expect(response?.headers.get('cache-control')).toContain('no-store');
+      expect(await response?.json()).toMatchObject({
+        authenticated: true, walletOwnerId: owner.userId, sessionTtlMs: expect.any(Number),
+      });
+      expect(await (await request('/api/auth/privy/config', token))?.json()).not.toHaveProperty('walletOwnerId');
+      expect(await (await request('/api/auth/state'))?.json()).not.toHaveProperty('walletOwnerId');
+      await sessions.logout(token);
+      expect(await (await request('/api/auth/state', token))?.json()).not.toHaveProperty('walletOwnerId');
+    } finally {
+      await sessions.logout(token);
       for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value);
     }
   });

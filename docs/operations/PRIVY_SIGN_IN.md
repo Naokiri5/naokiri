@@ -1,6 +1,6 @@
-# MIA — Privy wallet authentication (PR #103)
+# MIA — Privy wallet authentication
 
-> **Release status (2026-11-21):** implemented on a **draft pull request** and tested with locally signed Privy tokens. **Not merged, deployed, or proven with a real wallet on the production domain.** This document supersedes the older integration-branch instructions; do not merge two parallel Privy auth implementations.
+The Vercel identity gateway is in draft #155. The Privy One sign-in options and wallet display build on it in draft #158. The protected rehearsal uses locally signed test proofs. A real owner sign-in on the canonical domain remains a release check.
 
 ## Canonical code path
 
@@ -9,11 +9,11 @@
 - Sessions: existing MIA HttpOnly, SameSite=Strict session cookie, hashed session record, and matched-route authentication/CSRF guard. The logout endpoint requires `x-mia-csrf: 1`; old setup/login clients retain their historical header compatibility, but are disabled in production Privy mode.
 - Owner: pre-approved `did:privy:...` from server configuration or administrator command; *never* automatically bind the first visitor. Once linked, the database binding has precedence over an environment change.
 - Protected actions: existing TOTP step-up and risk gates remain authoritative. Login is **not** permission to sign transactions, withdraw funds, or place live-money orders.
-- Sign-in is **wallet-only in the React configuration** with embedded wallet auto-creation off; linked wallet addresses are displayed read-only.
+- Wallet sign-in is the default. Embedded wallet auto-creation is off, and linked wallet addresses are read-only.
 
 ## Server and Privy Dashboard prerequisites
 
-1. Create a Privy app in the [Privy Dashboard](https://dashboard.privy.io/) and obtain its App ID. Enable **wallet** as the only permitted sign-in method in the Privy Dashboard as well as MIA's client. Do not enable email or Google login for this wallet-only release.
+1. Use the existing [Privy app](https://dashboard.privy.io/) and its App ID. The default release policy permits wallet sign-in. An owner-approved policy may also permit email verification and Google sign-in once those methods and any required OAuth callbacks are configured in the Privy Dashboard. Set `MIA_PRIVY_LOGIN_METHODS=wallet,email,google` for the same environment. Every method still requires the existing approved owner DID.
 2. Register the **exact HTTPS frontend origin** in Privy's permitted origins. The browser must load over HTTPS on the real domain (localhost is only for development).
 3. Provision the backend's environment **outside source control**:
 
@@ -26,8 +26,18 @@
    ```
 
    Optionally supply `MIA_PRIVY_VERIFICATION_KEY` with the public key from your app; without it, the backend fetches Privy's public JWKS over HTTPS. Never place app secrets, trading keys, passphrases or private keys in frontend `VITE_*` variables or GitHub.
-4. Ensure `/api/*` on the frontend's HTTPS origin reaches the **same persistent Fastify backend** that owns the MIA SQLite data and session database. Keep a durable volume for `MIA_DATA_DIR` and an independently verified backup. **A static Vercel site by itself is not the MIA backend.** Do not move the existing Fastify/SQLite service into ephemeral serverless processes without a tested persistence and streaming design.
+4. The Vercel identity candidate serves only `/api/auth/state`, `/api/auth/privy/config`, `/api/auth/privy/login` and `/api/auth/logout`. It requires the exact canonical origin, `MIA_WALLET_PRODUCTION=1` and a sensitive `MIA_WALLET_DATABASE_URL` for the restricted production PostgreSQL role. Keep previews on their separate schema and credentials. The full dashboard requires the persistent Fastify backend until the canonical PostgreSQL migration, streaming and runtime are qualified.
 5. Place the domain's DNS and HTTPS routing under operator control (Cloudflare can provide DNS/proxy). Confirm cookies, `/api/auth/state`, and authenticated API/SSE requests work through the production HTTPS origin. Never allow cache/CDN storage for `/api/*` responses.
+
+## Protected Privy One rehearsal
+
+Use the stable [Vercel branch alias](https://miaai-git-codex-mia-privy-one-owner-wallets-mia-a3d2.vercel.app/app/wallet)
+after its deployment points to the reviewed #158 revision. Keep Vercel Authentication enabled and approve this
+exact HTTPS origin in Privy for the owner check. The `codex/mia-privy-one-owner-wallets` branch uses its own
+`mia_rehearsal_privy_one_preview` schema and the role from `scripts/privy-one-preview-grants.sql`. Bind its
+`MIA_WALLET_PREVIEW=1`, sensitive `MIA_WALLET_PREVIEW_DATABASE_URL` and owner setting to this Preview branch.
+The role handles owner sign-in, session recovery and sign-out. Production wallet metadata stays in its production
+scope. Removing or disabling the branch's preview switch and redeploying returns the rehearsal to the runtime gate.
 
 ## Owner enrollment
 
@@ -41,7 +51,7 @@
 
 **Privy's access-token JWT identifies an authenticated user DID, not which login method was used on that occasion.** MIA verifies the JWT signature, issuer, audience and expiry and requires the server-approved owner. That alone is **not independent cryptographic proof of wallet possession for each session**.
 
-Until an independently reviewed wallet-method/possession attestation is implemented and tested, wallet-only configuration in the Privy Dashboard is an operational requirement and a **release-review blocker**, not a claim of server-enforced wallet-only proof. Do not substitute a client-supplied address, boolean `connected`, or claimed login method as proof.
+Match the Privy Dashboard methods to the approved release policy. MIA's client method selection controls what its sign-in dialog offers. Claims about proof of wallet possession require independently verified attestation. The backend requires the signed session ID on Privy access tokens. The signed-in production identity screen and the full Wallet and Smart Portfolio pages display provider-reported addresses only while the current Privy user matches the authenticated MIA owner. Preview sessions omit the wallet display. Session state and displayed addresses confer no funding or signing permission.
 
 ## Release checks — must all pass
 
@@ -73,4 +83,16 @@ The unit/Playwright fixtures **do not** count as a real-world Privy wallet sign-
 
 ## Rollback / incident handling
 
-Keep PR #103 as **draft** while any release check fails. Roll back the frontend and backend together, and preserve the same database and backups. Revoke sessions and rotate affected credentials through administrator-approved processes if account compromise is suspected. The offline recovery mode (`MIA_OFFLINE=1` with `MIA_AUTH_MODE=passphrase`) is for a controlled private server only, **never** a production fallback. Do not turn on signing, funding, withdrawals or live trading to test authentication.
+Keep the identity changes in draft until the release checks pass. For an identity gateway rollback, turn off `MIA_WALLET_PRODUCTION` and redeploy the last verified Vercel revision with the runtime gate. Keep the canonical domain on the same project and retain the database and encrypted backups. Use offline passphrase recovery only on a controlled private server. Keep signing, funding, withdrawals and LIVE execution gated during authentication tests.
+
+## Wallet Nexus V2 increment: capability model, Security Center, auth health
+
+This increment builds on the identity gateway above. It does not add an execution path.
+
+- `web/src/auth/access.ts` holds the blueprint contracts: `AuthState`, `RuntimeReadiness`, `canAccess`, `safeReturnPath`, `loadEntryState`, `mayBeginLink` and `afterLinkStillOwner`. `wallet:sign` and `live:execute` are always false. `paper:run` and `strategy:edit` need certified dashboard and PAPER runtimes plus a server-verified MFA session. The module controls browser display only; server routes keep their own fail-closed checks.
+- The signed-in owner screen now shows a Security Center. It lists the session expiry, the server MFA status, linked Google and email sign-in methods, linked wallets and the permission table. Sign-in methods and wallets appear only when the Privy SDK account matches the owner DID. Linking stays disabled until MFA is verified by the server, and accounts are never merged by email or wallet matching.
+- `GET /api/auth/health` is the fifth identity route allowed through the runtime gate. It returns booleans only: app id, login methods, owner DID, canonical origin, embedded wallets off, and a database probe (`ok`, `failed` or `skipped`). It never returns the owner id, an address, a session or a secret. Responses are `200` only when everything is healthy, and `503` otherwise. Each instance runs at most one database probe every 30 seconds.
+
+- Session controls: the authenticated state reply includes `activeSessions`, the number of unexpired owner sessions. `POST /api/auth/sessions/revoke-others` is the sixth identity route; it needs the same-origin and `x-mia-csrf` checks as login and logout. It ends every owner session except the caller's, and only while the caller's own session is still live. Both use the existing restricted grants; the PostgreSQL 16 role test covers them for the preview, Privy One and production roles. Revocation is not written to the audit log yet, because the audit row policy only admits sign-in events.
+
+Still pending (not claimed by this increment): server-verified MFA, a per-session list with devices and times (needs a grant on `created_at`), audited revocation, security activity feed, scheduled auth workers (token refresh, session cleanup, wallet watchdog, suspicious-access review), and the production role, secret and switch on the canonical domain.

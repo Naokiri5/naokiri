@@ -107,13 +107,14 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
 
   it.each([
     { label: 'preview', preview: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview', grants: 'privy-wallet-preview-grants.sql' },
+    { label: 'Privy One preview', preview: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview', grants: 'privy-one-preview-grants.sql' },
     { label: 'production', preview: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production', grants: 'privy-wallet-production-grants.sql' },
   ])('grants the wallet $label role only owner session and redacted audit access', async ({ preview, role, grants }) => {
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
     const appId = 'cmtestprivyapp00000000001';
     const keys = await generateKeyPair('ES256');
-    const signed = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(appId).setSubject(owner.userId).setExpirationTime('10m').sign(keys.privateKey);
+    const signed = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(appId).setSubject(owner.userId).setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
     vi.stubEnv('MIA_PRIVY_APP_ID', appId);
     _setPrivyKeyForTests({ keys: [await exportJWK(keys.publicKey)] });
     let roleCreated = false;
@@ -136,6 +137,12 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       await b(`UPDATE ${preview}.audit_log SET action='fixture'`);
       expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.login');
       await expect(b(`DELETE FROM ${preview}.audit_log`)).rejects.toMatchObject({ code: '42501' });
+      // Security Center session controls work under the restricted grants: count and sign out other sessions.
+      const other = await sessions.signIn(signed, '192.0.2.16');
+      expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 2 });
+      expect(await sessions.revokeOtherSessions(token)).toBe(1);
+      expect(await sessions.sessionState(other)).toEqual({ linked: true, expiresAt: null });
+      expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 1 });
       await sessions.logout(token);
       expect(await sessions.sessionState(token)).toEqual({ linked: true, expiresAt: null });
     } finally {
@@ -155,8 +162,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const key = await generateKeyPair('ES256');
     vi.stubEnv('MIA_PRIVY_APP_ID', app);
     _setPrivyKeyForTests({ keys: [await exportJWK(key.publicKey)] });
-    const oldProof = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(app).setSubject(owner.userId).setExpirationTime('10m').sign(key.privateKey);
+    const oldProof = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setIssuedAt().setExpirationTime('10m').sign(key.privateKey);
     const settings = `"${schema}".settings`;
     const sessionTable = `"${schema}".sessions`;
     const activeRows = `SELECT token_hash FROM ${sessionTable}`;
@@ -239,8 +246,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
     const key = await generateKeyPair('ES256');
     const issuedAt = Date.now();
-    const proof = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(app).setSubject(owner.userId).setExpirationTime(Math.floor(issuedAt / 1000) + 5).sign(key.privateKey);
+    const proof = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setIssuedAt().setExpirationTime(Math.floor(issuedAt / 1000) + 5).sign(key.privateKey);
     const settings = `"${schema}".settings`;
     const audit = `"${schema}".audit_log`;
     const sessions = () => a(`SELECT token_hash FROM "${schema}".sessions ORDER BY token_hash`);
