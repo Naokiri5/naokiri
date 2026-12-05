@@ -34,6 +34,8 @@ test('wallet-only Autopilot composes unavailable trading evidence without openin
   await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   await expect(session.getByRole('button', { name: 'Close Session' })).toBeDisabled();
   await expect(session.getByRole('link', { name: 'Guardian status' })).toHaveAttribute('href', '/settings#settings-guardian');
+  await expect(page.getByRole('heading', { name: 'Session timeline' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open the studio' })).toHaveAttribute('href', '/trader-joe');
   const deep = page.getByRole('button', { name: 'DEEP', exact: true });
   await deep.focus();
   await deep.press('Enter');
@@ -124,10 +126,13 @@ test('Autopilot retains the exact PAPER authorization while entry and protection
   const timeline = page.getByRole('list', { name: 'Recorded PAPER session transitions' });
   const protectionTimestamp = evidence.getByText('Last completed pass (historical)').locator('time');
   await expect(session.getByRole('status')).toHaveText('Paper session running');
+  await expect(session.locator('.mia-session-protection')).toContainText('Current');
+  await session.getByText('View evidence', { exact: true }).click();
   await expect(evidence.getByText('Session checks clear')).toBeVisible();
   await expect(evidence.getByText('Current', { exact: true })).toBeVisible();
   await expect(evidence.getByText('PAPER account reconciliation')).toBeVisible();
   await expect(protectionTimestamp).toHaveAttribute('datetime', new Date(snapshot.protection.lastCompletedAt!).toISOString());
+  await expect(evidence.getByText('Evidence expiry').locator('time')).toHaveAttribute('datetime', new Date(snapshot.protection.expiresAt!).toISOString());
   await expect(timeline.getByRole('listitem')).toHaveCount(1);
   await expect(timeline.getByText('Session authorized', { exact: true })).toBeVisible();
   await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
@@ -149,6 +154,7 @@ test('Autopilot retains the exact PAPER authorization while entry and protection
 
   await page.clock.fastForward(5_000);
   await expect(evidence.getByText('Observation expired')).toBeVisible();
+  await expect(session.locator('.mia-session-protection')).toContainText('Observation expired');
   await expect(protectionCheck).toContainText('UNVERIFIED');
   await expect(protectionTimestamp).toHaveCount(1);
   await expect(timeline.getByRole('listitem')).toHaveCount(1);

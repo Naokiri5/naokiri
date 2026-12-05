@@ -742,8 +742,10 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   await expect(live).toBeFocused();
   const chart = await m.getByRole('heading', { name: 'FAST market view' }).boundingBox();
   const positions = await m.getByRole('heading', { name: 'Open positions', exact: true }).boundingBox();
-  const activity = await m.getByRole('heading', { name: 'MIA Activity' }).boundingBox();
+  const timeline = await m.getByRole('heading', { name: 'Session timeline' }).boundingBox();
+  const controls = await m.getByRole('region', { name: 'Trading session' }).boundingBox();
+  expect(controls!.y).toBeLessThan(timeline!.y);
+  expect(timeline!.y).toBeLessThan(chart!.y);
   expect(chart!.y).toBeLessThan(positions!.y);
-  expect(positions!.y).toBeLessThan(activity!.y);
   await ctx.close();
 });

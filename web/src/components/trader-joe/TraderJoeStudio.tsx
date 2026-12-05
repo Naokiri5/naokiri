@@ -1,16 +1,18 @@
 import { useWorkspacePreferences } from '../../workspacePreferences';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { streamState, useApi, useStream } from '../../api';
+import { fmt, streamState } from '../../api';
 import { Icon } from '../../brand';
+import type { usePaperSessionObservation } from '../../paperSessionObservation';
+import { presentProtection } from '../../protectionPresentation';
 import { useRibbon, type ShellState } from '../../StatusRibbon';
 import { Badge, Card } from '../../ui';
-import { joeEventFrom, mapJoeState, type JoeEvent, type JoeState } from './JoeStateMapper';
+import { mapJoeState, type JoeState } from './JoeStateMapper';
 import { JoeFallback } from './JoeFallback';
 import type { MonitorId } from './studio';
 
-/** three.js and the scene load only when the studio is actually shown. */
-const TraderJoeScene = lazy(() => import('./TraderJoeScene'));
+// Each local retry creates a new lazy type so React can call the loader again.
+const createScene = () => lazy(() => import('./TraderJoeScene'));
 
 const MONITORS: Record<MonitorId, { to: string; label: string }> = {
   decisions: { to: '/ditas', label: 'Decision records' },
@@ -39,6 +41,7 @@ function default3d(): boolean {
     const stored = localStorage.getItem(PREF_KEY);
     if (stored === 'on' || stored === 'off') return stored === 'on';
   } catch { /* storage can be blocked */ }
+  if (typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches) return false;
   const nav = navigator as Navigator & { connection?: { saveData?: boolean } };
   if (nav.connection?.saveData || (nav.hardwareConcurrency ?? 4) <= 2) return false;
   return webglAvailable();
@@ -56,27 +59,65 @@ function webglAvailable(): boolean {
   return webglProbe;
 }
 
-/**
- * Trader Joe's interactive studio, driven by real BrainOS signals (see JoeStateMapper). Presentation only: it reads
- * the shell status, the paper session state and the event stream; it cannot submit orders, change risk settings or
- * touch wallets. Every monitor in the scene has an equivalent link below it for keyboard and screen-reader users.
- */
-export function TraderJoeStudio({ shell, chat, identityOnly = false }: { shell: ShellState; chat: 'idle' | 'composing' | 'waiting'; identityOnly?: boolean }) {
-  const ribbon = useRibbon(shell, identityOnly); // also expires runtime event reactions on time
-  const session = useApi<{ state?: unknown }>(identityOnly ? null : '/api/session/paper-spot', { topics: ['bot', 'mode', 'risk', 'position'], every: 30_000 });
-  // Open protection incidents persist until data recovers, so Joe keeps the alert instead of only reacting to the event.
-  const incidents = useApi<{ status?: unknown }[]>(identityOnly ? null : '/api/risk/incidents', { topics: ['risk', 'position'], every: 60_000 });
-  const [lastEvent, setLastEvent] = useState<JoeEvent | null>(null);
+class SceneBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
+
+function StudioStill({ caption }: { caption?: string }) {
+  return <div className="mia-joe-stage"><JoeFallback caption={caption} /></div>;
+}
+
+function SceneRecovery({ loadFailed = false, onRetry }: { loadFailed?: boolean; onRetry: () => void }) {
+  return <>
+    <StudioStill />
+    <div className="mia-joe-scene-recovery">
+      <p className="hint" role="alert">{loadFailed ? 'The 3D studio is unavailable.' : '3D view unavailable on this device.'}</p>
+      <div>
+        <button type="button" className="sm" onClick={onRetry}>Retry 3D</button>
+        {loadFailed && <button type="button" className="sm ghost" onClick={() => window.location.reload()}>Reload MIA</button>}
+      </div>
+    </div>
+  </>;
+}
+
+function StudioStage({ state, reducedMotion, onMonitor, focusViewToggle }: {
+  state: JoeState; reducedMotion: boolean; onMonitor: (id: MonitorId) => void; focusViewToggle: () => void;
+}) {
+  const [{ key, Scene }, setAttempt] = useState(() => ({ key: 0, Scene: createScene() }));
+  const [deviceFailed, setDeviceFailed] = useState(false);
+  const onFailure = useCallback(() => setDeviceFailed(true), []);
+  const retry = () => {
+    focusViewToggle();
+    setDeviceFailed(false);
+    setAttempt((attempt) => ({ key: attempt.key + 1, Scene: createScene() }));
+  };
+
+  return <SceneBoundary key={key} fallback={<SceneRecovery loadFailed onRetry={retry} />}>
+    {deviceFailed ? <SceneRecovery onRetry={retry} /> : <Suspense fallback={<StudioStill caption="Loading the 3D studio…" />}>
+      <div className="mia-joe-stage"><Scene state={state} reducedMotion={reducedMotion} onMonitor={onMonitor} onFailure={onFailure} /></div>
+    </Suspense>}
+  </SceneBoundary>;
+}
+
+/** The studio shows workspace observations. Each 3D monitor also has an accessible workspace link. */
+export function TraderJoeStudio({ shell, chat, identityOnly = false, observation }: {
+  shell: ShellState; chat: 'idle' | 'composing' | 'waiting'; identityOnly?: boolean;
+  observation: Pick<ReturnType<typeof usePaperSessionObservation>, 'snapshot' | 'protectionCurrent' | 'status' | 'data'>;
+}) {
+  const ribbon = useRibbon(shell, identityOnly);
   const [show3d, setShow3d] = useState(default3d);
+  const viewToggle = useRef<HTMLButtonElement>(null);
   const { reducedMotion } = useWorkspacePreferences();
   const nav = useNavigate();
-  useStream((topic, payload) => { const e = joeEventFrom(topic, payload, Date.now()); if (e) setLastEvent(e); }, !identityOnly);
+  const protection = presentProtection(observation, !identityOnly);
+  const snapshot = identityOnly ? null : observation.snapshot;
+  const sessionState = snapshot?.session?.state ?? (snapshot && observation.data?.state === 'CLOSED' ? 'CLOSED' : null);
 
   const view = mapJoeState({
     shell: shell.data, shellUnavailable: identityOnly || ribbon.stale || !!shell.error, streamConnected: !identityOnly && streamState.connected,
-    sessionState: !session.error && typeof session.data?.state === 'string' ? session.data.state : null,
-    openIncidents: !incidents.error && Array.isArray(incidents.data) ? incidents.data.filter((i) => i?.status === 'OPEN').length : null,
-    chat, lastEvent, now: Date.now(),
+    sessionState, runtimeCurrent: !!snapshot?.runtimeGeneration, protectionBlocked: protection.kind === 'blocked', chat,
   });
   const label = STATE_LABELS[view.state];
   const toggle = () => setShow3d((on) => {
@@ -88,20 +129,22 @@ export function TraderJoeStudio({ shell, chat, identityOnly = false }: { shell: 
     <Card className="mia-joe-studio-panel">
       <div className="mia-joe-studio-heading">
         <h2>Studio</h2>
-        <button type="button" className="sm ghost" onClick={toggle} aria-pressed={show3d}>
+        <button ref={viewToggle} type="button" className="sm ghost" onClick={toggle} aria-pressed={show3d}>
           {show3d ? 'Use still image' : 'Show 3D studio'}
         </button>
       </div>
-      <div className="mia-joe-stage">
-        {show3d
-          ? <Suspense fallback={<JoeFallback caption="Loading the 3D studio..." />}>
-            <TraderJoeScene state={view.state} reducedMotion={reducedMotion} onMonitor={(m) => nav(MONITORS[m].to)} />
-          </Suspense>
-          : <JoeFallback />}
-      </div>
+      {show3d ? <StudioStage state={view.state} reducedMotion={reducedMotion}
+        onMonitor={(m) => nav(MONITORS[m].to)} focusViewToggle={() => viewToggle.current?.focus()} /> : <StudioStill />}
       <div className="mia-joe-studio-status" role="status">
         <Badge v={label.label} tone={label.tone} />
         <p>{view.caption}</p>
+      </div>
+      <div className="mia-joe-protection" role="group" aria-label="Position protection" aria-live="polite">
+        <h3>Position protection</h3>
+        <Badge v={protection.title} tone={protection.kind === 'current' ? 'b-good' : protection.kind === 'blocked' ? 'b-warn' : 'b-neutral'} />
+        <p>{protection.detail}</p>
+        {protection.historicalCompletionAt !== null && <p>Last completed pass (historical) <time
+          dateTime={new Date(protection.historicalCompletionAt).toISOString()}>{fmt.time(protection.historicalCompletionAt)}</time></p>}
       </div>
       <nav className="mia-joe-workspace-links" aria-label="Related workspaces">
         <h3>Related workspaces</h3>

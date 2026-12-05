@@ -131,6 +131,36 @@ An owner API regression exercises one real simulated authorization, duplicate Ru
 the existing protection lane completing reconciliation. The account activity feed retains its account scope.
 Candidate and outcome attribution to this session needs durable links for each event.
 
+**V22 unified recovery (Codex, #166 from `781aabe`, 2026-12-06 Asia/Manila):** the Atelier shell keeps
+its original Brand V4 art and four routes. Autopilot puts the existing versioned controls, protection
+verdict and recorded timeline first, with FAST and DEEP as research views. Joe and Autopilot use the
+same expiring owner observation. Joe recovers locally from a failed scene load or unverified chat
+history and suppresses event reactions without an original session and generation binding. The still
+uses the existing `web/src/assets/trader-joe.webp`. The approved rigged asset and authenticated
+preview comparison remain open. Owner MFA, runtime capability admission and command authority
+stay in their existing modules.
+
+Relevant parts of the revision-pinned integration inventory are below. At the review snapshot there
+were 123 open PRs, including 97 drafts and 13 pairs with a shared head. A shared head alone does not
+establish that the contributions are interchangeable across different bases.
+
+| Candidate baseline | Owner and disposition |
+|---|---|
+| `main` `a39ddaa`, #140 `3971946` | Incumbent release and Claude integration base. The default branch and hosted financial authority stay under their existing approvals. |
+| #142 `49038ed` / merge `7ee3a4e` | Included Atelier V22 and Brand V4 design baseline. |
+| #154 `a5363b4`, #155 `2d8764b`, #163 `a866067`, #166 `781aabe` | Codex identity-to-Atelier dependency chain. Keep the existing shared owner shell, capability validation and versioned session commands. |
+| #167 `814ac40` | The OAuth recovery already carried by #166 is retained. The separate owner shell is superseded. |
+| #159 `d4c17c0` | Ported bounded SSE coalescing into the current API client. The generic route-splitting work remains on its existing branch. |
+| #157 `b15bf37`, #168 `6c4777a`, #169 `02e303e` | Claude durable transport plus Codex return-time protection and dispatch verification. Preserve first-touch forecasts and the separate protection timing tests. Hosted cadence remains unverified. |
+| #161 `58b269b`, #170 `95a2718` | Codex evidence, data recovery and separate PostgreSQL rehearsal work. Retain both PostgreSQL evidence inventories, the guarded research invoker, Joe's advisory authority and exact allocation receipts. |
+| #156 `c176ca0`, #160 `de79e16`, #162 `7d1e2fb` | Candidate ingress, causal SMC and defense work. Preserve unique deltas after shared-module and current-base review. |
+| #141 `9ad129d` | Superseded by the approved Vercel direction. |
+
+The combined stack needs independent review before integration. Authoritative PostgreSQL cutover,
+continuous protection, authentic-data strategy qualification and prospective PAPER evidence remain
+release gates. TESTNET and LIVE are still gated. Ordinary reverts on the owned PR branches are the
+rollback for this interface and evidence package.
+
 V1 reproduced the protection scheduling dependency locally. On #168 at `6c4777a`, a 15-second held book refresh
 prevented the real simulated stop monitor from running until the refresh completed. On #157 at
 `b15bf37`, a second PostgreSQL 16 connection observed the protection group queued while the book

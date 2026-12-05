@@ -1,16 +1,14 @@
 import { SectionIndex } from '../components/SectionIndex';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { Card, ErrorLine, Page } from '../ui';
 import joeImage from '../assets/trader-joe.webp';
 import type { ShellState } from '../StatusRibbon';
+import { usePaperSessionObservation } from '../paperSessionObservation';
+import { JOE_MESSAGE_LIMIT, readJoeHistory, readJoeReply } from '../components/trader-joe/chatHistory';
 import { TraderJoeStudio } from '../components/trader-joe/TraderJoeStudio';
 import './Joe.css';
-
-type Message = { id: number; ts: number; role: 'user' | 'assistant'; content: string };
-type JoeState = { history: Message[]; llm: boolean; model: string };
-type JoeReply = { reply: string; mode: 'LLM' | 'COMMAND'; toolsUsed: string[] };
 
 const prompts = [
   { label: 'FAST paper readiness', command: 'session FAST PAPER' },
@@ -24,41 +22,68 @@ function JoeAvatar({ thinking = false }: { thinking?: boolean }) {
 }
 
 type ChatActivity = 'idle' | 'composing' | 'waiting';
+type DirectReply = { question: string; answer: string; receivedAt: number };
 
 function Chat({ context, compact = false, onActivity }: { context?: string; compact?: boolean; onActivity?: (activity: ChatActivity) => void }) {
-  const { data, error, reload } = useApi<JoeState>('/api/joe');
+  const { data, error, reload, requestedAt, loading } = useApi<unknown>('/api/joe', { nonOverlapping: true });
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [tools, setTools] = useState<string[]>([]);
+  const [lastConfirmed, setLastConfirmed] = useState<ReturnType<typeof readJoeHistory>>(null);
+  const [directReply, setDirectReply] = useState<DirectReply | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
-  const history = data?.history ?? [];
-  const empty = !!data && !history.length && !pending;
+  const inFlight = useRef<AbortController | null>(null);
+  const parsed = useMemo(() => readJoeHistory(data), [data]);
+  const confirmed = error === null ? parsed : null;
+  const conversation = confirmed ?? lastConfirmed;
+  const history = conversation?.history ?? [];
+  const historyError = error !== null || (requestedAt !== null && !parsed);
+  const latestReply = directReply && (!confirmed || requestedAt === null || requestedAt < directReply.receivedAt) ? directReply : null;
+  const empty = !!confirmed && !history.length && !pending && !latestReply;
   const latest = history.at(-1)?.id;
-  const contextPrefix = data?.llm && context ? '[viewing ' + context.slice(0, 160) + '] ' : '';
-  const mode = data ? (data.llm ? 'Conversation mode' : 'Command mode') : error ? 'Unavailable' : 'Connecting…';
+  const contextPrefix = conversation?.llm && context ? '[viewing ' + context.slice(0, 160) + '] ' : '';
+  const mode = confirmed ? (confirmed.llm ? 'Conversation mode' : 'Command mode') : historyError ? 'Mode unverified' : 'Connecting…';
+
+  useEffect(() => {
+    if (!confirmed || requestedAt === null) return;
+    setLastConfirmed(confirmed);
+    // Only a validated history request sent after the POST can replace its direct response.
+    setDirectReply((reply) => reply && requestedAt >= reply.receivedAt ? null : reply);
+  }, [confirmed, requestedAt]);
+  useEffect(() => () => { inFlight.current?.abort(); }, []);
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [latest, pending]);
+  }, [latest, latestReply, pending]);
   const activity: ChatActivity = pending ? 'waiting' : message.trim() ? 'composing' : 'idle';
   useEffect(() => { onActivity?.(activity); }, [activity, onActivity]);
 
   async function send(text: string) {
     const question = text.trim();
-    if (!question || pending || !data) return;
+    if (!question || inFlight.current) return;
+    if (contextPrefix.length + question.length > JOE_MESSAGE_LIMIT) {
+      setSendError('Shorten your message before sending.');
+      return;
+    }
+    const request = new AbortController();
+    inFlight.current = request;
     setPending(question);
     setSendError(null);
     try {
-      const response = await api<JoeReply>('/api/joe', { body: { message: contextPrefix + question } });
+      const response = readJoeReply(await api<unknown>('/api/joe', { body: { message: contextPrefix + question }, signal: request.signal }));
       setMessage('');
-      setTools([...new Set(response.toolsUsed)]);
+      setTools(response?.toolsUsed ?? []);
+      if (response) setDirectReply({ question, answer: response.reply, receivedAt: performance.now() });
+      else setSendError('Joe’s reply could not be read. Refresh the conversation for the recorded response.');
       await reload();
     } catch (cause) {
+      if (request.signal.aborted) return;
       setMessage(question);
       setSendError(cause instanceof Error ? cause.message : 'Message could not be sent.');
     } finally {
-      setPending(null);
+      inFlight.current = null;
+      if (!request.signal.aborted) setPending(null);
     }
   }
 
@@ -71,28 +96,35 @@ function Chat({ context, compact = false, onActivity }: { context?: string; comp
     </div>
     <div className="chat mia-chat-transcript" role="log" aria-label="Trader Joe conversation" data-empty={empty} tabIndex={0} ref={transcript}>
       {empty && <div className="mia-chat-empty">
-        <p>{data.llm ? 'Ask about a recorded decision or your paper account.' : 'Choose a suggested command or enter your own below.'}</p>
+        <p>{confirmed.llm ? 'Ask about a recorded decision or your paper account.' : 'Choose a suggested command or enter your own below.'}</p>
       </div>}
       {history.map((item) => <div key={item.id} className={'msg ' + item.role}>
-        <span className="mia-chat-author">{item.role === 'assistant' ? 'Joe' : 'You'} <time title={fmt.time(item.ts)}>{new Date(item.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></span>
+        <span className="mia-chat-author">{item.role === 'assistant' ? 'Joe' : 'You'} <time dateTime={new Date(item.ts).toISOString()} title={fmt.time(item.ts)}>{new Date(item.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></span>
         {item.content}
       </div>)}
+      {!pending && latestReply && <>
+        <div className="msg user"><span className="mia-chat-author">You</span>{latestReply.question}</div>
+        <div className="msg assistant"><span className="mia-chat-author">Joe · Latest reply</span>{latestReply.answer}</div>
+      </>}
       {pending && <>
         <div className="msg user"><span className="mia-chat-author">You</span>{pending}</div>
         <div className="msg assistant muted" role="status">Waiting for Joe’s reply…</div>
       </>}
     </div>
     {!!tools.length && !pending && <details className="mia-chat-sources"><summary>Tools used in the latest reply</summary><ul>{tools.map((tool) => <li key={tool}>{tool.replaceAll('_', ' ')}</li>)}</ul></details>}
-    <ErrorLine e={sendError ?? error} />
-    {error && <button type="button" className="sm" onClick={() => void reload()}>Refresh conversation</button>}
+    <ErrorLine e={sendError} />
+    {historyError && <div className="mia-chat-history-recovery">
+      <ErrorLine e={lastConfirmed ? 'Conversation history could not be verified. Showing the last confirmed history.' : 'Conversation history could not be verified.'} />
+      <button type="button" className="sm" disabled={loading} onClick={() => void reload()}>Refresh conversation</button>
+    </div>}
     <div className="mia-chat-composer">
       <div className="mia-chat-prompts" role="group" aria-label="Suggested questions">
-        {(compact ? prompts.slice(0, 2) : prompts).map(({ label, command }) => <button key={label} type="button" className="sm" onClick={() => void send(command)} disabled={!data || !!pending}>{label}</button>)}
+        {(compact ? prompts.slice(0, 2) : prompts).map(({ label, command }) => <button key={label} type="button" className="sm" onClick={() => void send(command)} disabled={!!pending}>{label}</button>)}
       </div>
       <form className="mia-chat-form" onSubmit={(event) => { event.preventDefault(); void send(message); }}>
-        <input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Message Trader Joe…" disabled={!data || !!pending}
-          maxLength={4000 - contextPrefix.length} aria-label="Message" />
-        <button type="submit" className="primary" disabled={!data || !!pending || !message.trim()}>Send</button>
+        <input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Message Trader Joe…" disabled={!!pending}
+          maxLength={JOE_MESSAGE_LIMIT - contextPrefix.length} aria-label="Message" />
+        <button type="submit" className="primary" disabled={!!pending || !message.trim()}>Send</button>
       </form>
     </div>
   </div>;
@@ -102,6 +134,7 @@ const joeSections = [{ id: 'joe-conversation', label: 'Conversation' }, { id: 'j
 
 export function JoePage({ shell, identityOnly = false }: { shell: ShellState; identityOnly?: boolean }) {
   const [activity, setActivity] = useState<ChatActivity>('idle');
+  const observation = usePaperSessionObservation(!identityOnly);
   return <Page title="Trader Joe">
     <SectionIndex sections={joeSections} label="Trader Joe sections" />
     <div className="mia-joe-layout mia-joe-workspace">
@@ -109,7 +142,7 @@ export function JoePage({ shell, identityOnly = false }: { shell: ShellState; id
         {identityOnly ? <p className="muted" role="status">Conversation unavailable.</p> : <Chat onActivity={setActivity} />}
       </Card>
       <aside id="joe-studio" tabIndex={-1} aria-label="Trader Joe workspace context">
-        <TraderJoeStudio shell={shell} chat={activity} identityOnly={identityOnly} />
+        <TraderJoeStudio shell={shell} chat={activity} identityOnly={identityOnly} observation={observation} />
       </aside>
     </div>
   </Page>;

@@ -7,7 +7,7 @@ import { Action, Badge, Card, Chg, Empty, ErrorLine, Modal, Page, Sparkline, Sta
 import { Icon } from '../brand';
 import { GroupTabs } from '../Navigation';
 import { useRibbon, type ShellState } from '../StatusRibbon';
-import { AutopilotActivity, AutopilotSession, usePaperSession, type Environment, type Mind } from './AutopilotSession';
+import { AutopilotSession, usePaperSession, type Environment, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
 import { PaperAllocationControls } from '../components/PaperAllocationControls';
 import { ConnectedWallets } from '../privy/WalletLogin';
@@ -252,8 +252,7 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
       <RiskSummary shell={shell} command={command} />
     </section>
     <ResearchWorkspace mind={mind} source={!data || error ? undefined : command ? 'command' : 'market'} paperPositions={rows}
-      positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />}
-      activity={<AutopilotActivity paper={paper} environment={environment} />} />
+      positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} />
     <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>
       <summary>Advanced Details</summary>
       {!legacy && <GroupTabs />}
