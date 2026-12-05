@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { workspaceAccessSchema } from '@mia/contracts/workspace-access';
 import { handlePrivyWalletPreview, walletDeployment } from '../src/security/privyWalletPreview.js';
 
 const owner = 'did:privy:owner0000000001';
@@ -102,6 +103,30 @@ describe('wallet sign-in deployment selection', () => {
     expect((await login({ origin: 'https://evil.example', 'x-mia-csrf': '1' }))?.status).toBe(403);
     expect((await login({ origin: SITE }))?.status).toBe(403);
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('reports an explicit wallet-only workspace for a verified hosted owner', async () => {
+    stub(production);
+    const sessions = {
+      sessionState: vi.fn().mockResolvedValue({ linked: true, expiresAt: Date.now() + 60_000,
+        remainingMs: 60_000, ownerId: owner, activeSessions: 1 }),
+      signIn: vi.fn(), logout: vi.fn(), revokeOtherSessions: vi.fn(),
+    };
+    const response = await handlePrivyWalletPreview(new Request(SITE + '/api/auth/state', {
+      headers: { cookie: 'mia_session=' + 'a'.repeat(64) },
+    }), async (_deployment, work) => work(sessions));
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('cache-control')).toContain('no-store');
+    const data = await response?.json();
+    expect(data).toMatchObject({ authenticated: true, scope: 'wallet-only',
+      readiness: { dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' } });
+    expect(workspaceAccessSchema.parse(data.workspaceAccess)).toEqual({
+      schemaVersion: 'mia.workspace-access.v1', scope: 'wallet-only', paperExecution: 'LOCKED', liveExecution: 'LOCKED',
+    });
+    sessions.sessionState.mockResolvedValue({ linked: true, expiresAt: null });
+    const signedOut = await handlePrivyWalletPreview(new Request(SITE + '/api/auth/state'),
+      async (_deployment, work) => work(sessions));
+    expect(await signedOut?.json()).not.toHaveProperty('workspaceAccess');
   });
 
   it('requires same-origin CSRF before signing out other sessions', async () => {

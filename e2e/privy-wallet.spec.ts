@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { WORKSPACE_SESSION_MAX_MS, runtimeWorkspaceAccess, walletWorkspaceAccess } from '@mia/contracts/workspace-access';
 const readiness = { authentication: 'ready', dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' };
 const state = (appId: string | null) => ({
   mode: 'privy', setup: false, authenticated: false,
@@ -81,7 +82,7 @@ test('restores Atelier for a verified wallet-only owner without requesting tradi
   await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
   await page.route('**/api/auth/state', route => route.fulfill({
     json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated, scope: 'wallet-only', readiness,
-      ...(authenticated ? { activeSessions: 1, sessionTtlMs: 30_000 } : {}) },
+      ...(authenticated ? { activeSessions: 1, sessionTtlMs: 30_000, workspaceAccess: walletWorkspaceAccess } : {}) },
   }));
   await page.route('**/api/auth/logout', route => {
     authenticated = false;
@@ -214,7 +215,7 @@ test('a scope downgrade closes an already open runtime command palette', async (
   await page.route('**/api/**', route => {
     if (new URL(route.request().url()).pathname === '/api/auth/state') return route.fulfill({ json: {
       ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, sessionTtlMs: 60_000,
-      ...(identityOnly ? { scope: 'wallet-only', readiness } : {}),
+      ...(identityOnly ? { scope: 'wallet-only', readiness, workspaceAccess: walletWorkspaceAccess } : { workspaceAccess: runtimeWorkspaceAccess }),
     } });
     return route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
   });
@@ -230,6 +231,104 @@ test('a scope downgrade closes an already open runtime command palette', async (
   await page.getByRole('button', { name: 'Open command palette' }).click();
   await expect(pause).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
+});
+
+test('unproved Privy runtime access keeps one owner shell without trading reads or actions', async ({ page }) => {
+  const unexpected: string[] = [];
+  let workspaceFields: Record<string, unknown> = {};
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/api/auth/state') return route.fulfill({ json: {
+      ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, sessionTtlMs: 60_000,
+      ...workspaceFields,
+    } });
+    unexpected.push(pathname);
+    return route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
+  });
+
+  for (const fields of [
+    {},
+    { workspaceAccess: { ...runtimeWorkspaceAccess, paperExecution: 'LOCKED' } },
+    { workspaceAccess: runtimeWorkspaceAccess, scope: 'wallet-only' },
+    { workspaceAccess: runtimeWorkspaceAccess, readiness },
+    { workspaceAccess: runtimeWorkspaceAccess, sessionTtlMs: undefined },
+    { workspaceAccess: runtimeWorkspaceAccess, sessionTtlMs: '60000' },
+    { workspaceAccess: runtimeWorkspaceAccess, sessionTtlMs: 60_000.5 },
+    { workspaceAccess: runtimeWorkspaceAccess, sessionTtlMs: WORKSPACE_SESSION_MAX_MS + 1 },
+  ]) {
+    workspaceFields = fields;
+    await page.goto('/app/dashboard');
+    await expect(page.getByRole('button', { name: /Owner: VERIFIED/ })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link')).toHaveCount(4);
+    const session = page.getByRole('region', { name: 'Trading session' });
+    await expect(session).toHaveCount(1);
+    await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
+    await expect(session.getByRole('button', { name: 'Close Session' })).toBeDisabled();
+  }
+  await page.getByRole('button', { name: 'Open command palette' }).click();
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole('option', { name: /Pause new orders|Verify position protection/ })).toHaveCount(0);
+  await page.goto('/app/risk');
+  await expect(page.getByText('BrainOS data is unavailable on this deployment.')).toBeVisible();
+  expect(unexpected).toEqual([]);
+});
+
+test('an unconfigured Privy app cannot open a runtime stream', async ({ page }) => {
+  const runtimeRequests: string[] = [];
+  const reply = state('cmtestprivyapp00000000001');
+  let privy = { ...reply.privy, enabled: false };
+  await page.route('**/api/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/api/auth/state') return route.fulfill({ json: {
+      ...reply, privy, setup: true, authenticated: true, sessionTtlMs: 60_000, workspaceAccess: runtimeWorkspaceAccess,
+    } });
+    runtimeRequests.push(pathname);
+    return route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
+  });
+  for (const config of [
+    { ...reply.privy, enabled: false }, { ...reply.privy, appId: null }, { ...reply.privy, appId: ' ' },
+    { ...reply.privy, appId: 'invalid-nonempty-app-id' },
+  ]) {
+    privy = config;
+    await page.goto('/autopilot');
+    await expect(page.getByRole('heading', { name: 'Privy setup required' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main', exact: true })).toHaveCount(0);
+  }
+  expect(runtimeRequests).toEqual([]);
+});
+
+test('an expired runtime reply cannot open an owner workspace', async ({ page }) => {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const runtimeRequests: string[] = [];
+  await page.clock.install();
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/**', async route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname !== '/api/auth/state') {
+      runtimeRequests.push(pathname);
+      await route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
+      return;
+    }
+    requested.resolve();
+    await release.promise;
+    await route.fulfill({ json: {
+      ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true,
+      sessionTtlMs: 1_000, workspaceAccess: runtimeWorkspaceAccess,
+    } });
+  });
+  try {
+    await page.goto('/autopilot');
+    await requested.promise;
+    await page.clock.fastForward(1_100);
+    release.resolve();
+    await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+    await expect(page.getByText('Your MIA session ended. Sign in again.')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main', exact: true })).toHaveCount(0);
+    expect(runtimeRequests).toEqual([]);
+  } finally { release.resolve(); }
 });
 
 test('ending an owner session hides wallet details and returns to sign-in', async ({ page }) => {
@@ -270,4 +369,57 @@ test('an earlier session response cannot reopen wallet details after an unauthor
     await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
   } finally { refresh.resolve(); }
+});
+
+test('revocation closes the runtime event stream and a late owner reply cannot reopen it', async ({ page }) => {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let calls = 0;
+  await page.addInitScript(() => {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = class extends OriginalEventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        if (new URL(this.url).pathname === '/api/stream') console.debug('test-runtime-stream-opened');
+      }
+      close() {
+        if (new URL(this.url).pathname === '/api/stream') console.debug('test-runtime-stream-closed');
+        super.close();
+      }
+    };
+  });
+  page.on('console', message => {
+    if (message.text().startsWith('test-runtime-stream-')) events.push(message.text());
+  });
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname !== '/api/auth/state') {
+      await route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
+      return;
+    }
+    if (++calls > 1) {
+      requested.resolve();
+      await release.promise;
+    }
+    await route.fulfill({ json: {
+      ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true,
+      sessionTtlMs: 60_000, workspaceAccess: runtimeWorkspaceAccess,
+    } });
+  });
+  try {
+    await page.goto('/autopilot');
+    await expect.poll(() => events).toEqual(['test-runtime-stream-opened']);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await requested.promise;
+    await page.evaluate(() => window.dispatchEvent(new Event('mia:unauthorized')));
+    await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+    await expect.poll(() => events).toEqual(['test-runtime-stream-opened', 'test-runtime-stream-closed']);
+    const response = page.waitForResponse(result => new URL(result.url()).pathname === '/api/auth/state');
+    release.resolve();
+    expect(await (await response).finished()).toBeNull();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.getByRole('navigation', { name: 'Main', exact: true })).toHaveCount(0);
+    expect(events).toEqual(['test-runtime-stream-opened', 'test-runtime-stream-closed']);
+  } finally { release.resolve(); }
 });

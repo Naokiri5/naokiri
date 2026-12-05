@@ -136,6 +136,16 @@ prevented the real simulated stop monitor from running until the refresh complet
 `b15bf37`, a second PostgreSQL 16 connection observed the protection group queued while the book
 executor was held. Independent hosted protection remains an R2 release requirement.
 
+**Track 0 workspace capability contract (MIA-T0-01 / plan #10, Codex, #166):** the current
+Fastify and hosted Privy auth-state routes emit the same versioned workspace claim for an
+authenticated owner. The browser validates it before mounting runtime routes or starting
+the runtime stream. An expired session, invalid Privy app configuration, missing proof, or
+identity-only claim keeps runtime controls unavailable. This claim grants workspace access.
+PAPER admission still requires the existing session preflight and owner step-up.
+The shared Zod Mini contract runs directly on Node and the browser. The existing Atelier
+shell and route aliases consume it. Broader lifecycle DTO and UI-state consolidation remains
+separate work.
+
 **Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
 make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit
 record format and PostgreSQL append helper from `core/audit.ts` and `exec/postgresUnit.ts`. Preserve both exports,

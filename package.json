@@ -3,6 +3,7 @@
   "version": "4.1.0",
   "private": true,
   "workspaces": [
+    "packages/contracts",
     "server",
     "web"
   ],

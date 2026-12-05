@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { randomUUID } from 'node:crypto';
+import { walletWorkspaceAccess } from '@mia/contracts/workspace-access';
 import { RateLimitError } from '../core/ratelimit.js';
 import { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { AuthError, readSessionCookie, sessionCookie } from './authSession.js';
@@ -189,7 +190,7 @@ export async function handlePrivyWalletPreview(request: Request, withSessions = 
       mode: 'privy', scope: 'wallet-only', setup: state.linked, authenticated: state.expiresAt !== null, privy,
       readiness: { authentication: 'ready', dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' },
       ...(state.expiresAt !== null ? {
-        sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
+        workspaceAccess: walletWorkspaceAccess, sessionTtlMs: state.remainingMs, activeSessions: state.activeSessions,
         // Show linked addresses only on the canonical origin. Preview remains identity-only.
         ...(config.schema === DEPLOYMENTS.production.schema ? { walletOwnerId: state.ownerId } : {}),
       } : {}),

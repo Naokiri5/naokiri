@@ -12,6 +12,7 @@ import { analyzeChart } from '../chart/analysis.js';
 import { replayChart } from '../chart/replay.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { runtimeWorkspaceAccess } from '@mia/contracts/workspace-access';
 import * as auth from './auth.js';
 import * as privy from '../security/privy.js';
 import { readSessionCookie, sessionCookie } from '../security/authSession.js';
@@ -237,7 +238,8 @@ export async function routes(app: FastifyInstance) {
       const authenticated = sessionExpiresAt !== null;
       const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
       return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
-        ...(sessionExpiresAt === null ? {} : { stepUp: stepUpMethod(), sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
+        ...(sessionExpiresAt === null ? {} : { workspaceAccess: runtimeWorkspaceAccess, stepUp: stepUpMethod(),
+          sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
         ...(walletOwnerId ? { walletOwnerId } : {}) };
     });
   });

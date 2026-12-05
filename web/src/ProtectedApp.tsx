@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { WORKSPACE_SESSION_MAX_MS, privyAppIdSchema } from '@mia/contracts/workspace-access';
 import { isPrivyLoginMethod, PrivyAccessBoundary, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { WalletAccess } from './privy/WalletAccess';
 import { cancelPrivySignIn, publishSessionChange, recordPrivyLogout, subscribeSessionChanges, withSessionMutation } from './privy/browserSession';
@@ -14,23 +15,24 @@ import { ALL_PAGES, NAV_GROUPS, pageForPath, workspacePath } from './nav';
 import { GroupTabs, PrimaryNav } from './Navigation';
 import { Icon, MiaWordmark } from './brand';
 import { AccessScreen } from './AccessScreen';
+import { hasRuntimeWorkspaceAccess } from './auth/access';
 import { useMiaTheme } from './theme';
 import { useWorkspacePreferences } from './workspacePreferences';
 import './cockpit.css';
 
 type AuthReply = {
-  mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
-  stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number;
-  activeSessions?: number;
+  mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy?: PrivyPublicConfig;
+  stepUp?: string; walletOwnerId?: string; sessionTtlMs?: number; activeSessions?: number;
+  scope?: unknown; readiness?: unknown; workspaceAccess?: unknown;
 };
-type AuthState = AuthReply & { sessionDeadline?: number; sessionEnded?: boolean };
+type AuthState = AuthReply & { runtimeAccess: boolean; privyAppId: string | null; sessionDeadline?: number; sessionEnded?: boolean };
 type IdentitySession = Pick<AuthState, 'sessionDeadline' | 'activeSessions'> & { refresh: () => Promise<void> };
 const AUTH_STATE_TIMEOUT_MS = 14_000;
 const IDENTITY_PAGES = ALL_PAGES.filter(page => page.to === '/wallet' || page.to === '/security' ||
   NAV_GROUPS.some(group => group.pages.includes(page)));
 
 function withoutOwnerSession(auth: AuthState | null, sessionEnded: boolean): AuthState | null {
-  return auth && { ...auth, authenticated: false, walletOwnerId: undefined, stepUp: undefined,
+  return auth && { ...auth, authenticated: false, runtimeAccess: false, walletOwnerId: undefined, stepUp: undefined,
     sessionDeadline: undefined, sessionTtlMs: undefined, activeSessions: undefined, sessionEnded };
 }
 
@@ -59,15 +61,19 @@ export default function ProtectedApp() {
       const methods = raw.privy?.loginMethods;
       if (methods !== undefined && (!Array.isArray(methods) || methods.some(method => !isPrivyLoginMethod(method))))
         throw new Error('MIA received an invalid Privy sign-in configuration');
-      if (raw.scope !== undefined && (raw.scope !== 'wallet-only' || raw.mode !== 'privy'))
-        throw new Error('MIA could not verify this deployment’s access scope.');
-      const sessionDeadline = raw.authenticated && typeof raw.sessionTtlMs === 'number' &&
-        Number.isSafeInteger(raw.sessionTtlMs) ? started + raw.sessionTtlMs : undefined;
+      const configuredAppId = privyAppIdSchema.safeParse(raw.privy?.appId);
+      const privyAppId = raw.mode === 'privy' && raw.privy?.enabled && configuredAppId.success ? configuredAppId.data : null;
+      const ttl = raw.sessionTtlMs;
+      const sessionDeadline = raw.authenticated && typeof ttl === 'number' && Number.isSafeInteger(ttl) &&
+        ttl <= WORKSPACE_SESSION_MAX_MS ? started + ttl : undefined;
       const authenticated = raw.authenticated && (sessionDeadline === undefined || performance.now() < sessionDeadline);
+      const next: AuthState = { ...raw, mode: raw.mode, setup: raw.setup, authenticated, privyAppId, sessionDeadline,
+        runtimeAccess: authenticated && sessionDeadline !== undefined && (raw.mode === 'passphrase' || privyAppId !== null) &&
+          hasRuntimeWorkspaceAccess(raw) };
       authInfo.mode = raw.mode;
-      currentAppId.current = raw.mode === 'privy' ? raw.privy?.appId ?? null : null;
-      setAuth(previous => authenticated ? { ...raw as AuthReply, authenticated, sessionDeadline }
-        : withoutOwnerSession(raw as AuthReply, raw.authenticated || previous?.authenticated || previous?.sessionEnded || false));
+      currentAppId.current = privyAppId;
+      setAuth(previous => authenticated ? next : withoutOwnerSession(next,
+        raw.authenticated || previous?.authenticated || previous?.sessionEnded || false));
       setError(null);
     } catch (e) {
       if (id !== requestId.current) return;
@@ -132,37 +138,36 @@ export default function ProtectedApp() {
     const timer = window.setTimeout(expire, Math.max(0, Math.min(deadline - performance.now(), 2_147_483_647)));
     return () => window.clearTimeout(timer);
   }, [auth]);
-  useEffect(() => { if (auth?.authenticated && auth.scope !== 'wallet-only') connectStream(); else disconnectStream(); }, [auth?.authenticated, auth?.scope]);
+  const runtimeAccess = auth?.runtimeAccess === true;
+  useEffect(() => {
+    if (!runtimeAccess) return;
+    connectStream();
+    return disconnectStream;
+  }, [runtimeAccess]);
   if (error) return <WalletAccess title="Unable to connect to MIA" role="alert">
     <p>{error}</p>
     <button className="primary mia-wallet-button" onClick={() => { setError(null); void load(); }}>Try again</button>
     <a href="/">Back to the MIA home page</a>
   </WalletAccess>;
   if (!auth) return <WalletAccess title="Connecting to MIA…" role="status" />;
+  const identity = runtimeAccess ? undefined
+    : { sessionDeadline: auth.sessionDeadline, activeSessions: auth.activeSessions, refresh: load };
+  // Recreate the scoped tree so runtime data and commands cannot carry into the identity workspace.
+  const workspace = <Shell key={runtimeAccess ? 'runtime' : 'identity'} onLogout={signedOut} identity={identity}
+    walletOwnerId={auth.mode === 'privy' ? auth.walletOwnerId : undefined} />;
   if (auth.mode === 'privy') {
-    if (!auth.privy?.enabled || !auth.privy.appId) return <WalletAccess title="Privy setup required" role="alert">
+    if (!auth.privyAppId) return <WalletAccess title="Privy setup required" role="alert">
       <p>MIA wallet sign-in is not configured. The server administrator must set MIA_PRIVY_APP_ID and MIA_PRIVY_OWNER_ID.</p>
     </WalletAccess>;
-    return <PrivyAccessBoundary key={auth.privy.appId}>
-      <PrivyShell appId={auth.privy.appId} loginMethods={auth.privy.loginMethods}>
-        <PrivyOwnerApp auth={auth} onSignIn={signedIn} onSignOut={signedOut} onRefresh={load} />
+    return <PrivyAccessBoundary key={auth.privyAppId}>
+      <PrivyShell appId={auth.privyAppId} loginMethods={auth.privy?.loginMethods}>
+        {auth.authenticated ? workspace : <WalletLogin appId={auth.privyAppId} loginMethods={auth.privy?.loginMethods}
+          sessionEnded={auth.sessionEnded} onDone={signedIn} />}
       </PrivyShell>
     </PrivyAccessBoundary>;
   }
   // Historical passphrase forms exist only in explicit OFFLINE recovery and test mode.
-  if (!auth.authenticated) return <Login setup={auth.setup} onDone={signedIn} />;
-  return <Shell onLogout={signedOut} />;
-}
-function PrivyOwnerApp({ auth, onSignIn, onSignOut, onRefresh }: {
-  auth: AuthState; onSignIn: () => void; onSignOut: () => Promise<void>; onRefresh: () => Promise<void>;
-}) {
-  if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} loginMethods={auth.privy.loginMethods}
-    sessionEnded={auth.sessionEnded} onDone={onSignIn} />;
-  const identity = auth.scope === 'wallet-only'
-    ? { sessionDeadline: auth.sessionDeadline, activeSessions: auth.activeSessions, refresh: onRefresh }
-    : undefined;
-  // Recreate the scoped tree on a scope change so runtime data and commands cannot carry across it.
-  return <Shell key={auth.scope ?? 'runtime'} onLogout={onSignOut} walletOwnerId={auth.walletOwnerId} identity={identity} />;
+  return auth.authenticated ? workspace : <Login setup={auth.setup} onDone={signedIn} />;
 }
 
 function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
