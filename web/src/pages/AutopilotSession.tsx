@@ -89,8 +89,8 @@ const MIND_CARDS: Record<Mind, { icon: 'bolt' | 'layers'; scope: string }> = {
   },
 };
 
-function usePreflight(mind: Mind, environment: Environment): PreflightView {
-  const { data, error, reload } = useApi<Preflight>(`/api/session/preflight?mind=${mind}&environment=${environment}`,
+function usePreflight(mind: Mind, environment: Environment, identityOnly: boolean): PreflightView {
+  const { data, error, reload } = useApi<Preflight>(identityOnly ? null : `/api/session/preflight?mind=${mind}&environment=${environment}`,
     { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
   const preflight = !error && data?.schemaVersion === 'mia.session.preflight.v1'
     && data.mind === mind && data.environment === environment ? data : null;
@@ -112,11 +112,11 @@ function mindReadiness({ preflight, error }: PreflightView) {
   };
 }
 
-function MindCard({ mind, selected, view, onSelect }: { mind: Mind; selected: boolean; view: PreflightView; onSelect: () => void }) {
+function MindCard({ mind, selected, view, onSelect, identityOnly }: { mind: Mind; selected: boolean; view: PreflightView; onSelect: () => void; identityOnly: boolean }) {
   const titleId = useId();
   const detailId = useId();
   const card = MIND_CARDS[mind];
-  const readiness = mindReadiness(view);
+  const readiness = identityOnly ? { label: 'Unavailable', tone: 'b-neutral', detail: 'This deployment has no BrainOS research feed.' } : mindReadiness(view);
   return <button type="button" className="mia-mind-card" data-mode={mind.toLowerCase()} aria-pressed={selected}
     aria-labelledby={titleId} aria-describedby={detailId} onClick={onSelect}>
     <span className="mia-mind-name">
@@ -129,10 +129,10 @@ function MindCard({ mind, selected, view, onSelect }: { mind: Mind; selected: bo
   </button>;
 }
 
-export function AutopilotSession({ mind, onMindChange }: { mind: Mind; onMindChange: (mind: Mind) => void }) {
+export function AutopilotSession({ mind, onMindChange, identityOnly = false }: { mind: Mind; onMindChange: (mind: Mind) => void; identityOnly?: boolean }) {
   const [environment, setEnvironment] = useState<Environment>('PAPER');
   const environmentDescription = useId();
-  const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment), DEEP: usePreflight('DEEP', environment) };
+  const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment, identityOnly), DEEP: usePreflight('DEEP', environment, identityOnly) };
   return <>
     <div className="card mia-session-panel">
       <div className="mia-environment">
@@ -145,14 +145,14 @@ export function AutopilotSession({ mind, onMindChange }: { mind: Mind; onMindCha
           </button>
         </div>
         <span id={environmentDescription} className="hint">
-          {environment === 'PAPER' ? 'Binance spot · Simulated funds' : <Link to="/qa">View Live readiness</Link>}
+          {environment === 'PAPER' ? 'Binance spot · Simulated funds' : <Link to={identityOnly ? '/settings#settings-guardian' : '/qa'}>View Live readiness</Link>}
         </span>
       </div>
-      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} />
+      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} identityOnly={identityOnly} />
     </div>
     <div className="mia-mind-cards" role="group" aria-label="Intelligence view">
       {(['FAST', 'DEEP'] as const).map((value) => <MindCard key={value} mind={value} selected={mind === value}
-        view={views[value]} onSelect={() => onMindChange(value)} />)}
+        view={views[value]} onSelect={() => onMindChange(value)} identityOnly={identityOnly} />)}
     </div>
   </>;
 }
@@ -217,7 +217,7 @@ function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry 
   </section>;
 }
 
-function SessionPreflight({ mind, environment, view }: { mind: Mind; environment: Environment; view: PreflightView }) {
+function SessionPreflight({ mind, environment, view, identityOnly }: { mind: Mind; environment: Environment; view: PreflightView; identityOnly: boolean }) {
   const headingId = useId();
   const reasonId = useId();
   const capitalHint = useId();
@@ -228,9 +228,9 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState('');
   const { preflight, error, reload } = view;
-  const paper = useApi<PaperSpotPreflight>(environment === 'PAPER' ? '/api/session/paper-spot' : null,
+  const paper = useApi<PaperSpotPreflight>(!identityOnly && environment === 'PAPER' ? '/api/session/paper-spot' : null,
     { topics: sessionTopics, every: 30_000, isolatePath: true, nonOverlapping: true });
-  const soak = useApi<PaperSoakTelemetry>(environment === 'PAPER' ? '/api/session/paper-soak' : null,
+  const soak = useApi<PaperSoakTelemetry>(!identityOnly && environment === 'PAPER' ? '/api/session/paper-soak' : null,
     { topics: ['bot', 'mode'], every: 30_000, isolatePath: true, nonOverlapping: true });
   const paperState = !paper.error && Array.isArray(paper.data?.checks) ? paper.data : null;
   const emergency = preflight?.state === 'EMERGENCY' || paperState?.state === 'EMERGENCY_KILL_SWITCH';
@@ -239,17 +239,18 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
     (check.status === 'BLOCKED' || check.status === 'UNVERIFIED') &&
     !(paperState.state === 'RUNNING' && check.id === 'session-lifecycle'));
   const title = emergency ? 'Emergency stop active' : environment === 'LIVE' ? 'Live execution locked' :
-    paperSessionLabel || (paper.error ? 'Readiness unavailable' : paperState?.canRun ? 'Ready to authorize' :
+    paperSessionLabel || (identityOnly ? 'Paper execution locked' : paper.error ? 'Readiness unavailable' : paperState?.canRun ? 'Ready to authorize' :
       paperBlocker ? 'Paper session blocked' : 'Checking readiness');
   const details = emergency ? 'New entries are blocked. Review position protection in the Risk Center.'
     : environment === 'LIVE' ? 'Real-money execution is locked.'
+    : identityOnly ? 'BrainOS is unavailable on this deployment. Session controls require the trading runtime.'
     : paper.error ? 'Paper session readiness is unavailable. Refresh checks to try again.'
     : paperState?.state === 'CLOSING_DRAINING_ENTRIES' ? 'New entries are blocked while MIA protects and reconciles open positions.'
     : paperBlocker?.detail ?? (paperState?.state === 'RUNNING'
       ? 'MIA is monitoring Binance spot markets and existing paper positions.'
       : 'Binance spot paper sessions use simulated funds.');
-  const canRun = paperState?.canRun === true;
-  const canClose = paperState?.canClose === true;
+  const canRun = !identityOnly && paperState?.canRun === true;
+  const canClose = !identityOnly && paperState?.canClose === true;
   const usesAuthenticator = authInfo.mode === 'privy';
   const maxCapital = paperState?.authorization?.maxCapital ?? 0;
   const capitalValue = Number(capital);
@@ -290,12 +291,14 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
           <Icon name="play" size={17} /> Run Session
         </button>
         <button type="button" disabled={!canClose || pending} aria-describedby={reasonId} onClick={() => void changeSession('close')}>Close Session</button>
-        <Link to="/risk" className="mia-panel-link"><Icon name="shield" size={17} /> Emergency controls</Link>
+        {identityOnly
+          ? <Link to="/settings#settings-guardian" className="mia-panel-link"><Icon name="shield" size={17} /> Guardian status</Link>
+          : <Link to="/risk" className="mia-panel-link"><Icon name="shield" size={17} /> Emergency controls</Link>}
       </div>
     </div>
-    {environment === 'PAPER' && paperState && <MandateSummary paper={paperState} />}
-    {environment === 'PAPER' && <PaperSoakSummary telemetry={soak.data} error={soak.error} />}
-    <details className="mia-session-checklist" open={error ? true : undefined}>
+    {!identityOnly && environment === 'PAPER' && paperState && <MandateSummary paper={paperState} />}
+    {!identityOnly && environment === 'PAPER' && <PaperSoakSummary telemetry={soak.data} error={soak.error} />}
+    {!identityOnly && <details className="mia-session-checklist" open={error ? true : undefined}>
       <summary>Session readiness checklist</summary>
       {paperState && <>
         <h3>Binance spot paper checks</h3>
@@ -323,8 +326,8 @@ function SessionPreflight({ mind, environment, view }: { mind: Mind; environment
         {environment === 'PAPER' && <Link to="/qa">Live Readiness</Link>}
         <button type="button" className="sm" onClick={() => void Promise.all([reload(), paper.reload(), soak.reload()])}>Refresh checks</button>
       </div>
-    </details>
-    {showStepUp && <Modal title="Authorize Binance spot paper session" onClose={dismissStepUp}>
+    </details>}
+    {!identityOnly && showStepUp && <Modal title="Authorize Binance spot paper session" onClose={dismissStepUp}>
       <form className="mia-mandate-form" onSubmit={(event) => {
         // Enter in a field never authorizes and never moves focus to the handle (a held key would then repeat on it).
         // Only the swipe control's own explicit paths authorize.

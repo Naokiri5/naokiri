@@ -40,7 +40,16 @@ export function connectStream() {
   es.addEventListener('resync', () => { streamState.lastEventAt = Date.now(); for (const t of TOPICS) handlers.forEach((h) => h(t, null)); });
 }
 export function disconnectStream() { es?.close(); es = null; streamState.connected = false; }
-export function useStream(fn: Handler) { const ref = useRef(fn); ref.current = fn; useEffect(() => { const h: Handler = (t, p) => ref.current(t, p); handlers.add(h); return () => { handlers.delete(h); }; }, []); }
+export function useStream(fn: Handler, enabled = true) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!enabled) return;
+    const handler: Handler = (topic, payload) => ref.current(topic, payload);
+    handlers.add(handler);
+    return () => { handlers.delete(handler); };
+  }, [enabled]);
+}
 
 /** A serial poll must recover from a stalled request rather than suppress all future refreshes. */
 const SERIAL_API_TIMEOUT_MS = 15_000;
@@ -124,7 +133,7 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
       timer.current = null;
       void load('auto');
     }, 600);
-  });
+  }, !!path && !!opts.topics?.length);
   return {
     data: opts.isolatePath && dataPath !== path ? null : data,
     error: opts.isolatePath && errorPath !== path ? null : error,

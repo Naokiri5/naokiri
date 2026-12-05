@@ -215,14 +215,15 @@ const autopilotSections = [
   { id: 'autopilot-session', label: 'Session' }, { id: 'autopilot-overview', label: 'Account' },
   { id: 'autopilot-research', label: 'Research & positions' }, { id: 'autopilot-advanced', label: 'Advanced' },
 ] as const;
+const identityAutopilotSections = autopilotSections.slice(0, -1);
 const portfolioSections = [
   { id: 'portfolio-overview', label: 'Overview' }, { id: 'portfolio-performance', label: 'Performance' },
   { id: 'portfolio-positions', label: 'Open positions' }, { id: 'portfolio-history', label: 'Closed positions' },
   { id: 'portfolio-wallets', label: 'External accounts' },
 ] as const;
 
-export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellState }) {
-  const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
+export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: boolean; shell: ShellState; identityOnly?: boolean }) {
+  const { data, error, reload } = useApi(identityOnly ? null : '/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
   const [pw, setPw] = useState('');
   const [mind, setMind] = useState<Mind>('FAST');
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
@@ -231,20 +232,23 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
   const unrealized = marksMissing ? null : a?.unrealizedPnl;
   const rows = error ? undefined : (data?.positions as ManagedPaperPosition[] | undefined)?.filter((position) => position.account === 'paper-bot');
 
-  return <Page title={legacy ? 'Bot Account' : 'Autopilot'} right={
+  return <Page title={legacy ? 'Bot Account' : 'Autopilot'} right={!identityOnly &&
     <Link className="mia-panel-link" to="/overview">Account overview <Icon name="arrow-up-right" size={15} /></Link>
   }>
     <ErrorLine e={error} />
-    <AutopilotSession mind={mind} onMindChange={setMind} />
-    <SectionIndex sections={autopilotSections} label="Autopilot sections" />
+    <AutopilotSession mind={mind} onMindChange={setMind} identityOnly={identityOnly} />
+    <SectionIndex sections={identityOnly ? identityAutopilotSections : autopilotSections} label="Autopilot sections" />
     <section id="autopilot-overview" tabIndex={-1} className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">
       <Stat k="Account Equity" v={fmt.usd(marksMissing ? null : a?.equity)}
         s={marksMissing ? 'Waiting for position prices' : a ? 'Available paper cash ' + fmt.usd(a.cash) : 'Paper account value'} />
       <Stat k="Active Positions" v={a?.openCount ?? '—'} s="Open paper holdings" />
       <Stat k="Today's P&L" v={fmt.usd(a?.realizedToday)} tone={pnlColor(a?.realizedToday)}
         s={a ? <>Realized today (UTC) · Unrealized {fmt.usd(unrealized)}</> : 'Closed trades and open holdings'} />
-      <RiskSummary shell={shell} command={command} />
+      {identityOnly ? <Stat k="Position protection" v="Unverified" /> : <RiskSummary shell={shell} command={command} />}
     </section>
+    {identityOnly ? <Card id="autopilot-research" title="Research & positions">
+      <Empty>Research and position data are unavailable on this deployment.</Empty>
+    </Card> : <>
     <ResearchWorkspace mind={mind} source={!data || error ? undefined : command ? 'command' : 'market'} paperPositions={rows}
       positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} activity={<AutopilotActivity />} />
     <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>
@@ -283,7 +287,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
     <div style={{ height: 14 }} />
     <Card title="Strategies" right={<Link to="/lab">Strategy Lab →</Link>} flush><table><thead><tr><th>Strategy</th><th>Status</th><th className="num">OOS trades</th><th className="num">OOS expectancy</th><th className="num">Paper trades</th><th className="num">Paper expectancy</th><th>Bot permission</th></tr></thead>
       <tbody>{(data?.strategies ?? []).map((st: any) => { const disabled = data?.status && (data as any).status && false; void disabled; return <tr key={st.id}><td><b>{st.name}</b> <span className="faint">v{st.version}</span></td><td><Badge v={st.status} /></td><td className="num">{st.stats?.trades ?? '—'}</td><td className="num">{st.stats ? `${st.stats.expectancyR.toFixed(3)}R` : '—'}</td><td className="num">{st.live?.trades ?? 0}</td><td className="num">{st.live ? `${st.live.expectancyR.toFixed(2)}R` : '—'}</td><td><StrategyToggle id={st.id} pw={pw} clearPassphrase={() => setPw('')} onChange={reload} /></td></tr>; })}</tbody></table></Card>
-    </details>
+    </details></>}
   </Page>;
 }
 /** Revoking reduces risk and needs no passphrase; re-enabling increases it and uses the step-up passphrase entered above. */
@@ -371,8 +375,8 @@ export function Risk() {
   </Page>;
 }
 
-export function Portfolio({ walletOwnerId }: { walletOwnerId?: string }) {
-  const { data, error, reload } = useApi('/api/portfolio', { topics: ['position'], every: 20_000 });
+export function Portfolio({ walletOwnerId, identityOnly = false }: { walletOwnerId?: string; identityOnly?: boolean }) {
+  const { data, error, reload } = useApi(identityOnly ? null : '/api/portfolio', { topics: ['position'], every: 20_000 });
   const a = data?.account;
   const { preferences, update } = useWorkspacePreferences();
   const range = preferences.equityRange;
@@ -392,27 +396,33 @@ export function Portfolio({ walletOwnerId }: { walletOwnerId?: string }) {
     <div id="portfolio-performance" tabIndex={-1} className="grid mia-portfolio-grid mia-dashboard-section">
       <Card title="Realized equity curve" right={<Link to="/history">Trading history</Link>}>
         <div className="mia-segment mia-equity-ranges" role="group" aria-label="Equity history range">
-          {EQUITY_RANGES.map(value => <button key={value} type="button" aria-pressed={range === value} onClick={() => update('equityRange', value)}>{value}</button>)}
+          {EQUITY_RANGES.map(value => <button key={value} type="button" aria-pressed={range === value} disabled={identityOnly} onClick={() => update('equityRange', value)}>{value}</button>)}
         </div>
         {curve.length > 1
           ? <Sparkline values={curve.map(point => point.equity)} height={152} color="var(--mia-lavender)" />
-          : <div className="mia-chart-empty mia-portfolio-empty"><Icon name="chart" size={24} /><strong>{error ? 'Equity data unavailable' : 'Not enough equity history'}</strong><span>Two or more recorded position closes are needed in this range.</span>{range !== 'ALL' && <button type="button" onClick={() => update('equityRange', 'ALL')}>Show all history</button>}</div>}
+          : <div className="mia-chart-empty mia-portfolio-empty"><Icon name="chart" size={24} /><strong>{identityOnly || error ? 'Equity data unavailable' : 'Not enough equity history'}</strong>
+            {!identityOnly && !error && <><span>Two or more recorded position closes are needed in this range.</span>{range !== 'ALL' && <button type="button" onClick={() => update('equityRange', 'ALL')}>Show all history</button>}</>}
+          </div>}
       </Card>
       <Card title="Asset exposure">
-        <AssetExposure positions={data?.open} equity={a?.equity} marksMissing={!!a?.marksMissing?.length} />
+        {identityOnly ? <Empty>Exposure data unavailable.</Empty> : <AssetExposure positions={data?.open} equity={a?.equity} marksMissing={!!a?.marksMissing?.length} />}
       </Card>
     </div>
     <div className="grid g4 mia-dashboard-section">
       <Stat k="Total return" v={a?.deposits ? fmt.pct((a.equity - a.deposits) / a.deposits * 100) : '—'} tone={pnlColor(a?.deposits ? a.equity - a.deposits : null)} />
       <Stat k="Drawdown" v={a ? fmt.num(a.drawdownPct) + '%' : '—'} />
       <Stat k="Open risk" v={a ? fmt.num(a.openRiskPct) + '%' : '—'} s={a ? fmt.usd(a.openRiskUsd) + ' at risk' : undefined} />
-      <Stat k="Reconciliation" v={<Badge v={data ? data.reconciliation.ok ? 'PASS' : 'FAIL' : 'Awaiting ledger'} />} s={data?.reconciliation.detail} />
+      <Stat k="Reconciliation" v={<Badge v={data ? data.reconciliation.ok ? 'PASS' : 'FAIL' : identityOnly ? 'Unavailable' : 'Awaiting ledger'} />} s={data?.reconciliation.detail} />
     </div>
-    <PositionsTable id="portfolio-positions" rows={data?.open ?? []} onChange={reload} />
+    {identityOnly ? <Card id="portfolio-positions" title="Open positions"><Empty>Position data unavailable.</Empty></Card>
+      : <PositionsTable id="portfolio-positions" rows={data?.open ?? []} onChange={reload} />}
     <div style={{ height: 14 }} />
     <Card id="portfolio-history" title="Closed positions" flush><div className="tablewrap"><table><thead><tr><th>Closed</th><th>Instrument</th><th>Strategy</th><th className="num">Entry</th><th className="num">Exit</th><th>Exit reason</th><th className="num">Fees</th><th className="num">Net PnL</th><th className="num">R</th></tr></thead>
-      <tbody>{(data?.closed ?? []).map((p: any) => <tr key={p.id}><td className="faint">{fmt.time(p.closed_at)}</td><td>{p.instrument.split(':')[2]}</td><td>{p.strategy}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.exit_price)}</td><td><Badge v={p.exit_reason} /></td><td className="num">{fmt.usd(p.fees)}</td><td className={`num ${p.realized_pnl < 0 ? 'down' : 'up'}`}>{fmt.usd(p.realized_pnl)}</td><td className="num">{(p.realized_pnl / p.planned_risk).toFixed(2)}</td></tr>)}</tbody></table>{!data?.closed.length && <Empty>No closed positions.</Empty>}</div></Card>
-    <div id="portfolio-wallets" tabIndex={-1} className="grid g2" style={{ marginTop: 14 }}><Card title="External wallets"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.wallets}</span></Card><Card title="Exchange accounts"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.exchanges}</span></Card></div>
+      <tbody>{(data?.closed ?? []).map((p: any) => <tr key={p.id}><td className="faint">{fmt.time(p.closed_at)}</td><td>{p.instrument.split(':')[2]}</td><td>{p.strategy}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.exit_price)}</td><td><Badge v={p.exit_reason} /></td><td className="num">{fmt.usd(p.fees)}</td><td className={`num ${p.realized_pnl < 0 ? 'down' : 'up'}`}>{fmt.usd(p.realized_pnl)}</td><td className="num">{(p.realized_pnl / p.planned_risk).toFixed(2)}</td></tr>)}</tbody></table>{!data?.closed.length && <Empty>{identityOnly ? 'History unavailable.' : 'No closed positions.'}</Empty>}</div></Card>
+    <div id="portfolio-wallets" tabIndex={-1} className="grid g2" style={{ marginTop: 14 }}>
+      <Card title="External wallets">{identityOnly ? <Link to="/wallet">View linked wallets</Link> : <><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.wallets}</span></>}</Card>
+      <Card title="Exchange accounts">{identityOnly ? <Empty>Exchange account data unavailable.</Empty> : <><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.exchanges}</span></>}</Card>
+    </div>
   </Page>;
 }
 

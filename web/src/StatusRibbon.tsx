@@ -5,16 +5,32 @@ import { deriveStatus, type RibbonModel, type ShellDto } from './status';
 
 export interface ShellState { data: ShellDto | null; requestedAt: number | null; error: string | null; reload: () => void }
 
+const identityStatus: RibbonModel = {
+  stale: false,
+  lastConfirmedAgo: null,
+  segments: [
+    { id: 'mode', label: 'Paper', value: 'PAPER LOCKED', tone: 'locked', detail: 'Paper execution is unavailable on this deployment.', to: '/autopilot' },
+    { id: 'live', label: 'Live', value: 'LOCKED', tone: 'locked', detail: 'Real-money execution is locked.', to: '/settings#settings-guardian' },
+    { id: 'data', label: 'BrainOS', value: 'UNAVAILABLE', tone: 'unknown', detail: 'Trading data and position protection telemetry are unavailable.', to: '/autopilot' },
+    { id: 'link', label: 'Owner', value: 'VERIFIED', tone: 'ok', detail: 'MIA verified the owner session.', to: '/security' },
+  ],
+};
+
 /** Ticks once a second inside the component that uses it, so ages advance without re-rendering the whole shell. */
-export function useRibbon(shell: ShellState): RibbonModel {
+export function useRibbon(shell: ShellState, identityOnly = false): RibbonModel {
   const [now, setNow] = useState(() => performance.now());
-  useEffect(() => { const t = window.setInterval(() => setNow(performance.now()), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    if (identityOnly) return;
+    const timer = window.setInterval(() => setNow(performance.now()), 1000);
+    return () => clearInterval(timer);
+  }, [identityOnly]);
+  if (identityOnly) return identityStatus;
   return deriveStatus({ shell: shell.data, requestedAt: shell.requestedAt, error: shell.error, streamConnected: streamState.connected, now });
 }
 
 /** Persistent header ribbon: mode, live lock, market data, engine, risk and server link. Each segment opens its source page. */
-export function StatusRibbon({ shell }: { shell: ShellState }) {
-  const nav = useNavigate(); const model = useRibbon(shell); const s = shell.data;
+export function StatusRibbon({ shell, identityOnly = false }: { shell: ShellState; identityOnly?: boolean }) {
+  const nav = useNavigate(); const model = useRibbon(shell, identityOnly); const s = shell.data;
   const modeCls = !s || model.stale ? 'UNKNOWN' : s.control?.emergency ? 'EMERGENCY' : s.control?.pausedNewOrders ? 'PAUSED' : s.mode === 'OBSERVE' ? 'READ-ONLY' : 'PAPER';
   return <div className="ribbon" role="group" aria-label="Autopilot status">
     {model.segments.map((g) => <button key={g.id} type="button" className={`seg t-${g.tone}`} data-seg={g.id} data-tone={g.tone} title={g.detail}

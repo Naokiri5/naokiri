@@ -61,19 +61,19 @@ function webglAvailable(): boolean {
  * the shell status, the paper session state and the event stream; it cannot submit orders, change risk settings or
  * touch wallets. Every monitor in the scene has an equivalent link below it for keyboard and screen-reader users.
  */
-export function TraderJoeStudio({ shell, chat }: { shell: ShellState; chat: 'idle' | 'composing' | 'waiting' }) {
-  const ribbon = useRibbon(shell); // also re-renders once a second, which expires event reactions on time
-  const session = useApi<{ state?: unknown }>('/api/session/paper-spot', { topics: ['bot', 'mode', 'risk', 'position'], every: 30_000 });
+export function TraderJoeStudio({ shell, chat, identityOnly = false }: { shell: ShellState; chat: 'idle' | 'composing' | 'waiting'; identityOnly?: boolean }) {
+  const ribbon = useRibbon(shell, identityOnly); // also expires runtime event reactions on time
+  const session = useApi<{ state?: unknown }>(identityOnly ? null : '/api/session/paper-spot', { topics: ['bot', 'mode', 'risk', 'position'], every: 30_000 });
   // Open protection incidents persist until data recovers, so Joe keeps the alert instead of only reacting to the event.
-  const incidents = useApi<{ status?: unknown }[]>('/api/risk/incidents', { topics: ['risk', 'position'], every: 60_000 });
+  const incidents = useApi<{ status?: unknown }[]>(identityOnly ? null : '/api/risk/incidents', { topics: ['risk', 'position'], every: 60_000 });
   const [lastEvent, setLastEvent] = useState<JoeEvent | null>(null);
   const [show3d, setShow3d] = useState(default3d);
   const { reducedMotion } = useWorkspacePreferences();
   const nav = useNavigate();
-  useStream((topic, payload) => { const e = joeEventFrom(topic, payload, Date.now()); if (e) setLastEvent(e); });
+  useStream((topic, payload) => { const e = joeEventFrom(topic, payload, Date.now()); if (e) setLastEvent(e); }, !identityOnly);
 
   const view = mapJoeState({
-    shell: shell.data, shellUnavailable: ribbon.stale || !!shell.error, streamConnected: streamState.connected,
+    shell: shell.data, shellUnavailable: identityOnly || ribbon.stale || !!shell.error, streamConnected: !identityOnly && streamState.connected,
     sessionState: !session.error && typeof session.data?.state === 'string' ? session.data.state : null,
     openIncidents: !incidents.error && Array.isArray(incidents.data) ? incidents.data.filter((i) => i?.status === 'OPEN').length : null,
     chat, lastEvent, now: Date.now(),

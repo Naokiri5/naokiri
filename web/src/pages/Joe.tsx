@@ -100,14 +100,16 @@ function Chat({ context, compact = false, onActivity }: { context?: string; comp
 
 const joeSections = [{ id: 'joe-conversation', label: 'Conversation' }, { id: 'joe-studio', label: 'Studio' }] as const;
 
-export function JoePage({ shell }: { shell: ShellState }) {
+export function JoePage({ shell, identityOnly = false }: { shell: ShellState; identityOnly?: boolean }) {
   const [activity, setActivity] = useState<ChatActivity>('idle');
   return <Page title="Trader Joe">
     <SectionIndex sections={joeSections} label="Trader Joe sections" />
     <div className="mia-joe-layout mia-joe-workspace">
-      <Card id="joe-conversation" className="mia-joe-conversation"><Chat onActivity={setActivity} /></Card>
+      <Card id="joe-conversation" className="mia-joe-conversation" title={identityOnly ? 'Conversation' : undefined}>
+        {identityOnly ? <p className="muted" role="status">Conversation unavailable.</p> : <Chat onActivity={setActivity} />}
+      </Card>
       <aside id="joe-studio" tabIndex={-1} aria-label="Trader Joe workspace context">
-        <TraderJoeStudio shell={shell} chat={activity} />
+        <TraderJoeStudio shell={shell} chat={activity} identityOnly={identityOnly} />
       </aside>
     </div>
   </Page>;

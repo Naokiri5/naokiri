@@ -4,6 +4,7 @@ import { api, fmt, useApi } from '../api';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Page, Stat, Tabs } from '../ui';
 import { StepUp } from './Trading';
 import { LatencyReliabilityCockpit } from '../components/LatencyReliabilityCockpit';
+import { SecurityCenter as PrivySecurityCenter } from '../privy/SecurityCenter';
 
 /** Asset Discovery — ranked lists from live feeds only. */
 export function Discover() {
@@ -50,7 +51,20 @@ export function Qhef() {
 }
 
 /** Security Center — live checks, sessions, auth events. Never shows secret values. */
-export function SecurityCenter() {
+export function SecurityCenter({ identity }: { identity?: {
+  ownerId?: string; sessionDeadline?: number; activeSessions?: number; onSessionsChanged: () => void;
+} } = {}) {
+  if (!identity) return <RuntimeSecurityCenter />;
+  const { ownerId, sessionDeadline, activeSessions, onSessionsChanged } = identity;
+  return <Page title="Security Center" sub="Owner identity, sign-in methods, and session permissions.">
+    {ownerId ? <PrivySecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: false }}
+      sessionRemainingMs={sessionDeadline === undefined ? undefined : Math.max(0, sessionDeadline - performance.now())}
+      activeSessions={Number.isSafeInteger(activeSessions) ? activeSessions : undefined} onSessionsChanged={onSessionsChanged} />
+      : <Card title="Session"><p className="muted">Linked accounts and session details appear on the canonical MIA domain.</p></Card>}
+  </Page>;
+}
+
+function RuntimeSecurityCenter() {
   const { data, error, reload } = useApi('/api/security'); const [pw, setPw] = useState(''); const [area, setArea] = useState('All');
   const areas = ['All', ...new Set<string>((data?.checks ?? []).map((c: any) => c.area))];
   const checks = (data?.checks ?? []).filter((c: any) => area === 'All' || c.area === area);
