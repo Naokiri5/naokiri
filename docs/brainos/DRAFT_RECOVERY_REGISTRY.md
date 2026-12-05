@@ -56,8 +56,8 @@ No PR is merged, closed or edited by this registry; closing and merging remain o
 
 | ID | Source | What to recover | Notes |
 |---|---|---|---|
-| R-01 | #113 | 30-minute re-entry cooldown after STOP/TRAIL_STOP exits in the risk gate, plus DITAS no-trade guard | Rebase onto #140's rewritten `risk/gate.ts`; trading-risk review |
-| R-02 | #110 | Regression test: stop with fresh ticker but stale depth must preserve the position | Test only |
+| R-01 | #113 | 30-minute re-entry cooldown after STOP/TRAIL_STOP exits, plus DITAS no-trade guard | **Mechanism already in the spine** (`stopLossCooldownMs` / `postExitCooldownMs` in `risk/gate.ts`, tested in `risk.test.ts`), but it defaults to off. Turning on a 30-minute default changes the owner-accepted risk policy, so it is an owner decision (§6). The DITAS no-trade guard stays unported |
+| R-02 | #110 | Regression test: stop with fresh ticker but stale depth must preserve the position | **Done in Wave 2** (`server/test/oms.test.ts`) |
 | R-03 | #14 | Ledger reconciliation inside backup verify | |
 | R-04 | #72 (replaces #64) | Read-only, account-scoped venue reconciliation evidence | |
 | R-05 | #34, #37, #27 | Authority-boundary, worker fault-injection and risk-gate sizing tests | Tests only |
@@ -120,13 +120,14 @@ owner to confirm still wanted: Telegram (#23/#24), Solana/Pump.fun (#46/#50/#52)
 
 1. **G0 runtime host and plan.** Everything from G1 on can only be rehearsed until this is chosen.
 2. **Merge #140** (large; review in slices) and close the PRs listed as superseded, duplicate or conflicting.
-3. Confirm the `lab/qualification.ts:18` drawdown envelope.
+3. Confirm the `lab/qualification.ts:18` drawdown envelope, and whether the accepted risk policy should set
+   `stopLossCooldownMs` (for example 30 minutes, as PR #113 proposed). It is currently off unless you set it.
 4. Disconnect legacy deploy checks that fail on older PRs: Cloudflare "Workers Builds: naokiri" and the old Vercel
    projects `naokiri` / `naokiri-server`.
 5. Decide which optional P2/P3 integrations in §3.3 are still wanted.
 
 ## 7. Next work (Wave 2, no owner decision needed)
 
-Re-port R-01 (re-entry cooldown) and R-02 (stale-depth stop test) onto the spine with regression tests, then R-10
+R-02 is done. Next: R-10
 (complete-window indicators) and R-11 (no look-ahead similarity). G1–G6 rehearsal work continues against the CI
 PostgreSQL 16 service until G0 is decided.

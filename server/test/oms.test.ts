@@ -729,6 +729,21 @@ describe('Order-book freshness and fill accounting', () => {
     expect(executeExit(pos.id, pos.qty, 'STALE_BOOK')).toBeNull();
     expect(openPositions()).toHaveLength(1);
   });
+  // Recovered from PR #110: a fresh ticker through the stop must not stand in for executable depth.
+  it('keeps the position when the ticker breaches the stop but the book is stale, then exits on a fresh book', () => {
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
+    const position = openPositions()[0];
+    market.deep.get(id)!.book!.ts = Date.now() - 10 * 60_000;
+    setTicker(last * 0.96);
+    monitorPositions();
+    expect(openPositions().map((p) => p.id)).toEqual([position.id]);
+    expect(reconcile().ok).toBe(true);
+
+    setBook(id, last * 0.96);
+    monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    expect(reconcile().ok).toBe(true);
+  });
   it.each([
     ['monitor.preTx', 'EXIT_STOP'],
     ['exit.preTx', 'EXIT_MANUAL_CLOSE'],
