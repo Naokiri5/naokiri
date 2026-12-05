@@ -79,7 +79,7 @@ describe('bounded lane tick', () => {
     vi.useRealTimers();
     // The timer-mode case starts lanes immediately. Finish them before a
     // shuffled successor replaces the database and attaches a bounded runner.
-    try { expect(await drainBot()).toBe(true); }
+    try { expect(await drainBot(5_000)).toBe(true); }
     finally { (config as any).offline = wasOffline; }
   });
 
@@ -211,8 +211,13 @@ describe('bounded lane tick', () => {
     let release!: () => void;
     hooks.books = () => new Promise<void>(resolve => { release = resolve; });
     const first = runBoundedTick(30_000);
-    await expect(runBoundedTick(30_000)).rejects.toThrow('BOUNDED_TICK_IN_FLIGHT');
-    release(); await first;
+    try { await expect(runBoundedTick(30_000)).rejects.toThrow('BOUNDED_TICK_IN_FLIGHT'); }
+    finally {
+      // The timer-mode startup below also refreshes books; hold only the bounded tick.
+      hooks.books = async () => {};
+      release();
+      await first;
+    }
     for (const budget of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, MAX_TICK_BUDGET_MS + 1])
       await expect(runBoundedTick(budget)).rejects.toThrow('INVALID_TICK_BUDGET');
     expect(() => startBot()).toThrow('BOUNDED_MODE_ACTIVE');
