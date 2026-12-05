@@ -811,3 +811,78 @@ No claim of quantum hardware, unreverse-engineerable software or guaranteed retu
 The CORTEX briefs are a responsibility map, not a second runtime. Reuse the existing PG16 rehearsal, NEXUS envelope, QCI coordinator and DITAS forecast/outcome records. PostgreSQL 18 / uuidv7, replacement schemas, a second replay ledger, and hot-path Monte Carlo are not adopted in this increment. The current F1/F2 and R1/R2 ownership and PAPER certification hold remain unchanged.
 
 This increment hardens `server/src/fabric/contracts.ts` at the actual shared PAPER fill producer and replay reader boundary (`server/src/exec/fillEvents.ts`): reject non-JSON descriptors and inherited shapes before schema parsing; compare the canonical raw and parsed envelope; preserve legacy optional undefined envelope fields and valid JSON hashes. Regression coverage: `server/test/fabric-contracts.test.ts`. No additional execution authority or new market feed; no claim of bit-exact full-runtime replay certification. CORTEX-02 grouping remains in QCI; CORTEX-03 memory belongs to DITAS; CORTEX-04 hypothesis scoring and CORTEX-05 calibration promotion are not activated pending foundation and prospective qualification. No database or release threshold changes.
+
+### CORTEX-02 / QCI perception evidence
+
+The owner-authenticated `GET /api/consensus/:id` includes `perception` alongside the existing record. The versioned frame uses the original QCI cutoff, intact v4 evidence and its hash-verified pre-QCI DITAS snapshot. It lists dependency groups, shared source IDs, opposing evidence, support discounts, mandatory failures, freshness and the frozen regime. Canonical weighted support and opposition come from QCI. Group counts describe the packets and carry no voting weight. The frame hash is stable under packet reordering and later market updates.
+
+`READY` describes the evidence at `frame.asOf`. `ABSTAIN` reports the observed blockers or unavailable evidence. Compaction, unsupported methods, inconsistent snapshot scope and malformed packets can make a frame unavailable. An unknown or high-volatility regime raises an advisory flag. An empirical out-of-distribution result is unavailable until a causal reference distribution qualifies.
+
+| Disposition | Existing owner and integration |
+|---|---|
+| Reuse | NEXUS canonical fill and replay boundary, frozen worker context, QCI aggregation and commit-receipt checks, DITAS snapshot verifier, regime classification, independent REFLEX, canonical decision and OMS, and the existing offline and PG16 verification. |
+| Extend | QCI's consensus detail with `mia.qci.perception.v1`. The projection validates recorded scope and times and exposes the evidence used by the original computation. `server/test/qci-perception.test.ts` runs in the existing P0 assertion inventory. |
+| Follow-on | CORTEX-03 outcome-linked recall is implemented below. Knowledge retrieval, CORTEX-04 calibrated hypotheses/metacognition, and further CORTEX-05 qualification retain their separate gates. Existing forecast, outcome and reflection components remain the owners. Full-runtime replay and prospective PAPER certification require separate evidence. |
+| Reject | A second consensus calculation, separate memory database, replay ledger, financial writer or scheduler. |
+
+The frame carries no authorization receipt. The canonical QCI commitment deadline, F1/F2 and R1/R2, PAPER qualification, REFLEX and the LIVE lock retain their existing owners and gates.
+
+### CORTEX-03 / automatic outcome-linked memory
+
+**Scope and baseline (2026-12-05).** Extend the related CORTEX PR #164 (`5348053`),
+stacked on NEXUS #161 (`ea9e9f2`). The ten uploaded `Untitled document (1–10).pdf`
+briefs are design inputs, not verified implementation or qualification evidence.
+The actual repository uses npm workspaces and existing Zod/Vitest versions; no
+package change, parallel `src/cortex`, PG18 schema or separate CI is needed.
+
+The existing scanner now captures bounded prior PAPER outcomes automatically in
+each new candidate's canonical DITAS snapshot before QCI. It uses the captured
+numerical fingerprint and only trades that had both closed **and been linked**
+by that snapshot's cutoff. The original decision reuses the snapshot. There is
+no per-candidate owner command, extra worker vote or new execution path.
+`bot.ts` already links closed trades and runs evidence/strategy-health checks
+on its background lane; eligible decisions still pass through the canonical
+decision, risk and PAPER OMS owners. This increment does not deploy that runtime.
+
+| Responsibility | Reuse / implementation | Evidence boundary |
+|---|---|---|
+| Observe and remember | `memory.ts` captures detached worker context; `fingerprint.ts` owns numerical comparison; `recall.ts` joins existing outcome/decision/snapshot/position rows. | Original strategy version, instrument, timeframe and regime must agree. No live market reads inside recall. |
+| Verify source memory | `memoryEvidence.ts` shares the unchanged canonical event-hash contract and snapshot verifier. Outcomes reuse `storedContentHash`. | Content hashes, immediate event predecessor, exact decision/event correspondence and canonical PAPER position references; not a privileged-database threat defense or full-chain certificate. |
+| Avoid hindsight | Require safe ordered capture/decision/open/close/link times and an earlier source fingerprint. | Closing before the cutoff is insufficient if linking occurred later. Legacy records without worker-context proof are excluded. |
+| Bound work and storage | At most 100 recent strategy candidates, 1 MiB of source payloads and ten compact episodes; per-record limits, explicit exclusion/truncation metadata. | Exact cohort filtering occurs within that window. Incomplete boundary timestamp groups are omitted, then candidates are stably ordered before budget/deduplication. No exhaustive nearest-neighbor claim or recursive snapshot embedding. |
+| Keep evidence stable | Store `mia.ditas.recall.v1` and its canonical digest inside the existing immutable snapshot. | Duplicate proposal keys, later outcomes, changed market caches and restart cannot refresh past recall. |
+| Explain the decision | Existing owner-only consensus perception exposes validated captured recall and explicit unavailable reasons. | No read-time recomputation, new auth provider, receipt, or independently authorizing endpoint. |
+| Interpret confidence | `READY` means at least one eligible episode; `INSUFFICIENT_EVIDENCE` and `ABSTAIN` describe unavailable memory. | Similarity is not win probability, statistical sufficiency, profitability or permission. No automatic model/strategy promotion. |
+
+#### Disposition of all ten briefs
+
+| Source | Useful requirement and canonical owner | Decision / remaining work |
+|---|---|---|
+| 1, pp.6–9,16–31 | Separate process quality from PnL; existing `ditas/reflect.ts`, calibration and `lab/overfitting.ts`. | Reuse factual immutable attribution. A one-trade Brier score does not establish calibration. The proposed sliced-return walk-forward/DSR calculation lacks frozen training/prediction manifests and independent trial evidence; do not certify it. |
+| 2, pp.4–27 | Independent REFLEX, latched recovery and monotone risk reduction; existing protection, lease and governor owners. | Preserve existing protection tests. Calling REFLEX first in one synchronous analytic loop does not provide independent scheduling. A public SHA256 reset digest is not owner authorization. |
+| 3, pp.1–49 | Deterministic orchestration, recall and replay. | Same implementation as brief 4 until this export truncates; no duplicate import. |
+| 4, pp.14–17,24–35 | Prior outcome recall and duplicate-safe learning; existing DITAS. | Implement bounded automatic recall. Reject arbitrary caller settlement/features and duplicate forecast append. Intent counts, constant compliance flags and same-input double runs do not certify actual persisted execution. |
+| 5, pp.9–17,24–55 | Exact accounting and transactional PAPER settlement; existing risk quantity, OMS, ledger and PostgreSQL rehearsal. | Reuse owners. Proposed zero-depth full exits, hardcoded authorization booleans, second `cortex.oms_*` tables and additional SHORT authority would weaken the current contract. F1/F2 are separate work. |
+| 6, pp.5–25 | Durable evidence and restart replay; existing DITAS, lane checkpoints and release evidence. | Separate OMS/evidence commits and an in-memory shadow pass are insufficient for persisted reconstruction. Do not add another session runner or call mode equality LIVE-lock certification. |
+| 7, pp.6–25,32–50 | Feed sequence/source-clock integrity and real-database tests. | Reuse actual Binance `U/u/pu` adapters and PG16 gate. Generic sequence+1, global heartbeat freshness and reconnect without generation ownership are unsafe substitutes. |
+| 8, pp.1–10 | Repeatable CI with distinct database evidence. | Add regressions to existing P0 inventory and workflow; keep locked npm workspace conventions. No parallel pnpm/Testcontainers/Docker pipeline. |
+| 9, pp.1–25 | Transitive authority audit. | Existing Oxc/ESTree audit already handles aliases/re-exports/loaders and no-authority fields. Extend existing security coverage for the new evidence module; no replacement AST framework. |
+| 10, pp.1–5 | Unified responsibility map and ordered implementation. | Map responsibilities to existing owners. Literal parallel runtime/schema instructions conflict with its no-duplication goal and repository architecture. No dependency downgrade or real-money authority. |
+
+#### Acceptance and remaining engineering backlog
+
+| Priority | Acceptance / next work | Status |
+|---|---|---|
+| P0 | Automatic scanner capture from actual PAPER outcomes; immutable decision reuse; strict cutoff, scope, hash, corruption and resource-limit tests. | Implemented; verification results recorded in the PR and handoff. |
+| P0 | Independent architecture/trading-risk/security review, full exact-revision gate, and compatibility with current #140. | Required before integration; old green CI does not qualify new changes. |
+| P0 | Complete F1/F2 single financial writer and paired replay, R1/R2 durable dispatch and independently scheduled protection. | Separate canonical owners; this increment supplies no hosted-runtime qualification. |
+| P1 | Source-verified prospective forecasts, exact cohorts, frozen training/model manifests, genuinely held-out purged/embargoed evaluation and reliable uncertainty. | Existing calibration/research owners; no calibrated production forecaster claimed. |
+| P1 | Persisted full-runtime reconstruction, interruption/recovery drills, qualified hosted Privy/session/data flow and prospective PAPER soak. | Unqualified until actual evidence exists. |
+| P2 | Broader semantic memory and adaptive hypothesis selection. | Extend existing knowledge/research owners only after evidence and performance review; no autonomous relaxation of risk or self-promotion. |
+
+**Rollback:** revert the CORTEX-03 code commit through the normal PR workflow.
+No migration, dependency, provider, secret or deployment configuration changed.
+Keep stored outcomes/snapshots and their hashes; older code can read the additive
+snapshot field without rewriting history. Never delete memory or reconstruct
+historical recall from current outcomes as a rollback technique. LIVE remains
+locked, and test fixtures do not establish trading accuracy or a profit guarantee.

@@ -14,6 +14,9 @@ import { fingerprint } from './fingerprint.js';
 import type { ChoiceShadowRound } from '../choice/arbitration.js';
 import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import type { DirectionForecast } from './directionForecast.js';
+import { memoryEventContentHash } from './memoryEvidence.js';
+import { recallPriorOutcomes } from './recall.js';
+export { readVerifiedWorkerContextSnapshot, verifyWorkerContextSnapshot } from './memoryEvidence.js';
 
 export type MemoryKind = 'NO_SIGNAL' | 'REJECTED' | 'PROPOSAL' | 'DECISION' | 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST';
 export interface MemoryEvent {
@@ -30,6 +33,11 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
   const d = market.deep.get(instrumentId), t = market.tickers.get(instrumentId);
   ctx = ctx ? detachWorkerContext(ctx) : undefined;
   const workerEvidence = ctx ? workerContextEvidence(ctx) : undefined;
+  const capturedFingerprint = ctx ? fingerprint(ctx, asOf) : null;
+  // The scanner reaches this before QCI. Freeze what was actually available at
+  // capture, once; decisions and owner reads reuse these same immutable bytes.
+  const recall = ctx && capturedFingerprint ? recallPriorOutcomes({ fingerprint: capturedFingerprint,
+    strategyId: ctx.candidate.strategyId, strategyVersion: ctx.candidate.strategyVersion, cutoffMs: asOf }) : null;
   return {
     schemaVersion: 'ditas.snapshot.v1', asOf, instrumentId, interval, regime: classifyRegime(d?.engines[interval].last ?? null).regime,
     ticker: t ? pick(t, 'instrumentId symbol base quote last bid ask changePct quoteVolume high low open trades providerTs receivedAt source') : null,
@@ -37,33 +45,15 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
     features: Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, feature(ctx ? ctx.f[iv] : d?.engines[iv].last)])),
     book: d?.book ? { ts: d.book.ts, bids: d.book.bids.slice(0, 100), asks: d.book.asks.slice(0, 100) } : null,
     cross: Object.fromEntries(Object.entries(d?.cross ?? {}).map(([venue, q]) => [venue, pick(q, 'price bid ask ts venue')])), quality: ctx?.quality ?? assessQuality(instrumentId, interval, asOf),
-    control: getControl(), fingerprint: ctx ? fingerprint(ctx, asOf) : null,
+    control: getControl(), fingerprint: capturedFingerprint, recall,
     context: ctx ? { breadth: ctx.breadth ?? null, frameQuality: ctx.frameQuality ?? null, btc1h: feature(ctx.btc1h), btc4h: feature(ctx.btc4h), ticker: ctx.ticker ? pick(ctx.ticker, 'last changePct quoteVolume trades high low') : null, safety: ctx.safety, impact: ctx.impact, news: ctx.news, prints: ctx.prints, corrToBtc: ctx.corrToBtc, feeRate: ctx.feeRate, intendedNotional: ctx.intendedNotional, strategyStats: ctx.strategyStats } : null,
     ...(workerEvidence ? { workerContextEvidence: workerEvidence, workerContextHash: sha256(canonical(workerEvidence)) } : {}),
     lineage: { intelligence: 'deterministic-workers', modelVersion: null, promptVersion: null, calibrationId: null, strategyVersions: STRATEGIES.map(s => ({ id: s.id, version: s.version })), note: 'No LLM prediction probability used by deterministic decision path.' },
   };
 }
 
-/** Verify the actual immutable snapshot bytes and the versioned worker-input projection.
- * Historical records without this projection remain readable, but are not a proof of new review. */
-export function verifyWorkerContextSnapshot(snapshotId: string, instrumentId: string, expectedHash: string): boolean {
-  try {
-    if (!/^snap_[a-f0-9]{64}$/.test(snapshotId) || !/^[a-f0-9]{64}$/.test(expectedHash)) return false;
-    const row = get<{ instrument: string; payload: string; hash: string }>(
-      'SELECT instrument,payload,hash FROM ditas_snapshots WHERE id=?', snapshotId);
-    if (!row || row.instrument !== instrumentId || row.hash !== sha256(row.payload) || snapshotId !== `snap_${row.hash}`) return false;
-    const payload = JSON.parse(row.payload);
-    const evidence = payload?.workerContextEvidence;
-    return payload?.instrumentId === instrumentId && payload?.workerContextHash === expectedHash &&
-      evidence?.schemaVersion === 'mia.worker-context.v1' && evidence.context?.candidate?.instrumentId === instrumentId &&
-      sha256(canonical(evidence)) === expectedHash;
-  } catch { return false; }
-}
-
 function eventRow(r: any): MemoryEvent { return { id: r.id, kind: r.kind, instrumentId: r.instrument, strategyId: r.strategy, decisionId: r.decision_id, createdAt: r.created_at, snapshotId: r.snapshot_id, parentEventId: r.parent_event_id, payload: P(r.payload), hash: r.hash }; }
-function hashEvent(r: any) {
-  return sha256(J([r.id, r.dedupe_key, r.created_at, r.kind, r.instrument, r.strategy, r.decision_id, r.snapshot_id, r.parent_event_id, r.payload, r.prev_hash]));
-}
+const hashEvent = memoryEventContentHash;
 
 export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST'>; instrumentId: string; strategyId?: string; interval?: Interval; dedupeKey: string; reason: string; candidate?: Candidate; ctx?: WorkerContext; report?: DecisionReport; snapshotId?: string }) {
   return atomic(() => {
