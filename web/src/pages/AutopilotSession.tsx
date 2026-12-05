@@ -195,7 +195,8 @@ function mindReadiness({ preflight, error }: PreflightView) {
   const research = preflight.checks.find((check) => check.id === 'market-data')?.status === 'PASS';
   return {
     label: research ? 'Research only · Observed' : 'Research only · Awaiting evidence', tone: 'b-neutral',
-    detail: research ? 'The last server check observed market data. This view is for research.' : 'Awaiting a fresh market observation.',
+    detail: research ? 'The last server check observed market data. Execution is not certified.'
+      : 'Awaiting a fresh market observation. Execution is not certified.',
   };
 }
 
