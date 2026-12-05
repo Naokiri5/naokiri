@@ -76,7 +76,7 @@ function Chat({ context, compact = false, onActivity }: { context?: string; comp
       setTools(response?.toolsUsed ?? []);
       if (response) setDirectReply({ question, answer: response.reply, receivedAt: performance.now() });
       else setSendError('Joe’s reply could not be read. Refresh the conversation for the recorded response.');
-      await reload();
+      void reload();
     } catch (cause) {
       if (request.signal.aborted) return;
       setMessage(question);
@@ -102,7 +102,7 @@ function Chat({ context, compact = false, onActivity }: { context?: string; comp
         <span className="mia-chat-author">{item.role === 'assistant' ? 'Joe' : 'You'} <time dateTime={new Date(item.ts).toISOString()} title={fmt.time(item.ts)}>{new Date(item.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></span>
         {item.content}
       </div>)}
-      {!pending && latestReply && <>
+      {latestReply && <>
         <div className="msg user"><span className="mia-chat-author">You</span>{latestReply.question}</div>
         <div className="msg assistant"><span className="mia-chat-author">Joe · Latest reply</span>{latestReply.answer}</div>
       </>}

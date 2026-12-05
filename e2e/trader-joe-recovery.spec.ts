@@ -30,26 +30,53 @@ test('a failed Trader Joe scene chunk keeps the still, workspace links, and chat
 });
 
 test('a malformed conversation can recover locally while Joe still answers', async ({ page }) => {
+  const reply = 'Paper account evidence is available.';
+  const releaseHistory = Promise.withResolvers<void>();
+  let sent = false;
+  let postSendReadHeld = false;
   let historyAvailable = false;
-  await page.route('**/api/joe', (route) => {
+  await page.route('**/api/joe', async (route) => {
     if (route.request().method() === 'POST') {
-      return route.fulfill({ json: { reply: 'Paper account evidence is available.', mode: 'COMMAND', toolsUsed: [] } });
+      sent = true;
+      return route.fulfill({ json: { reply, mode: 'COMMAND', toolsUsed: [] } });
+    }
+    if (sent && !postSendReadHeld) {
+      postSendReadHeld = true;
+      await releaseHistory.promise;
     }
     return route.fulfill({ json: { llm: false, model: 'fixture', history: historyAvailable ? [
       { id: 1, ts: 1_800_000_000_000, role: 'assistant', content: 'Verified recorded history.' },
+      { id: 2, ts: 1_800_000_000_010, role: 'user', content: 'portfolio' },
+      { id: 3, ts: 1_800_000_000_020, role: 'assistant', content: reply },
     ] : { invalid: true } } });
   });
   await page.goto('/trader-joe');
   await expect(page.getByRole('alert').filter({ hasText: 'Conversation history could not be verified.' })).toBeVisible();
   const input = page.getByRole('textbox', { name: 'Message' });
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  const refresh = page.getByRole('button', { name: 'Refresh conversation' });
   await input.fill('portfolio');
-  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await send.click();
   const conversation = page.getByRole('log', { name: 'Trader Joe conversation' });
-  await expect(conversation.getByText('Paper account evidence is available.')).toBeVisible();
+  try {
+    await expect.poll(() => postSendReadHeld).toBe(true);
+    await expect(refresh).toBeDisabled();
+    await expect(conversation.getByText(reply)).toBeVisible();
+    await expect(input).toBeEditable();
+    await input.fill('risk');
+    await expect(send).toBeEnabled();
+  } finally {
+    releaseHistory.resolve();
+  }
+
+  await expect(refresh).toBeEnabled();
   historyAvailable = true;
-  await page.getByRole('button', { name: 'Refresh conversation' }).click();
+  await refresh.click();
   await expect(conversation.getByText('Verified recorded history.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Refresh conversation' })).toHaveCount(0);
+  await expect(conversation.getByText(reply)).toHaveCount(1);
+  await expect(conversation.getByText('Joe · Latest reply')).toHaveCount(0);
+  await expect(input).toHaveValue('risk');
+  await expect(refresh).toHaveCount(0);
 });
 
 test('Joe expires canonical protection independently of the closing session', async ({ page }) => {
