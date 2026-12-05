@@ -120,6 +120,13 @@ Claude retains the runner, financial writer, and hosted scheduling packages. A p
 with free database locks establishes transport progress. Process isolation, contention deadlines,
 fresh executable liquidity, and hosted protection remain release requirements.
 
+**Roadmap #7, #45 and #96 (Codex V1, #169):** a PostgreSQL 16 rehearsal now sends a
+triggered PAPER stop through the existing protection-only dispatch and canonical exit
+settlement while book refresh is parked. It verifies one protective fill, exact ledger
+effects, stop cancellation and reconciliation before releasing the combined tick. The
+test uses synthetic executable book data and isolated connections. Hosted market
+ingestion, protection deadlines and the canonical writer cutover remain release gates.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |

@@ -4,15 +4,25 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { freshDb } from './helpers.js';
+import { freshDb, setBook } from './helpers.js';
+import { readPaperExitState, stagePaperExitFixture } from './postgresExitFixture.js';
 import { closeDb, getDb } from '../src/db/db.js';
+import { PostgresExitSettlement, type PostgresExitRequest } from '../src/exec/postgresSettlement.js';
+import { validateEvent } from '../src/fabric/contracts.js';
+import { stepExit, type ExitState } from '../src/lab/exits.js';
+import { bookFreshForExecution, walkBook } from '../src/market/quality.js';
+import { market } from '../src/market/store.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
-import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { postgresClock, PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresLaneCheckpoints, type LaneCadences } from '../src/ops/postgresLaneCheckpoint.js';
 import { BRAINOS_LANES, type BrainosLane, type LaneClaim } from '../src/ops/laneCheckpointContract.js';
 import { runDurableLaneTick, runDurableProtectionPass, type DurableLaneExecutors } from '../src/ops/postgresLaneTick.js';
+import { PAPER_ACCOUNT } from '../src/portfolio/accountIdentity.js';
+import { toUnits } from '../src/portfolio/money.js';
+import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
+import { DEFAULT_POLICY } from '../src/risk/policy.js';
 
 /** Same isolated loopback-only guard as postgres-distributed.test.ts; never a remote or production DSN. */
 const configured = process.env.MIA_TEST_POSTGRES_URL;
@@ -143,6 +153,112 @@ describe.skipIf(!configured)('durable PostgreSQL lane tick (two independent conn
     expect(report.lanes.find(lane => lane.lane === 'scan')).toMatchObject({ status: 'SKIPPED', reason: 'protection_not_completed' });
     expect(combinedRuns).toEqual([]);
     expect(await leasesA.release(fence)).toBe(true);
+  });
+
+  it('settles a PAPER stop while the combined tick waits for books', async () => {
+    const target = 'mia_rehearsal_stop_' + randomUUID().replace(/-/g, '').slice(0, 20);
+    const dir = mkdtempSync(join(tmpdir(), 'mia-protection-stop-'));
+    try {
+      const { inst, position } = await stagePaperExitFixture(a, target, dir);
+      const mainSession = new PostgresRehearsalSession(a, target);
+      const protectionSession = new PostgresRehearsalSession(b, target);
+      const mainCheckpoints = new PostgresLaneCheckpoints(mainSession);
+      const protectionCheckpoints = new PostgresLaneCheckpoints(protectionSession);
+      const settlement = new PostgresExitSettlement(protectionSession);
+      const leases = new PostgresLeases(mainSession);
+      const fence = (await leases.acquireOrRenew('engine', 'parked-book-protection', 60_000))!;
+      const before = await readPaperExitState(a, target);
+      const activeStopId = `stop-${position.id}`;
+      expect(before.positions).toMatchObject([{ id: position.id, account: PAPER_ACCOUNT, status: 'OPEN', qty: position.qty }]);
+      expect(before.orders.find(order => order.client_order_id === activeStopId)).toMatchObject({
+        purpose: 'PROTECTIVE_STOP', status: 'ACTIVE', qty: position.qty, stop_price: position.stop_price,
+      });
+
+      const observedAt = await postgresClock(a);
+      setBook(inst.id, position.stop_price * 0.99, observedAt);
+      const book = structuredClone(market.deep.get(inst.id)?.book);
+      const depth = walkBook(book, 'sell', position.qty);
+      if (!book || !bookFreshForExecution(book, observedAt) || !depth?.filledFully) throw new Error('Expected executable fixture book');
+      const bid = book.bids[0][0];
+      expect(bid).toBeLessThan(position.stop_price);
+
+      const books = deferred();
+      const parked = deferred();
+      let mainEntries = 0;
+      const main = runDurableLaneTick({ checkpoints: mainCheckpoints, fence, cadences: SLOW, budgetMs: 10_000, executors: {
+        positionBooks: async () => { parked.resolve(); await books.promise; },
+        ticker: async () => { mainEntries++; },
+        scan: async () => { mainEntries++; },
+      } });
+      try {
+        await Promise.race([parked.promise, main.then(() => { throw new Error('Combined tick did not reach its book gate'); })]);
+        const requests: PostgresExitRequest[] = [];
+        const executor = async (claim: LaneClaim) => {
+          const metadata = JSON.parse(position.targets) as Pick<ExitState, 'qtyInit' | 'targets' | 'trailAfterR'> & { lastPx?: number };
+          const state: ExitState = { ...metadata, entry: position.entry_price, stop: position.stop_price,
+            initialStop: position.initial_stop, qtyLeft: position.qty, barsHeld: 0, maxHoldBars: Infinity, mfe: position.mfe, mae: position.mae };
+          const last = metadata.lastPx ?? position.entry_price;
+          const exits = stepExit(state, { o: last, h: Math.max(last, bid), l: Math.min(last, bid), c: bid }, 0, false);
+          const [exit] = exits;
+          if (exits.length !== 1 || exit.reason !== 'STOP' || exit.qty !== position.qty) throw new Error('Expected the full position stop');
+          const request: PostgresExitRequest = {
+            positionId: position.id, expectedQty: position.qty, wantQty: exit.qty, reason: exit.reason,
+            feeRate: DEFAULT_POLICY.feeRate, fence: claim.fence, lot: { stepSize: inst.stepSize, minQty: inst.minQty },
+            at: await postgresClock(b),
+            priceExit(qty, _stopFillBufferPct, dbNow, consumedQty) {
+              // Check the same book at the locked database clock. This fixture has one exit and consumes no earlier depth.
+              const fill = consumedQty === 0 && bookFreshForExecution(book, dbNow) ? walkBook(book, 'sell', qty) : null;
+              return fill?.filledFully ? { price: fill.avgPrice, impactBps: fill.impactBps, basis: 'BOOK' } : null;
+            },
+          };
+          requests.push(request);
+          const result = await settlement.settle(request);
+          if (!result?.closed) throw new Error('Expected the BOOK-backed PAPER stop to settle');
+        };
+        const runProtection = () => runDurableProtectionPass({ checkpoints: protectionCheckpoints, fence, cadences: SLOW, executor });
+        expect(await runProtection()).toMatchObject({ lane: 'protection', status: 'COMPLETED', attempt: 1 });
+        expect(await a(`SELECT lane,state FROM "${target}".brainos_lane_checkpoints ORDER BY lane`)).toEqual([
+          { lane: 'positionBooks', state: 'RUNNING' }, { lane: 'protection', state: 'COMPLETED' },
+        ]);
+
+        const after = await readPaperExitState(a, target);
+        const exitOrder = after.orders.find(order => order.client_order_id === `exit-${position.id}-1`)!;
+        const principal = position.qty * depth.avgPrice;
+        const fee = principal * DEFAULT_POLICY.feeRate;
+        expect(after.orders).toHaveLength(before.orders.length + 1);
+        expect(exitOrder).toMatchObject({ account: PAPER_ACCOUNT, side: 'SELL', purpose: 'EXIT_STOP', status: 'FILLED', filled_qty: position.qty });
+        expect(after.orders.find(order => order.client_order_id === activeStopId)).toMatchObject({ status: 'CANCELLED' });
+        expect(after.positions).toMatchObject([{ id: position.id, status: 'CLOSED', qty: 0, exit_reason: 'STOP', exit_price: depth.avgPrice }]);
+        expect(after.fills).toHaveLength(before.fills.length + 1);
+        const fills = after.fills.filter(fill => fill.order_id === exitOrder.id);
+        expect(fills).toMatchObject([{ qty: position.qty, price: depth.avgPrice, fee }]);
+        expect(after.ledger).toHaveLength(before.ledger.length + 2);
+        expect(after.ledger.filter(row => row.ref === exitOrder.id).map(row => [row.kind, String(row.amount_units)]).sort()).toEqual([
+          ['FEE', String(toUnits(-fee))], ['SELL', String(toUnits(principal))],
+        ]);
+        expect(after.cash - before.cash).toBe(BigInt(toUnits(principal)) + BigInt(toUnits(-fee)));
+        const fillEvent = after.audit.at(-1)!;
+        expect(after.audit).toHaveLength(before.audit.length + 1);
+        expect(fillEvent).toMatchObject({ actor: 'oms', action: 'fill.recorded.v1' });
+        expect(validateEvent(JSON.parse(String(fillEvent.detail)))).toMatchObject({ ok: true, event: {
+          eventId: fills[0].id, causationId: exitOrder.id, instrumentId: inst.id, payload: { side: 'SELL', closed: true, positionId: position.id, qty: position.qty },
+        } });
+        expect(await new PostgresPaperReconciliation(mainSession).check()).toMatchObject({
+          ok: true, unresolvedOrders: 0, missingProtection: 0, fillEvidenceMismatches: 0, auditIntact: true,
+        });
+
+        expect(await runProtection()).toMatchObject({ status: 'SKIPPED', reason: 'not_due' });
+        expect(requests).toHaveLength(1);
+        expect(await settlement.settle(requests[0])).toBeNull();
+        expect(await readPaperExitState(a, target)).toEqual(after);
+      } finally { books.resolve(); await main; }
+      expect((await main).lanes.find(lane => lane.lane === 'scan')).toMatchObject({ status: 'SKIPPED', reason: 'protection_not_completed' });
+      expect(mainEntries).toBe(0);
+      expect(await leases.release(fence)).toBe(true);
+    } finally {
+      try { await a(`DROP SCHEMA IF EXISTS "${target}" CASCADE`); }
+      finally { closeDb(); market.reset(); rmSync(dir, { recursive: true, force: true }); }
+    }
   });
 
   it('refuses stale protection completion after takeover', async () => {

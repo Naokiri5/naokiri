@@ -20,6 +20,7 @@ const distributedCases = [
 const laneCases = [
   'runs protection before any entry lane and persists completed checkpoints',
   'completes protection while the combined tick waits for books',
+  'settles a PAPER stop while the combined tick waits for books',
   'refuses stale protection completion after takeover',
   'quarantines an unconfirmed protection claim without execution',
   'skips entry lanes, without scheduling them, when protection fails',
