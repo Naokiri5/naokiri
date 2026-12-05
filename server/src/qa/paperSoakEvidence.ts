@@ -26,6 +26,17 @@ export interface PaperSoakAuditRow {
   detail: string | null; prev_hash: string | null; hash: string;
 }
 const positiveInteger = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+
+/** Evidence belongs to the authorized interval, with the expiry excluded. */
+export function paperSoakIncludes(at: number, startedAt: number, expiresAt: number): boolean {
+  return positiveInteger(at) && positiveInteger(startedAt) && positiveInteger(expiresAt) && startedAt <= at && at < expiresAt;
+}
+
+/** Even the earliest possible final sample must fit before expiry. */
+export function canFitPaperSoak(startedAt: number, expiresAt: number): boolean {
+  return paperSoakIncludes(startedAt + PAPER_SOAK_MS, startedAt, expiresAt);
+}
+
 const OBSERVATION_FIELDS = [
   'revision', 'sessionVersion', 'sessionStartedAt', 'mandateExpiresAt', 'leaseEpoch',
   'integrityCheckedAt', 'protectionAttempt', 'protectionFinishedAt', 'protectionMaxAgeMs', 'healthy',
@@ -67,9 +78,9 @@ export function evaluatePaperSoak(rows: readonly PaperSoakAuditRow[], expectedRe
     let p: PaperSoakObservation;
     try { p = parseObservation(row.detail); } catch { return fail('malformed soak audit observation'); }
     if (p.sessionVersion !== sessionVersion) continue;
-    if (row.actor !== PAPER_SOAK_ACTOR || !positiveInteger(row.ts) || row.ts > now ||
+    if (row.actor !== PAPER_SOAK_ACTOR || row.ts > now ||
         p.revision !== expectedRevision || !p.healthy ||
-        row.ts < p.sessionStartedAt || row.ts >= p.mandateExpiresAt ||
+        !paperSoakIncludes(row.ts, p.sessionStartedAt, p.mandateExpiresAt) ||
         p.integrityCheckedAt < p.sessionStartedAt || p.integrityCheckedAt > row.ts ||
         row.ts - p.integrityCheckedAt > MAX_INTEGRITY_SAMPLE_AGE_MS ||
         p.protectionAttempt === null || p.protectionFinishedAt === null ||

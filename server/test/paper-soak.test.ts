@@ -112,8 +112,8 @@ describe('fenced PAPER soak observation writer', () => {
   afterEach(() => {
     market.reset(); vi.unstubAllEnvs(); config.offline = offline; vi.useRealTimers(); closeDb(); rmSync(dir, { recursive: true, force: true });
   });
-  function start(recordAuthorization = true) {
-    const fence = acquireOrRenewLease('engine', 'soak-leader', 60_000)!;
+  function start(recordAuthorization = true, leaseTtlMs = 60_000) {
+    const fence = acquireOrRenewLease('engine', 'soak-leader', leaseTtlMs)!;
     vi.setSystemTime(START); seedProtectionCheckpoint(fence);
     storeIntegrityResult({ ok: true, checks: [] }, 'takeover', START, fence);
     (recordAuthorization ? authorizePaperSpotSession : openPaperSpotSession)(
@@ -139,6 +139,16 @@ describe('fenced PAPER soak observation writer', () => {
     expect(JSON.parse(samples()[0].detail!).healthy).toBe(false);
     expect(evaluatePaperSoak(rows(), SHA, 1, START).observationWindowComplete).toBe(false);
   });
+  it('records an unhealthy observation on the last millisecond inside the mandate', () => {
+    const fence = start(true, EXPIRES - START + 60_000);
+    const lastAdmittedAt = EXPIRES - 1;
+    vi.setSystemTime(lastAdmittedAt);
+    storeIntegrityResult({ ok: true, checks: [] }, 'runtime', lastAdmittedAt, fence);
+    expect(recordPaperSoakObservation(fence, engine)).toBe(true);
+    expect(samples()).toHaveLength(1);
+    expect(samples()[0].ts).toBe(lastAdmittedAt);
+    expect(parseObservation(samples()[0].detail)).toMatchObject({ mandateExpiresAt: EXPIRES, healthy: false });
+  });
   function stage() {
     const key = Buffer.alloc(32, 7), evidence = Buffer.alloc(32, 8);
     const backup = createBackup({ dir, key });
@@ -152,11 +162,12 @@ describe('fenced PAPER soak observation writer', () => {
       { cwd:REPO_ROOT, encoding:'utf8', env:{PATH:process.env.PATH, MIA_OFFLINE:'1', MIA_AUTH_MODE:'passphrase'}, timeout:15_000 });
   }
   // These are synthetic time fixtures in a real isolated SQLite database, not an actual 14-day run.
-  function seedCompleteFixture(options: { recordAuthorization?: boolean; recordedLeaseEpoch?: number } = {}) {
-    const fence = start(options.recordAuthorization);
+  function seedCompleteFixture(options: { recordAuthorization?: boolean; recordedLeaseEpoch?: number; leaseTtlMs?: number } = {}) {
+    const fence = start(options.recordAuthorization, options.leaseTtlMs);
     tx(() => { for (const { ts, detail } of observations())
       audit(PAPER_SOAK_ACTOR, PAPER_SOAK_ACTION, { ...detail, leaseEpoch: options.recordedLeaseEpoch ?? fence.epoch }, ts); });
     vi.setSystemTime(END);
+    return fence;
   }
   it('audits a staged encrypted backup without opening or modifying the active database', () => {
     const fence = start();
@@ -187,6 +198,23 @@ describe('fenced PAPER soak observation writer', () => {
       decisionReplay:'NOT_CERTIFIED', fullRunLatency:'NOT_CERTIFIED', externalFaultDrills:'NOT_CERTIFIED',
       mandateMatched:true, paperControl:true, snapshotIntegrity:{ok:true, unresolvedOrders:0, missingProtection:0}, failureReasons:[]});
     expect(readFileSync(join(staged, 'mia.db'))).toEqual(before);
+  });
+  it('preserves a completed staged report when the runtime has not drained an expired mandate', () => {
+    const fence = seedCompleteFixture({ leaseTtlMs: EXPIRES - START + 60_000 });
+    const sampled = samples();
+    const written = [EXPIRES, EXPIRES + 1].map(at => {
+      vi.setSystemTime(at);
+      storeIntegrityResult({ ok: true, checks: [] }, 'runtime', at, fence);
+      return recordPaperSoakObservation(fence, engine);
+    });
+    expect(all('SELECT state FROM brainos_sessions')).toEqual([{ state: 'RUNNING' }]);
+
+    const staged = verifyStage(stage());
+    expect(staged.status, staged.stdout).toBe(0);
+    expect(written).toEqual([false, false]);
+    expect(samples()).toEqual(sampled);
+    expect(JSON.parse(staged.stdout)).toMatchObject({ observationWindowComplete: true, evidenceAccepted: true,
+      samples: sampled.length, lastAt: END, certified: false, liveAllowed: false });
   });
   function settledSessionTrade(linkOutcome = true) {
     const fence = start();

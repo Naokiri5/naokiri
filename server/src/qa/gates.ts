@@ -130,6 +130,7 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   ...[
     'reports an actual persisted sample without writing state or claiming operating-time or settlement qualification',
     'does not invent progress for disabled recording, no session, a short mandate or missing samples',
+    'refuses a mandate that expires exactly at the earliest possible complete observation',
     'distinguishes stale and unhealthy samples from recent healthy observations',
     'denies samples from a different revision, future clock, lost lease or altered persisted JSON bytes',
     'bounds audit tail lookup rather than claiming the old sample is recent or scanning full history',
@@ -179,6 +180,7 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   ...[
     'appends exactly one fenced observation from an actual authorized PAPER session without financial writes',
     'records unhealthy protection rather than fabricating a healthy sample',
+    'records an unhealthy observation on the last millisecond inside the mandate',
     'audits a staged encrypted backup without opening or modifying the active database',
     'emits a bit-for-bit reproducible non-authorizing manifest from the same complete synthetic snapshot',
     'rejects final ledger drift and unresolved orders despite a complete sampled window',
@@ -192,6 +194,7 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'never records an offline, unlabeled, or lost-fence sample',
     'rejects a closed or replaced session during the sampled window even when PAPER mode is restored',
     'permits a session transition after the completed historical sample, without certifying LIVE',
+    'preserves a completed staged report when the runtime has not drained an expired mandate',
     'counts one session-linked closed lifecycle despite multiple partial exit fills and verifies exact settlement',
     'excludes BUY evidence with a different policy version from the closed-trade cohort',
     'excludes BUY evidence with no policy version from the closed-trade cohort',

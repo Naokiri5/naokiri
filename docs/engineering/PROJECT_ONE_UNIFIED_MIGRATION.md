@@ -167,6 +167,12 @@ Trader Joe and Academy share an optional Anthropic request admission cap in the 
 persistent SQLite settings store. Binance spot kline decoding sends malformed source values
 through the canonical market integrity veto. See [Provider usage and candle integrity](BRAINOS_SPEC_TRACEABILITY.md#provider-usage-and-candle-integrity).
 
+**PAPER observation mandate boundary (Codex, extending #161 from `d3b299c`):** the existing
+collector, owner telemetry and staged verifier apply the same observation interval. Expired
+mandates stop contributing samples even if the runtime is still draining. In-window unhealthy
+samples remain visible. The regression exercises a completed encrypted snapshot through the
+existing verifier. See [PAPER observation mandate boundary](BRAINOS_SPEC_TRACEABILITY.md#paper-observation-mandate-boundary).
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

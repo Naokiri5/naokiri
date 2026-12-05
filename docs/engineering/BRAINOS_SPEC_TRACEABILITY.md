@@ -932,3 +932,17 @@ candle. The source checks preserve book-based position protection and the existi
 Rollback the affected source commit with a normal revert. Keep the stored budget and market,
 order and financial records. The provider changes leave the existing PAPER/TESTNET readiness and LIVE
 release checks in place.
+
+#### PAPER observation mandate boundary
+
+A PAPER observation must occur at or after the authorized start and strictly before expiry.
+The collector previously allowed out-of-window rows while the durable session still showed
+`RUNNING`. The staged verifier correctly rejected those rows and could invalidate an earlier
+complete sample window. The collector, owner telemetry and staged verifier now share the
+same interval check. The collector still records unhealthy observations inside that interval.
+
+For a 336-hour sampled window, the final eligible sample must occur at least 336 hours
+after the first and before expiry. A mandate of exactly 336 hours cannot meet both conditions.
+The existing 336-hour and 50-closed-trade targets still apply. A synthetic staged backup
+exercises collection at and after expiry and verifies that the earlier sampled window remains
+accepted. Continuous operation and independent position protection require separate evidence.
