@@ -3,7 +3,8 @@ import { PrivyProvider, useLogin, usePrivy } from '@privy-io/react-auth';
 import { toSolanaWalletConnectors } from '@privy-io/react-auth/solana';
 import { api, ApiError } from '../api';
 import { WalletAccess } from './WalletAccess';
-import { requestPrivySignIn, takePrivySignIn, cancelPrivySignIn, requirePrivyLogout, completePrivyLogout, privyLogoutPending } from './browserSession';
+import { requestPrivySignIn, takePrivySignIn, canExchangePrivySignIn, cancelPrivySignIn, requirePrivyLogout,
+  completePrivyLogout, privyLogoutPending, withSessionMutation } from './browserSession';
 import { displayLinkedWallets } from './linkedWallets';
 
 const LOGIN_LABELS = {
@@ -91,15 +92,23 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
   }, [ready]);
 
   useEffect(() => {
-    if (!ready || !authenticated || loggingOut || exchanging.current || !takePrivySignIn(appId)) return;
+    if (!ready || !authenticated || loggingOut || exchanging.current) return;
+    const revision = takePrivySignIn(appId);
+    if (revision === null) return;
     exchanging.current = true;
     setBusy(true); setError(null);
     void (async () => {
       try {
         const accessToken = await getAccessToken();
         if (!accessToken) throw new Error('Privy did not return an authenticated access token.');
-        await api('/api/auth/privy/login', { body: { accessToken } });
-        onDone(); // server session is authoritative
+        await withSessionMutation(async () => {
+          if (!canExchangePrivySignIn(appId, revision)) {
+            setError('Your MIA session ended in another tab. Start sign-in again.');
+            return;
+          }
+          await api('/api/auth/privy/login', { body: { accessToken } });
+          onDone(); // server session is authoritative
+        });
       } catch (e) { setError(friendly(e)); }
       finally { exchanging.current = false; setBusy(false); }
     })();
@@ -112,15 +121,13 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
   }, [loggingOut, ready, authenticated, logout, appId, logoutAttempt]);
 
   const start = (method?: PrivyLoginMethod) => {
-    if (!ready || busy || loggingOut || (!authenticated && !method) || !requestPrivySignIn(appId)) return;
+    if (!ready || busy || loggingOut || (!authenticated && !method)) return;
     setError(null);
-    if (authenticated) {
-      // This button explicitly resumes the current Privy account.
-      setAttempt(value => value + 1);
-    } else if (method) {
-      try { login({ loginMethods: [method], disableSignup: true }); }
-      catch (e) { cancelPrivySignIn(appId); setError(friendly(e)); }
-    }
+    try {
+      if (!requestPrivySignIn(appId)) return;
+      if (authenticated) setAttempt(value => value + 1);
+      else if (method) login({ loginMethods: [method], disableSignup: true });
+    } catch (e) { cancelPrivySignIn(appId); setError(friendly(e)); }
   };
   return <WalletAccess title={multipleMethods ? 'Sign in to MIA' : 'Connect your wallet'}>
     <p>{multipleMethods ? 'Sign in with a method linked to your MIA owner account.' : 'Verify your MIA owner wallet to sign in.'}</p>
@@ -136,7 +143,7 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
           </button>)}
     </div>
     {authenticated && !loggingOut &&
-      <button className="ghost mia-wallet-button" onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use a different Privy account</button>}
+      <button className="ghost mia-wallet-button" disabled={busy} onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use a different Privy account</button>}
     {loggingOut && <div className="hint" role="status">Disconnecting your previous Privy session…</div>}
     {loggingOut && error && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
     {slow && !ready && <div className="hint" role="status">Privy is not responding. Verify the App ID, allowed domain, installed wallet and internet access.</div>}

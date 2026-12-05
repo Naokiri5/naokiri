@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { isPrivyLoginMethod, PrivyAccessBoundary, PrivyShell, WalletLogin, type PrivyPublicConfig } from './privy/WalletLogin';
 import { WalletAccess } from './privy/WalletAccess';
 import { OwnerWorkspace, type IdentityReadiness } from './privy/OwnerWorkspace';
-import { cancelPrivySignIn, publishSessionChange, requirePrivyLogout, subscribeSessionChanges } from './privy/browserSession';
+import { cancelPrivySignIn, publishSessionChange, recordPrivyLogout, subscribeSessionChanges, withSessionMutation } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, ApiError, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
 import { ErrorLine } from './ui';
@@ -89,10 +89,14 @@ export default function ProtectedApp() {
     publishSessionChange('sign-in');
     void load();
   }, [load]);
-  const signedOut = useCallback(async () => {
-    invalidate(false);
-    publishSessionChange('sign-out');
-    await load();
+  const signedOut = useCallback(() => {
+    return withSessionMutation(async () => {
+      await api('/api/auth/logout', { body: {} });
+      if (currentAppId.current) recordPrivyLogout(currentAppId.current);
+      invalidate(false);
+      publishSessionChange('sign-out');
+      void load();
+    });
   }, [invalidate, load]);
   useEffect(() => {
     void load();
@@ -151,14 +155,9 @@ function PrivyOwnerApp({ auth, onSignIn, onSignOut }: { auth: AuthState; onSignI
   const walletOnly = auth.scope === 'wallet-only';
   if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} loginMethods={auth.privy.loginMethods}
     sessionEnded={auth.sessionEnded} onDone={onSignIn} />;
-  const endPrivySession = async () => {
-    requirePrivyLogout(auth.privy.appId!);
-    // The server session is already revoked. WalletLogin finishes SDK logout when Privy is ready.
-    await onSignOut();
-  };
   return walletOnly
-    ? <OwnerWorkspace onLogout={endPrivySession} ownerId={auth.walletOwnerId} readiness={auth.readiness} />
-    : <Shell onLogout={endPrivySession} walletOwnerId={auth.walletOwnerId} />;
+    ? <OwnerWorkspace onLogout={onSignOut} ownerId={auth.walletOwnerId} readiness={auth.readiness} />
+    : <Shell onLogout={onSignOut} walletOwnerId={auth.walletOwnerId} />;
 }
 
 function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
@@ -171,8 +170,10 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
     if (!setup && p !== p2) { setErr('Passphrases do not match.'); return; }
     setBusy(true);
     try {
-      await api(setup ? '/api/auth/login' : '/api/auth/setup', { body: { password: p } });
-      onDone();
+      await withSessionMutation(async () => {
+        await api(setup ? '/api/auth/login' : '/api/auth/setup', { body: { password: p } });
+        onDone();
+      });
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Sign-in failed');
     } finally {
@@ -220,7 +221,7 @@ function Shell({ onLogout, walletOwnerId }: { onLogout: () => void | Promise<voi
         {!joePage && <button className="ghost mia-top-icon" onClick={() => setJoe(true)} aria-label="Ask Trader Joe" title="Ask Trader Joe"><Icon name="message" size={18} /></button>}
         <button className="ghost mia-top-icon" onClick={() => nav('/notifications')} aria-label="Notifications" title="Notifications"><Icon name="bell" size={17} />{s?.unread ? <span>{s.unread}</span> : null}</button>
         <button className="ghost mia-top-icon" onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} /></button>
-        <button className="ghost mia-sign-out" onClick={async () => { setSignOutError(null); try { await api('/api/auth/logout', { body: {} }); await onLogout(); } catch (e) { setSignOutError(e instanceof Error ? e.message : 'Sign out failed'); } }}>Sign out</button>
+        <button className="ghost mia-sign-out" onClick={async () => { setSignOutError(null); try { await onLogout(); } catch (e) { setSignOutError(e instanceof Error ? e.message : 'Sign out failed'); } }}>Sign out</button>
       </div>
     </header>
     <PrimaryNav collapsed={collapsed} onToggleCollapse={() => update('sidebarCollapsed', !collapsed)} />

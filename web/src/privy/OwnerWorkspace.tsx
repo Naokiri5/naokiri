@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { api } from '../api';
 import { WalletAccess } from './WalletAccess';
 import { ConnectedAccounts, ConnectedWallets } from './WalletLogin';
 
@@ -27,7 +26,6 @@ export function OwnerWorkspace({ onLogout, ownerId, readiness }: {
     setBusy(true);
     setError(null);
     try {
-      await api('/api/auth/logout', { body: {} });
       await onLogout();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Sign-out failed');

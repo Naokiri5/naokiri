@@ -13,7 +13,9 @@ protected deployment and canonical domain remains a release requirement.
 - Protected actions: existing TOTP step-up and risk gates remain authoritative. Login is **not** permission to sign transactions, withdraw funds, or place live-money orders.
 - Wallet sign-in is the default. Embedded wallet auto-creation is off, and linked wallet addresses are read-only.
 - Authenticated identity sessions report separate dashboard and trading availability. Cross-tab notifications
-  carry no session credentials. Each tab revalidates against the existing auth-state API.
+  carry no session credentials. Each tab revalidates against the existing auth-state API. Privy sign-in uses
+  browser storage and Web Locks to order cookie changes. A server-confirmed logout invalidates an earlier
+  sign-in intent, including a tab that is away completing OAuth.
 
 ## Server and Privy Dashboard prerequisites
 

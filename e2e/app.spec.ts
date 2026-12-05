@@ -25,11 +25,13 @@ async function refuseStepUp(button: Locator, passphrase: Locator, path: string) 
 test.describe.configure({ mode: 'serial' });
 let page: Page;
 test.beforeAll(async ({ browser }) => {
-  page = await browser.newPage();
+  const context = await browser.newContext();
+  page = await context.newPage();
   // Offline suite must not depend on Google Fonts availability or external TLS certificates.
   await page.context().route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   watch(page);
 });
+test.afterAll(async () => { await page?.context().close(); });
 
 test('owner setup and sign-in', async () => {
   const other = await page.context().newPage();

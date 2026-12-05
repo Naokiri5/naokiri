@@ -149,7 +149,21 @@ test('confirmed sign-out hides wallet information in both tabs before the next c
     await second.goto('/app/wallet');
     for (const tab of [page, second])
       await expect(tab.getByRole('heading', { name: 'Privy linked wallets' })).toBeVisible();
+    const exchange = await second.evaluateHandle(async () => {
+      const inFlight = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      void navigator.locks.request('mia:owner-session', () => {
+        started.resolve();
+        return inFlight.promise;
+      });
+      await started.promise;
+      return { finish: inFlight.resolve };
+    });
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Signing out…', exact: true })).toBeVisible();
+    expect(authenticated).toBe(true);
+    await exchange.evaluate(({ finish }) => finish());
+    await exchange.dispose();
     for (const tab of [page, second]) {
       await expect(tab.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
       await expect(tab.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
