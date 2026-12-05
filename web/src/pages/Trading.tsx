@@ -215,7 +215,6 @@ const autopilotSections = [
   { id: 'autopilot-session', label: 'Session' }, { id: 'autopilot-overview', label: 'Account' },
   { id: 'autopilot-research', label: 'Research & positions' }, { id: 'autopilot-advanced', label: 'Advanced' },
 ] as const;
-const identityAutopilotSections = autopilotSections.slice(0, -1);
 const portfolioSections = [
   { id: 'portfolio-overview', label: 'Overview' }, { id: 'portfolio-performance', label: 'Performance' },
   { id: 'portfolio-positions', label: 'Open positions' }, { id: 'portfolio-history', label: 'Closed positions' },
@@ -236,19 +235,17 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
     <Link className="mia-panel-link" to="/overview">Account overview <Icon name="arrow-up-right" size={15} /></Link>
   }>
     <ErrorLine e={error} />
-    <AutopilotSession mind={mind} onMindChange={setMind} identityOnly={identityOnly} />
-    <SectionIndex sections={identityOnly ? identityAutopilotSections : autopilotSections} label="Autopilot sections" />
+    <AutopilotSession mind={mind} onMindChange={setMind} shell={shell} identityOnly={identityOnly} />
+    {!identityOnly && <>
+    <SectionIndex sections={autopilotSections} label="Autopilot sections" />
     <section id="autopilot-overview" tabIndex={-1} className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">
       <Stat k="Account Equity" v={fmt.usd(marksMissing ? null : a?.equity)}
         s={marksMissing ? 'Waiting for position prices' : a ? 'Available paper cash ' + fmt.usd(a.cash) : 'Paper account value'} />
       <Stat k="Active Positions" v={a?.openCount ?? '—'} s="Open paper holdings" />
       <Stat k="Today's P&L" v={fmt.usd(a?.realizedToday)} tone={pnlColor(a?.realizedToday)}
         s={a ? <>Realized today (UTC) · Unrealized {fmt.usd(unrealized)}</> : 'Closed trades and open holdings'} />
-      {identityOnly ? <Stat k="Position protection" v="Unverified" /> : <RiskSummary shell={shell} command={command} />}
+      <RiskSummary shell={shell} command={command} />
     </section>
-    {identityOnly ? <Card id="autopilot-research" title="Research & positions">
-      <Empty>Research and position data are unavailable on this deployment.</Empty>
-    </Card> : <>
     <ResearchWorkspace mind={mind} source={!data || error ? undefined : command ? 'command' : 'market'} paperPositions={rows}
       positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} activity={<AutopilotActivity />} />
     <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>

@@ -4,6 +4,7 @@ import { api, authInfo, fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { Badge, Card, Empty, ErrorLine, Freshness, Meter, Modal } from '../ui';
 import { SwipeAuthorize } from '../components/authorization/SwipeAuthorize';
+import { useRibbon, type ShellState } from '../StatusRibbon';
 
 export type Mind = 'FAST' | 'DEEP';
 type Environment = 'PAPER' | 'LIVE';
@@ -124,12 +125,14 @@ function MindCard({ mind, selected, view, onSelect, identityOnly }: { mind: Mind
       <strong id={titleId}>{mind}</strong>
     </span>
     <span className="mia-mind-scope">{card.scope}</span>
-    <span className="mia-mind-status" data-tone={readiness.tone}>{readiness.label}</span>
+    {!identityOnly && <span className="mia-mind-status" data-tone={readiness.tone}>{readiness.label}</span>}
     <span id={detailId} hidden>{card.scope}. {readiness.label}. {readiness.detail}</span>
   </button>;
 }
 
-export function AutopilotSession({ mind, onMindChange, identityOnly = false }: { mind: Mind; onMindChange: (mind: Mind) => void; identityOnly?: boolean }) {
+export function AutopilotSession({ mind, onMindChange, shell, identityOnly = false }: {
+  mind: Mind; onMindChange: (mind: Mind) => void; shell: ShellState; identityOnly?: boolean;
+}) {
   const [environment, setEnvironment] = useState<Environment>('PAPER');
   const environmentDescription = useId();
   const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment, identityOnly), DEEP: usePreflight('DEEP', environment, identityOnly) };
@@ -148,13 +151,32 @@ export function AutopilotSession({ mind, onMindChange, identityOnly = false }: {
           {environment === 'PAPER' ? 'Binance spot · Simulated funds' : <Link to={identityOnly ? '/settings#settings-guardian' : '/qa'}>View Live readiness</Link>}
         </span>
       </div>
-      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} identityOnly={identityOnly} />
+      <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} shell={shell} identityOnly={identityOnly} />
     </div>
     <div className="mia-mind-cards" role="group" aria-label="Intelligence view">
       {(['FAST', 'DEEP'] as const).map((value) => <MindCard key={value} mind={value} selected={mind === value}
         view={views[value]} onSelect={() => onMindChange(value)} identityOnly={identityOnly} />)}
     </div>
   </>;
+}
+
+function ObservationTime({ at, serverTime }: { at?: number; serverTime?: number }) {
+  if (typeof at !== 'number' || at <= 0 || serverTime === undefined || at > serverTime) return <>Unavailable</>;
+  const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return <>Unavailable</>;
+  return <time dateTime={date.toISOString()}>{fmt.time(at)}</time>;
+}
+
+function RuntimeObservations({ shell }: { shell: ShellState }) {
+  const ribbon = useRibbon(shell);
+  const snapshot = !shell.error && !ribbon.stale && ribbon.lastConfirmedAgo ? shell.data : null;
+  return <div className="mia-mandate">
+    <dl className="mia-mandate-summary" aria-label="Runtime observations">
+      <div><dt>Status last confirmed</dt><dd>{snapshot ? `${ribbon.lastConfirmedAgo} ago` : 'Unavailable'}</dd></div>
+      <div><dt>Last completed scan</dt><dd><ObservationTime at={snapshot?.bot.lanes?.scan?.completedAt} serverTime={snapshot?.serverTime} /></dd></div>
+      <div><dt>Last completed protection pass</dt><dd><ObservationTime at={snapshot?.bot.lanes?.protection?.completedAt} serverTime={snapshot?.serverTime} /></dd></div>
+    </dl>
+  </div>;
 }
 
 function MandateSummary({ paper }: { paper: PaperSpotPreflight }) {
@@ -217,7 +239,9 @@ function PaperSoakSummary({ telemetry, error }: { telemetry: PaperSoakTelemetry 
   </section>;
 }
 
-function SessionPreflight({ mind, environment, view, identityOnly }: { mind: Mind; environment: Environment; view: PreflightView; identityOnly: boolean }) {
+function SessionPreflight({ mind, environment, view, shell, identityOnly }: {
+  mind: Mind; environment: Environment; view: PreflightView; shell: ShellState; identityOnly: boolean;
+}) {
   const headingId = useId();
   const reasonId = useId();
   const capitalHint = useId();
@@ -239,11 +263,11 @@ function SessionPreflight({ mind, environment, view, identityOnly }: { mind: Min
     (check.status === 'BLOCKED' || check.status === 'UNVERIFIED') &&
     !(paperState.state === 'RUNNING' && check.id === 'session-lifecycle'));
   const title = emergency ? 'Emergency stop active' : environment === 'LIVE' ? 'Live execution locked' :
-    paperSessionLabel || (identityOnly ? 'Paper execution locked' : paper.error ? 'Readiness unavailable' : paperState?.canRun ? 'Ready to authorize' :
+    paperSessionLabel || (identityOnly ? 'BrainOS runtime awaiting activation' : paper.error ? 'Readiness unavailable' : paperState?.canRun ? 'Ready to authorize' :
       paperBlocker ? 'Paper session blocked' : 'Checking readiness');
   const details = emergency ? 'New entries are blocked. Review position protection in the Risk Center.'
     : environment === 'LIVE' ? 'Real-money execution is locked.'
-    : identityOnly ? 'BrainOS is unavailable on this deployment. Session controls require the trading runtime.'
+    : identityOnly ? 'Autonomous Binance spot PAPER operation requires a qualified financial runtime and protection service.'
     : paper.error ? 'Paper session readiness is unavailable. Refresh checks to try again.'
     : paperState?.state === 'CLOSING_DRAINING_ENTRIES' ? 'New entries are blocked while MIA protects and reconciles open positions.'
     : paperBlocker?.detail ?? (paperState?.state === 'RUNNING'
@@ -296,6 +320,14 @@ function SessionPreflight({ mind, environment, view, identityOnly }: { mind: Min
           : <Link to="/risk" className="mia-panel-link"><Icon name="shield" size={17} /> Emergency controls</Link>}
       </div>
     </div>
+    {identityOnly ? <div className="mia-mandate">
+      <dl className="mia-mandate-summary" aria-label="Runtime readiness">
+        <div><dt>Owner access</dt><dd>Verified</dd></div>
+        <div><dt>Trading account</dt><dd>Unavailable</dd></div>
+        <div><dt>Runtime and protection evidence</dt><dd>Unavailable</dd></div>
+        <div><dt>FAST and DEEP research data</dt><dd>Unavailable</dd></div>
+      </dl>
+    </div> : environment === 'PAPER' && <RuntimeObservations shell={shell} />}
     {!identityOnly && environment === 'PAPER' && paperState && <MandateSummary paper={paperState} />}
     {!identityOnly && environment === 'PAPER' && <PaperSoakSummary telemetry={soak.data} error={soak.error} />}
     {!identityOnly && <details className="mia-session-checklist" open={error ? true : undefined}>
