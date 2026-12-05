@@ -389,44 +389,6 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(await new PostgresPaperReconciliation(sb).check()).toMatchObject({ok:true,unresolvedOrders:0});
   });
 
-  it('does not replay a consumed lane dispatch after a lost commit acknowledgement', async () => {
-    const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
-    const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
-    const lanesA = new PostgresLaneCheckpoints(sa), lanesB = new PostgresLaneCheckpoints(sb);
-    const fence = (await leasesA.acquireOrRenew('engine', 'claim-owner', 60_000))!;
-    const initial = (await lanesA.schedule('research', fence))!;
-    const client = new pg.Client({connectionString:testUrl(),connectionTimeoutMillis:5000,statement_timeout:20000});
-    try {
-      await client.connect();
-      let commits = 0;
-      const lostAck: PgQuery = async (sql, params = []) => {
-        const rows = (await client.query(sql, params)).rows;
-        if (sql === 'COMMIT') { commits++; throw new Error('injected acknowledgement loss after actual COMMIT'); }
-        return rows;
-      };
-      const uncertain = new PostgresLaneCheckpoints(new PostgresRehearsalSession(lostAck, schema));
-      await expect(uncertain.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/outcome unconfirmed/);
-      await expect(uncertain.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/discard this connection/);
-      expect(commits).toBe(1);
-      // Independent connection confirms the token was consumed and the exact
-      // attempt persisted. Never reconstruct a claim that was not acknowledged.
-      expect(await lanesB.pending(fence)).toEqual([]);
-      expect(await lanesB.claim(initial.lane, fence, initial.attempt)).toBeNull();
-      expect(await b(`SELECT attempt::text,state FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [initial.lane]))
-        .toEqual([{attempt:String(initial.attempt),state:'RUNNING'}]);
-      expect(await leasesA.release(fence)).toBe(true);
-      const successor = (await leasesB.acquireOrRenew('engine', 'claim-successor', 60_000))!;
-      expect(successor.epoch).toBe(fence.epoch + 1);
-      await expect(lanesA.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/Engine lease lost/);
-      const next = (await lanesB.schedule(initial.lane, successor))!;
-      expect(next.attempt).toBe(initial.attempt + 1);
-      expect(await lanesB.finish((await lanesB.claim(next.lane, successor, next.attempt))!, 'COMPLETED')).toBe(true);
-      expect(await b(`SELECT state,interrupted_attempts::text FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [next.lane]))
-        .toEqual([{state:'COMPLETED',interrupted_attempts:'1'}]);
-      expect(await leasesB.release(successor)).toBe(true);
-    } finally { await client.end(); }
-  });
-
   it.each([
     { limit: 'last PAPER position slot', policy: { maxConcurrentPositions: 1 }, denial: /^MAX_CONCURRENT_POSITIONS / },
     { limit: 'aggregate PAPER open risk', policy: { maxOpenRiskPct: 0.55 }, denial: /^AGGREGATE_OPEN_RISK / },
@@ -557,6 +519,44 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       expect(await readState()).toEqual(before);
     });
   }, 60_000);
+
+  it('does not replay a consumed lane dispatch after a lost commit acknowledgement', async () => {
+    const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
+    const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
+    const lanesA = new PostgresLaneCheckpoints(sa), lanesB = new PostgresLaneCheckpoints(sb);
+    const fence = (await leasesA.acquireOrRenew('engine', 'claim-owner', 60_000))!;
+    const initial = (await lanesA.schedule('research', fence))!;
+    const client = new pg.Client({connectionString:testUrl(),connectionTimeoutMillis:5000,statement_timeout:20000});
+    try {
+      await client.connect();
+      let commits = 0;
+      const lostAck: PgQuery = async (sql, params = []) => {
+        const rows = (await client.query(sql, params)).rows;
+        if (sql === 'COMMIT') { commits++; throw new Error('injected acknowledgement loss after actual COMMIT'); }
+        return rows;
+      };
+      const uncertain = new PostgresLaneCheckpoints(new PostgresRehearsalSession(lostAck, schema));
+      await expect(uncertain.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/outcome unconfirmed/);
+      await expect(uncertain.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/discard this connection/);
+      expect(commits).toBe(1);
+      // Independent connection confirms the token was consumed and the exact
+      // attempt persisted. Never reconstruct a claim that was not acknowledged.
+      expect(await lanesB.pending(fence)).toEqual([]);
+      expect(await lanesB.claim(initial.lane, fence, initial.attempt)).toBeNull();
+      expect(await b(`SELECT attempt::text,state FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [initial.lane]))
+        .toEqual([{attempt:String(initial.attempt),state:'RUNNING'}]);
+      expect(await leasesA.release(fence)).toBe(true);
+      const successor = (await leasesB.acquireOrRenew('engine', 'claim-successor', 60_000))!;
+      expect(successor.epoch).toBe(fence.epoch + 1);
+      await expect(lanesA.claim(initial.lane, fence, initial.attempt)).rejects.toThrow(/Engine lease lost/);
+      const next = (await lanesB.schedule(initial.lane, successor))!;
+      expect(next.attempt).toBe(initial.attempt + 1);
+      expect(await lanesB.finish((await lanesB.claim(next.lane, successor, next.attempt))!, 'COMPLETED')).toBe(true);
+      expect(await b(`SELECT state,interrupted_attempts::text FROM "${schema}".brainos_lane_checkpoints WHERE lane=$1`, [next.lane]))
+        .toEqual([{state:'COMPLETED',interrupted_attempts:'1'}]);
+      expect(await leasesB.release(successor)).toBe(true);
+    } finally { await client.end(); }
+  });
 
   it('rolls back a killed exit writer and reconciles a committed partial exit across independent connections', async () => {
     // TITAN T07/T40: exercise the actual F1 exit unit of work, not an invented
