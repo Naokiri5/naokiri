@@ -910,3 +910,25 @@ exclusion of mismatched or missing entry provenance from the staged cohort.
 **Rollback:** revert the affected source increment in #161. Keep the original decision,
 consensus, audit and financial records intact. The staged soak and G10 qualification decisions
 must use their existing exact-revision requirements.
+
+#### Provider usage and candle integrity
+
+Connections uses the existing owner-only `/api/connections` endpoint. HTTP dispatch counts include
+allowed redirect hops. Model calls count each bounded, non-retried SDK dispatch. Token totals use
+reported model usage where present. These figures describe the current server process. Provider
+account allowances and billed costs remain unknown without verified provider evidence.
+
+Trader Joe and Academy use the same Anthropic adapter. Configure `MIA_ANTHROPIC_DAILY_REQUEST_LIMIT`
+to allow a bounded number of application requests per UTC day. Admission commits before a dispatch
+and applies across processes that share the existing persistent SQLite database. Missing configuration,
+offline mode, exhausted admission and storage failures use the existing deterministic paths. A failed
+or uncertain request retains its reservation. The cap covers MIA's reservations through that database. A hosted
+account-wide quota still requires shared durable state and verified provider limits.
+
+The Binance spot decoder keeps valid zeros and rejects malformed volume, trade counts and timestamps
+through the existing market integrity path. Historical DITAS settlement still requires the exact closed
+candle. The source checks preserve book-based position protection and the existing entry gates.
+
+Rollback the affected source commit with a normal revert. Keep the stored budget and market,
+order and financial records. The provider changes leave the existing PAPER/TESTNET readiness and LIVE
+release checks in place.

@@ -161,6 +161,12 @@ outcomes. The staged PAPER verifier checks entry fill evidence against the verif
 mandate before counting a closed position. See the [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#website-evidence-and-paper-cohort-scope)
 and #161 for evidence and rollback. Claude retains the F1/F2 financial writer and R1/R2 runtime packages.
 
+**Provider usage integration (Codex, extending #161 from `a164ad7`):** the existing provider
+transport records outbound dispatches and the Connections Hub displays process observations.
+Trader Joe and Academy share an optional Anthropic request admission cap in the existing
+persistent SQLite settings store. Binance spot kline decoding sends malformed source values
+through the canonical market integrity veto. See [Provider usage and candle integrity](BRAINOS_SPEC_TRACEABILITY.md#provider-usage-and-candle-integrity).
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

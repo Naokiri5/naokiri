@@ -36,6 +36,9 @@ import { QCI_POLICY, DOMAIN_WEIGHTS, OPPOSITION_DOMAIN_WEIGHTS } from '../qci/co
 import type { ConsensusRow } from '../qci/committedEvidence.js';
 import { readConsensusDetail } from '../qci/perception.js';
 import { providers } from '../providers/http.js';
+import { anthropicConfigured } from '../providers/anthropic.js';
+import { anthropicBudgetView } from '../providers/anthropicBudget.js';
+import { providerUsageSnapshot } from '../providers/usage.js';
 import { latencyReport, resetLatency } from '../core/latency.js';
 import { latencyTelemetrySnapshot, resetLoopDelay } from '../qhef/qhef.js';
 import { getControl, updateControl, displayMode } from '../core/mode.js';
@@ -638,7 +641,13 @@ export async function routes(app: FastifyInstance) {
   app.post('/api/wallet/freeze', async (req) => { const b = z.object({ on: z.boolean(), password: PW.optional() }).parse(req.body); if (!b.on) stepUp(req, b); wallet.setWithdrawalFreeze('owner', b.on); return { frozen: b.on }; });
 
   // ── connections / notifications / settings / QA ──
-  app.get('/api/connections', async () => ({ providers: providers(), latency: latencyReport() }));
+  app.get('/api/connections', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const sources = providers();
+    return { providers: sources, latency: latencyReport(), usage: {
+      ...providerUsageSnapshot(sources.map(source => source.id)), anthropicDailyBudget: anthropicBudgetView(),
+    } };
+  });
 
   // ── Phase 1 workspaces ──
   app.get('/api/qhef', async () => qhefReport());
@@ -680,7 +689,8 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/notifications', async () => listNotifications(300));
   app.post('/api/notifications/read', async (req) => { const { id } = z.object({ id: z.string().min(1).max(64).optional() }).parse(req.body ?? {}); markRead(id); return { ok: true }; });
   app.post('/api/notifications/test', async () => ({ id: notify('INFO', 'Test notification', 'Delivery check from Settings', 'settings') }));
-  app.get('/api/settings', async () => ({ notifyPrefs: getSetting('notifyPrefs', { telegramMinSeverity: 'WARNING', quietHoursUtc: null }), calendarTzOffsetMin: getSetting('calendarTzOffsetMin', 0), joe: { model: config.joeModel, llm: !!config.anthropicApiKey, tools: JOE_TOOL_NAMES }, telegram: { configured: !!config.telegramBotToken } }));
+  const joeModelAvailable = () => anthropicConfigured() && anthropicBudgetView().state === 'AVAILABLE';
+  app.get('/api/settings', async () => ({ notifyPrefs: getSetting('notifyPrefs', { telegramMinSeverity: 'WARNING', quietHoursUtc: null }), calendarTzOffsetMin: getSetting('calendarTzOffsetMin', 0), joe: { model: config.joeModel, llm: joeModelAvailable(), tools: JOE_TOOL_NAMES }, telegram: { configured: !!config.telegramBotToken } }));
   app.post('/api/settings/notify', async (req) => { const b = z.object({ telegramMinSeverity: z.enum(['INFO', 'WARNING', 'CRITICAL']), quietHoursUtc: z.tuple([z.number().int().min(0).max(23), z.number().int().min(0).max(23)]).nullable() }).parse(req.body); setSetting('notifyPrefs', b); return { ok: true }; });
   /** Read-only parity witness. Uses existing mode, policy and G01–G14 sources; NEVER authorizes a trade. */
   app.get('/api/trading/parity', async () => {
@@ -707,7 +717,7 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/audit', async () => recentAudit(200));
 
   // ── Trader Joe ──
-  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: !!config.anthropicApiKey, model: config.joeModel }));
+  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: joeModelAvailable(), model: config.joeModel }));
   app.post('/api/joe', async (req) => { const { message } = z.object({ message: z.string().min(1).max(4000) }).parse(req.body); limit(req, 'joe', 'Trader Joe'); return askJoe(message); });
 }
 const slim = (r: any) => ({ id: r.id, asset: r.asset, instrumentId: r.instrumentId, strategy: r.strategy, regime: r.regime, decision: r.decision, finalDecision: r.finalDecision, score: r.opportunity.score, consensus: r.consensus, createdAt: r.createdAt, entryCondition: r.entryCondition, invalidation: r.invalidation, stopLoss: r.stopLoss, takeProfit: r.takeProfit, risk: r.risk ? { decision: r.risk.decision, reasonCodes: r.risk.reasonCodes } : null, missing: r.missingInformation });

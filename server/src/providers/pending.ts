@@ -20,10 +20,4 @@ registerProvider({
   status: config.telegramBotToken ? 'IDLE' : 'PENDING_CREDENTIALS',
   note: config.telegramBotToken ? 'Bot token configured (server-side only).' : 'Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID; host api.telegram.org must be allow-listed.',
 });
-registerProvider({
-  id: 'anthropic', name: 'Anthropic Claude API (Trader Joe)', sourceClass: 'aggregator', markets: ['assistant'],
-  license: 'Anthropic Commercial Terms.', realtime: 'REALTIME', requiresCredentials: true,
-  status: config.anthropicApiKey ? 'IDLE' : 'PENDING_CREDENTIALS',
-  note: config.anthropicApiKey ? 'API key configured.' : 'Set ANTHROPIC_API_KEY to enable conversational Trader Joe; deterministic command mode is used otherwise.',
-});
 P('live_venue', 'Live order execution (exchange trading API)', 'cex', ['crypto'], 'Exchange API terms.', 'LOCKED by release gate. Requires QA certification + explicit owner authorization + isolated signer.');

@@ -1,6 +1,7 @@
 import { bus } from '../core/bus.js';
 import { record } from '../core/latency.js';
 import { config } from '../config.js';
+import { recordProviderDispatch } from './usage.js';
 
 export type ProviderStatus = 'LIVE' | 'DEGRADED' | 'DOWN' | 'PENDING_CREDENTIALS' | 'DISABLED' | 'IDLE';
 
@@ -228,6 +229,7 @@ export async function fetchProvider(id: string, url: string, opts: {
   let resourceMiss = false;
   let body: unknown;
   const request = async (to: string | URL, init: RequestInit) => {
+    recordProviderDispatch(id);
     try { return await fetch(to, init); }
     catch {
       transportFailure = true;
