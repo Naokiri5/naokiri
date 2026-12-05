@@ -71,6 +71,7 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
   const { ready, authenticated, logout, getAccessToken } = usePrivy();
   const multipleMethods = loginMethods.length > 1;
   const [error, setError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [slow, setSlow] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -93,8 +94,8 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
 
   useEffect(() => {
     if (!ready || !authenticated || loggingOut || exchanging.current) return;
-    const revision = takePrivySignIn(appId);
-    if (revision === null) return;
+    const intent = takePrivySignIn(appId);
+    if (intent === null) return;
     exchanging.current = true;
     setBusy(true); setError(null);
     void (async () => {
@@ -102,8 +103,8 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
         const accessToken = await getAccessToken();
         if (!accessToken) throw new Error('Privy did not return an authenticated access token.');
         await withSessionMutation(async () => {
-          if (!canExchangePrivySignIn(appId, revision)) {
-            setError('Your MIA session ended in another tab. Start sign-in again.');
+          if (!canExchangePrivySignIn(appId, intent)) {
+            setError('This sign-in expired or was interrupted. Start sign-in again.');
             return;
           }
           await api('/api/auth/privy/login', { body: { accessToken } });
@@ -120,30 +121,35 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
     void logout().catch(() => setError('Privy sign-out failed; retry before switching accounts.'));
   }, [loggingOut, ready, authenticated, logout, appId, logoutAttempt]);
 
-  const start = (method?: PrivyLoginMethod) => {
-    if (!ready || busy || loggingOut || (!authenticated && !method)) return;
+  const start = async (method?: PrivyLoginMethod) => {
+    if (!ready || busy || starting || loggingOut || (!authenticated && !method)) return;
     setError(null);
+    setStarting(true);
     try {
-      if (!requestPrivySignIn(appId)) return;
+      if (!await requestPrivySignIn(appId)) {
+        setError('This sign-in was interrupted. Start sign-in again.');
+        return;
+      }
       if (authenticated) setAttempt(value => value + 1);
       else if (method) login({ loginMethods: [method], disableSignup: true });
     } catch (e) { cancelPrivySignIn(appId); setError(friendly(e)); }
+    finally { setStarting(false); }
   };
   return <WalletAccess title={multipleMethods ? 'Sign in to MIA' : 'Connect your wallet'}>
     <p>{multipleMethods ? 'Sign in with a method linked to your MIA owner account.' : 'Verify your MIA owner wallet to sign in.'}</p>
     {sessionEnded && <p className="hint" role="status">Your MIA session ended. Sign in again.</p>}
     <div className="col">
       {authenticated
-        ? <button className="primary mia-wallet-button" disabled={!ready || busy || loggingOut} onClick={() => start()}>
+        ? <button className="primary mia-wallet-button" disabled={!ready || busy || starting || loggingOut} onClick={() => void start()}>
             {busy ? 'Verifying with MIA…' : 'Continue with this Privy account'}
           </button>
         : loginMethods.map(method => <button key={method} className={`${method === 'wallet' ? 'primary' : 'ghost'} mia-wallet-button`}
-            disabled={!ready || busy || loggingOut} onClick={() => start(method)}>
+            disabled={!ready || busy || starting || loggingOut} onClick={() => void start(method)}>
             {method === 'wallet' && !ready ? 'Loading Privy…' : LOGIN_LABELS[method]}
           </button>)}
     </div>
     {authenticated && !loggingOut &&
-      <button className="ghost mia-wallet-button" disabled={busy} onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use a different Privy account</button>}
+      <button className="ghost mia-wallet-button" disabled={busy || starting} onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use a different Privy account</button>}
     {loggingOut && <div className="hint" role="status">Disconnecting your previous Privy session…</div>}
     {loggingOut && error && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
     {slow && !ready && <div className="hint" role="status">Privy is not responding. Verify the App ID, allowed domain, installed wallet and internet access.</div>}

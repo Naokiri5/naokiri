@@ -6,6 +6,7 @@ const logoutRevisionKey = (appId: string) => `mia:privy-logout-revision:${appId}
 const SESSION_CHANGE_KEY = 'mia:session-change';
 const SESSION_MUTATION_LOCK = 'mia:owner-session';
 type SessionChange = 'sign-in' | 'sign-out';
+type SignInIntent = { deadline: number; revision: string };
 
 function read(key: string) {
   if (memory.has(key)) return memory.get(key);
@@ -26,7 +27,7 @@ export function privyLogoutPending(appId: string) {
 }
 
 function logoutRevision(appId: string): string | null {
-  try { return localStorage.getItem(logoutRevisionKey(appId)) ?? ''; }
+  try { return localStorage.getItem(logoutRevisionKey(appId)) || null; }
   catch { return null; }
 }
 
@@ -38,13 +39,22 @@ export function withSessionMutation<T>(change: () => Promise<T>): Promise<T> {
 }
 
 /** Only an explicit sign-in can authorize exchanging the SDK token after an OAuth redirect. */
-export function requestPrivySignIn(appId: string) {
-  if (privyLogoutPending(appId)) return false;
-  const revision = logoutRevision(appId);
-  if (revision === null || !supportsSessionLock())
-    throw new Error('Use a current browser with site storage enabled to sign in securely.');
-  write(signInKey(appId), JSON.stringify({ deadline: Date.now() + SIGN_IN_WINDOW_MS, revision }));
-  return true;
+export async function requestPrivySignIn(appId: string) {
+  const storageError = 'Use a current browser with site storage enabled to sign in securely.';
+  if (!supportsSessionLock()) throw new Error(storageError);
+  const deadline = Date.now() + SIGN_IN_WINDOW_MS;
+  const previousRevision = logoutRevision(appId);
+  return withSessionMutation(async () => {
+    if (privyLogoutPending(appId) || deadline <= Date.now() || logoutRevision(appId) !== previousRevision) return false;
+    try {
+      const key = logoutRevisionKey(appId);
+      const revision = previousRevision || crypto.randomUUID();
+      localStorage.setItem(key, revision);
+      if (localStorage.getItem(key) !== revision) throw new Error(storageError);
+      write(signInKey(appId), JSON.stringify({ deadline, revision }));
+      return true;
+    } catch { throw new Error(storageError); }
+  });
 }
 
 /** SDK state changes and a remount can see the same intent. Only one may use it. */
@@ -55,20 +65,22 @@ export function takePrivySignIn(appId: string) {
   if (value == null) return null;
   write(key);
   try {
-    const { deadline, revision } = JSON.parse(value) as { deadline: number; revision: string };
-    const now = Date.now();
-    return Number.isFinite(deadline) && deadline > now && deadline <= now + SIGN_IN_WINDOW_MS &&
-      typeof revision === 'string' && canExchangePrivySignIn(appId, revision) ? revision : null;
+    const intent = JSON.parse(value) as SignInIntent;
+    return canExchangePrivySignIn(appId, intent) ? intent : null;
   } catch { return null; }
 }
 
-export function canExchangePrivySignIn(appId: string, revision: string) {
-  return supportsSessionLock() && !privyLogoutPending(appId) && logoutRevision(appId) === revision;
+export function canExchangePrivySignIn(appId: string, { deadline, revision }: SignInIntent) {
+  const now = Date.now();
+  return Number.isFinite(deadline) && deadline > now && deadline <= now + SIGN_IN_WINDOW_MS &&
+    typeof revision === 'string' && revision.length > 0 && supportsSessionLock() &&
+    !privyLogoutPending(appId) && logoutRevision(appId) === revision;
 }
 
 /** Record server-confirmed logout even if another tab is off-origin in an OAuth flow. */
 export function recordPrivyLogout(appId: string) {
-  try { localStorage.setItem(logoutRevisionKey(appId), crypto.randomUUID()); }
+  // A missing revision invalidates every earlier intent. Removal works even when storage is full.
+  try { localStorage.removeItem(logoutRevisionKey(appId)); }
   catch { /* Server logout still succeeds if local storage changes are blocked. */ }
   requirePrivyLogout(appId);
 }
