@@ -331,10 +331,12 @@ test('accept risk policy (step-up) → fund → PAPER mode', async () => {
   await page.getByRole('button', { name: 'Accept policy' }).click(); await expect(page.getByText(/Risk policy v1/)).toBeVisible();
   await page.goto('/bot');
   // Settle the first request against the real offline server, then lose its acknowledgement.
-  // Reload must retain the exact UUID and prevent a different amount or direction.
+  // Reload recovers the exact UUID by reading its receipt, with no replayed POST.
   const beforeErrors = errors.length;
   let firstRequestId = '';
+  let allocationPosts = 0;
   await page.route('**/api/bot/allocation', async route => {
+    if (++allocationPosts !== 1) return route.continue();
     firstRequestId = route.request().postDataJSON().requestId;
     const settled = await route.fetch();
     expect(settled.ok()).toBe(true);
@@ -342,19 +344,28 @@ test('accept risk policy (step-up) → fund → PAPER mode', async () => {
     await route.abort('failed');
   });
   await page.getByRole('button', { name: 'Allocate', exact: true }).click();
-  await expect(page.getByText(/Awaiting confirmed receipt/)).toBeVisible();
-  await page.unroute('**/api/bot/allocation');
+  await expect(page.getByText(/Awaiting a verified PAPER allocation receipt/)).toBeVisible();
   expect(firstRequestId).toMatch(/^[0-9a-f-]{36}$/);
+  const pendingKey = 'mia.paper-allocation.pending.v1';
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBe(firstRequestId);
   expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
+  // A tab opened on the previous app revision may still contain the old payload.
+  await page.evaluate(({ key, requestId }) => sessionStorage.setItem(key, JSON.stringify({ requestId, amount: 10_000, direction: 'DEPOSIT' })),
+    { key: pendingKey, requestId: firstRequestId });
   await page.reload();
   await expect(page.getByRole('spinbutton', { name: 'Amount', exact: true })).toBeDisabled();
+  await expect(page.getByRole('spinbutton', { name: 'Amount', exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Allocate', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
-  const retry = page.waitForResponse(r => r.url().endsWith('/api/bot/allocation') && r.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Retry allocation', exact: true }).click();
-  const response = await retry;
-  expect(response.request().postDataJSON().requestId).toBe(firstRequestId);
-  expect((await response.json()).allocationReceipt).toMatchObject({ ledgerId: 'allocation_' + firstRequestId, replayed: true });
-  await expect(page.getByText(/Awaiting confirmed receipt/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check receipt', exact: true })).toBeVisible();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBe(firstRequestId);
+  const checked = page.waitForResponse(r => r.url().endsWith(`/api/bot/allocation/${firstRequestId}`) && r.request().method() === 'GET');
+  await page.getByRole('button', { name: 'Check receipt', exact: true }).click();
+  expect(await (await checked).json()).toEqual({ status: 'BOOKED', ledgerId: 'allocation_' + firstRequestId });
+  await expect(page.getByText('PAPER allocation receipt confirmed.')).toBeVisible();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBeNull();
+  expect(allocationPosts).toBe(1);
+  await page.unroute('**/api/bot/allocation');
   expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
   await expect(page.getByText('$10,000.00').first()).toBeVisible();
   // Only the deliberately dropped acknowledgement may have produced a browser transport error.
@@ -374,6 +385,45 @@ test('BOUNDED LIVE cannot be enabled', async () => {
   expect(response.status()).toBe(400);
   expect(await response.json()).toMatchObject({ error: expect.stringContaining('BOUNDED_LIVE blocked') });
   await expect(page.locator('.mode')).toHaveText('PAPER');
+});
+
+test('an unbooked PAPER allocation can be cancelled and recovered after a lost cancellation reply', async () => {
+  const requestId = 'a0000000-0000-4000-8000-000000000093';
+  const key = 'mia.paper-allocation.pending.v1';
+  const path = `/api/bot/allocation/${requestId}`;
+  const beforeErrors = errors.length;
+  const cash = async () => (await (await page.request.get('/api/bot')).json()).account.cash;
+  const before = await cash();
+  await page.goto('/bot');
+  await page.evaluate(({ key, requestId }) => sessionStorage.setItem(key, JSON.stringify({ requestId, amount: 123, direction: 'WITHDRAW' })),
+    { key, requestId });
+  await page.reload();
+  const check = page.getByRole('button', { name: 'Check receipt', exact: true });
+  const cancel = page.getByRole('button', { name: 'Cancel unbooked request', exact: true });
+  await check.click();
+  await expect(page.getByText(/No verified receipt yet/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBe(requestId);
+  const cancelRoute = `**${path}/finalize`;
+  await page.route(cancelRoute, async route => {
+    const resolved = await route.fetch();
+    expect(await resolved.json()).toEqual({ status: 'CANCELLED', requestId });
+    await route.abort('failed');
+  });
+  try {
+    page.once('dialog', dialog => dialog.accept());
+    await cancel.click();
+    await expect(page.getByText('Failed to fetch', { exact: true })).toBeVisible();
+    expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBe(requestId);
+    await page.reload();
+    await check.click();
+    await expect(page.getByText('Pending PAPER allocation cancelled.', { exact: true })).toBeVisible();
+    expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBeNull();
+    await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeEnabled();
+    expect(await cash()).toBe(before);
+    const expectedErrors = errors.splice(beforeErrors);
+    expect(expectedErrors.every(error => /net::ERR_FAILED/.test(error)), expectedErrors.join('\n')).toBe(true);
+  } finally { await page.unroute(cancelRoute); }
 });
 
 test('Trader Joe and the portfolio use the recorded paper balance', async () => {

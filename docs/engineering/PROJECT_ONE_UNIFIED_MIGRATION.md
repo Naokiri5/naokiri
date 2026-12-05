@@ -94,6 +94,14 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
+**#140 review follow-up (Codex):** Academy and Trader Joe pass retrieved text and metadata in
+bounded, untrusted document blocks. Trader Joe explains the Risk Center pause action and cannot
+change execution controls. The owner keeps the existing pause and emergency options. PAPER
+allocation recovery stores an opaque request ID in the browser. The existing authenticated writer
+and audit log determine whether that request booked or was cancelled, including after a lost reply.
+F2 must preserve these cancellation audit records and enforce them in the PostgreSQL writer
+transaction before cutover. An imported cancelled request must remain ineligible to book.
+
 **Integrated into #140 and verified at `8adae56`:** Vercel inert build + fail-closed `/api` gate; PRs #142, #127,
 #111, #88, #145, #146 (the owner directed merging the stacked Codex PRs, so #140 is no longer
 stabilization-only); QCI capacity-quarantine fix; in-process bounded lane tick (`runBoundedTick`,
