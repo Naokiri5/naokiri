@@ -886,3 +886,27 @@ Keep stored outcomes/snapshots and their hashes; older code can read the additiv
 snapshot field without rewriting history. Never delete memory or reconstruct
 historical recall from current outcomes as a rollback technique. LIVE remains
 locked, and test fixtures do not establish trading accuracy or a profit guarantee.
+
+#### Website evidence and PAPER cohort scope
+
+The owner `GET /api/decisions/:id` reads the linked consensus through the same
+`readConsensusDetail` projection as `GET /api/consensus/:id`. Association checks keep evidence
+within the recorded decision's scope. The response keeps the decision report and preserves its
+availability when the link is missing or invalid. The projection leaves the recorded receipt,
+snapshot and original capture cutoff intact.
+
+The existing consensus view presents the same BrainOS evidence panel when opened from
+Intelligence or the decision record. The DITAS ledger can open its linked decision in the
+existing route. The panel identifies historical expiry, unavailable evidence and insufficient
+PAPER recall. Similarity and prior outcomes describe the recorded examples.
+
+The staged PAPER cohort counts a position only when its entry fill matches the verified
+opening mandate's policy and authorized strategy version. The entry order must reference
+the recorded decision, and both the stored outcome and the rebuilt outcome must agree on
+the strategy version. Protective fills continue through exact settlement reconciliation. Fixtures
+exercise projection parity, legacy and invalid associations, historical display, and the
+exclusion of mismatched or missing entry provenance from the staged cohort.
+
+**Rollback:** revert the affected source increment in #161. Keep the original decision,
+consensus, audit and financial records intact. The staged soak and G10 qualification decisions
+must use their existing exact-revision requirements.

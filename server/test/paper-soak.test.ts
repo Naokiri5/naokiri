@@ -17,7 +17,7 @@ import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { evaluatePaperSoak, parseObservation, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MS, PAPER_SOAK_MAX_GAP_MS,
   type PaperSoakObservation, type PaperSoakAuditRow } from '../src/qa/paperSoakEvidence.js';
-import { payloadHash } from '../src/fabric/contracts.js';
+import { payloadHash, validateEvent, type FabricEvent } from '../src/fabric/contracts.js';
 import { setSetting } from '../src/core/settings.js';
 import { getControl } from '../src/core/mode.js';
 import { seedProtectionCheckpoint, seedInstrument, freshDb } from './helpers.js';
@@ -188,7 +188,7 @@ describe('fenced PAPER soak observation writer', () => {
       mandateMatched:true, paperControl:true, snapshotIntegrity:{ok:true, unresolvedOrders:0, missingProtection:0}, failureReasons:[]});
     expect(readFileSync(join(staged, 'mia.db'))).toEqual(before);
   });
-  function settledSessionTrade() {
+  function settledSessionTrade(linkOutcome = true) {
     const fence = start();
     // The trade is an explicit synthetic fixture via the real PAPER OMS, not evidence of live providers.
     config.offline = true;
@@ -205,9 +205,9 @@ describe('fenced PAPER soak observation writer', () => {
     const entry = submitFixtureEntry(report, 'bot', undefined, fence);
     expect(entry, JSON.stringify(entry)).toMatchObject({ok:true});
     const position = openPositions()[0];
-    executeExit(position.id, position.qty/2, 'TEST');
-    executeExit(position.id, openPositions()[0].qty, 'TEST');
-    expect(linkClosedTrades(START+1)).toMatchObject({linked:1, verified:1});
+    executeExit(position.id, position.qty/2, 'TAKE_PROFIT');
+    executeExit(position.id, openPositions()[0].qty, 'STOP');
+    if (linkOutcome) expect(linkClosedTrades(START+1)).toMatchObject({linked:1, verified:1});
     tx(() => { for (const { ts, detail } of observations()) audit(PAPER_SOAK_ACTOR, PAPER_SOAK_ACTION, {...detail, leaseEpoch:fence.epoch}, ts); });
     vi.setSystemTime(END);
     return { position, report };
@@ -219,6 +219,81 @@ describe('fenced PAPER soak observation writer', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({evidenceAccepted:true, liveAllowed:false,
       closedTradeEvidence:{inWindowClosed:1, sessionLinkedClosed:1, verifiedClosed:1, excluded:0, targetClosedTrades:50, sampleThresholdMet:false}});
     market.reset();
+  });
+  function rewriteFixtureFillEvidence(side: 'BUY' | 'SELL', change: (event: FabricEvent) => void) {
+    // Preserve a valid envelope and audit chain so the test isolates mandate attribution.
+    let previousHash: string | null = null;
+    let changed = 0;
+    tx(() => {
+      for (const row of rows()) {
+        const detail = JSON.parse(row.detail ?? 'null');
+        if (row.action === 'fill.recorded.v1' && detail.payload.side === side) {
+          change(detail);
+          detail.payloadHash = payloadHash(detail.payload);
+          expect(validateEvent(detail).ok).toBe(true);
+          changed++;
+        }
+        const record = auditRecord(previousHash, row.ts, row.actor, row.action, row.detail === null ? undefined : detail);
+        if (changed) run('UPDATE audit_log SET detail=?, prev_hash=?, hash=? WHERE id=?', record.detail, record.prev_hash, record.hash, row.id);
+        previousHash = record.hash;
+      }
+    });
+    expect(changed).toBe(side === 'BUY' ? 1 : 2);
+    expect(verifyAuditChain(rows()).ok).toBe(true);
+  }
+  it.each<{ mismatch: string; change: (event: FabricEvent) => void }>([
+    { mismatch: 'a different policy version', change: event => { event.policyVersion = 999; } },
+    { mismatch: 'no policy version', change: event => { delete event.policyVersion; } },
+    { mismatch: 'a strategy version outside the opening mandate', change: event => { event.strategyVersion = '9.0.0'; } },
+    { mismatch: 'no strategy version', change: event => { delete event.strategyVersion; } },
+    { mismatch: 'a strategy ID different from the position', change: event => { event.payload.strategy = 'donchian_breakout'; } },
+  ])('excludes BUY evidence with $mismatch from the closed-trade cohort', ({ change }) => {
+    settledSessionTrade();
+    rewriteFixtureFillEvidence('BUY', change);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ evidenceAccepted: true, certified: false, liveAllowed: false,
+      closedTradeEvidence: { inWindowClosed: 1, sessionLinkedClosed: 0, verifiedClosed: 0, excluded: 1 } });
+  });
+  it.each([
+    { source: 'stored outcome', mismatch: 'a different strategy version', version: '9.0.0' },
+    { source: 'stored outcome', mismatch: 'no strategy version', version: null },
+    { source: 'rebuilt decision', mismatch: 'a different strategy version', version: '9.0.0' },
+    { source: 'rebuilt decision', mismatch: 'no strategy version', version: null },
+  ])('excludes a closed trade when the $source has $mismatch', ({ source, version }) => {
+    const { report } = settledSessionTrade(false);
+    const setVersion = (value: string | null) => run("UPDATE decisions SET report=json_set(report,'$.strategy.version',?) WHERE id=?", value, report.id);
+    // Link from the altered decision only for the stored-outcome cases, leaving the immutable outcome hash intact.
+    if (source === 'stored outcome') setVersion(version);
+    expect(linkClosedTrades(START + 1)).toMatchObject({ linked: 1, verified: 1 });
+    setVersion(source === 'stored outcome' ? report.strategy.version : version);
+
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ evidenceAccepted: true, snapshotIntegrity: { ok: true },
+      closedTradeEvidence: { inWindowClosed: 1, sessionLinkedClosed: 1, verifiedClosed: 0, excluded: 1, netPnlUnits: '0' } });
+  });
+  it('excludes a closed trade when the BUY order points to a different decision', () => {
+    const { position } = settledSessionTrade();
+    run("UPDATE orders SET decision_id='different-decision' WHERE position_id=? AND side='BUY'", position.id);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ evidenceAccepted: true, snapshotIntegrity: { ok: true },
+      closedTradeEvidence: { inWindowClosed: 1, sessionLinkedClosed: 0, verifiedClosed: 0, excluded: 1 } });
+  });
+  it('counts a valid entry with partial and protective sells whose policy or strategy differs from the opening mandate', () => {
+    settledSessionTrade();
+    rewriteFixtureFillEvidence('SELL', event => {
+      event.policyVersion = 999;
+      delete event.strategyVersion;
+    });
+    // A policy accepted after the sampled window cannot replace its opening policy.
+    vi.setSystemTime(END + 1);
+    acceptPolicy('owner', DEFAULT_POLICY);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ evidenceAccepted: true, certified: false, liveAllowed: false,
+      closedTradeEvidence: { inWindowClosed: 1, sessionLinkedClosed: 1, verifiedClosed: 1, excluded: 0 } });
   });
   it('does not count duplicate fill evidence toward the closed-trade cohort', () => {
     settledSessionTrade();

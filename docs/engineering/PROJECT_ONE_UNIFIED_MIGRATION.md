@@ -154,6 +154,13 @@ migrations changed; high-severity audit passed with one existing low `minimatch`
 Full exact-revision, current-#140 compatibility and GitHub check results belong in the PR before
 integration. Keep the draft unmerged while those or its prerequisite stack remain incomplete.
 
+**CORTEX website evidence and PAPER cohort verification (Codex, extending #161 from `64c1ee3`):**
+the owner decision detail reuses QCI's verified perception reader. One panel in the existing
+consensus detail presents the original cutoff, regime, coverage, dissent and captured PAPER
+outcomes. The staged PAPER verifier checks entry fill evidence against the verified opening
+mandate before counting a closed position. See the [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#website-evidence-and-paper-cohort-scope)
+and #161 for evidence and rollback. Claude retains the F1/F2 financial writer and R1/R2 runtime packages.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

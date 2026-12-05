@@ -55,7 +55,7 @@ export function verifyPaperSoakSnapshot(directory: string, revision: string, ver
     // The canonical opening snapshot retains the engine lease epoch separately
     // from the session fence epoch; incomplete legacy snapshots are not proof.
     let recordedLeaseMatched: boolean | null = null;
-    let sessionFenceEpoch: number | null = null;
+    let openingScope: { fenceEpoch: number; mandate: TradingMandate } | null = null;
     if ('samples' in result) {
       const event = db.prepare('SELECT kind,from_state,to_state,ts,mandate_json,fence_epoch,seq FROM brainos_session_events WHERE session_id=? AND version=?')
         .get(BRAINOS_SESSION_ID, version);
@@ -66,7 +66,7 @@ export function verifyPaperSoakSnapshot(directory: string, revision: string, ver
         typeof mandate.authorized_by === 'string' && typeof mandate.strategy_config_version === 'string' &&
         mandate.authorized_at === result.sessionStartedAt && mandate.expires_at === result.mandateExpiresAt;
       if (mandateMatched && event && opening && mandate && positiveInteger(event.fence_epoch) && positiveInteger(event.seq)) {
-        sessionFenceEpoch = event.fence_epoch;
+        openingScope = { fenceEpoch: event.fence_epoch, mandate };
         // A sampled window cannot span a close, suspension, replacement, or regressing version.
         // A later legitimate transition does not invalidate historical evidence.
         const contradictory = db.prepare(`SELECT 1 FROM brainos_session_events WHERE session_id=? AND version<>? AND
@@ -90,7 +90,7 @@ export function verifyPaperSoakSnapshot(directory: string, revision: string, ver
         recordedLeaseMatched = opening.session_id === BRAINOS_SESSION_ID && opening.version === version &&
           opening.state === 'RUNNING' && opening.environment === 'PAPER' && opening.mind === 'SPOT_PAPER' &&
           opening.started_at === result.sessionStartedAt && opening.closed_at === null && opening.updated_at === event.ts &&
-          opening.suspend_reason === 'NONE' && opening.lease_epoch === result.leaseEpoch && opening.fence_epoch === sessionFenceEpoch &&
+          opening.suspend_reason === 'NONE' && opening.lease_epoch === result.leaseEpoch && opening.fence_epoch === event.fence_epoch &&
           typeof opening.lease_holder === 'string' && opening.lease_holder.length > 0 &&
           positiveInteger(opening.lease_acquired_at) && opening.lease_acquired_at <= result.sessionStartedAt;
         const current = db.prepare(`SELECT version,state,environment,mind,started_at,closed_at,suspend_reason,
@@ -102,7 +102,7 @@ export function verifyPaperSoakSnapshot(directory: string, revision: string, ver
           recordedLeaseMatched = recordedLeaseMatched && current.state === 'RUNNING' &&
             current.environment === 'PAPER' && current.mind === 'SPOT_PAPER' && current.closed_at === null &&
             current.suspend_reason === 'NONE' && current.started_at === result.sessionStartedAt && current.updated_at === event.ts &&
-            current.lease_epoch === result.leaseEpoch && current.fence_epoch === sessionFenceEpoch &&
+            current.lease_epoch === result.leaseEpoch && current.fence_epoch === event.fence_epoch &&
             current.lease_holder === opening.lease_holder && current.lease_acquired_at === opening.lease_acquired_at;
           mandateMatched = current.market_scope === mandate.market_scope && current.capital_ceiling === mandate.capital_ceiling &&
             current.authorized_at === mandate.authorized_at && current.authorized_by === mandate.authorized_by &&
@@ -138,9 +138,9 @@ export function verifyPaperSoakSnapshot(directory: string, revision: string, ver
     if (ownerAuthorizationMatched && 'samples' in result &&
         (!validControlTime || (typeof control.updatedAt === 'number' &&
           control.updatedAt > result.sessionStartedAt && control.updatedAt <= result.lastAt))) controlHistoryIntact = false;
-    const closedTradeEvidence = 'samples' in result && mandateMatched && sessionHistoryIntact && sessionFenceEpoch !== null &&
+    const closedTradeEvidence = 'samples' in result && mandateMatched && sessionHistoryIntact && openingScope &&
         ownerAuthorizationMatched && controlHistoryIntact && recordedLeaseMatched === true
-      ? paperSoakClosedCohort(db, rows, { version, fenceEpoch: sessionFenceEpoch, firstAt: result.firstAt, lastAt: result.lastAt })
+      ? paperSoakClosedCohort(db, rows, { ...openingScope, version, firstAt: result.firstAt, lastAt: result.lastAt })
       : null;
     checkSnapshot();
     const failureReasons = [
