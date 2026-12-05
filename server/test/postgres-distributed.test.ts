@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { freshDb, seedInstrument } from './helpers.js';
+import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { submitFixtureEntry } from './entryFixtures.js';
 import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
@@ -23,7 +23,7 @@ import { PostgresExitSettlement, type PostgresExitRequest } from '../src/exec/po
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { market } from '../src/market/store.js';
-import { walkBook } from '../src/market/quality.js';
+import { bookFreshForExecution, walkBook } from '../src/market/quality.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
@@ -426,6 +426,59 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     } finally { await client.end(); }
   });
 
+  // Reuse the incumbent OMS fixture and encrypted migration for each independent
+  // exit rehearsal. No hand-authored financial rows or replacement writer.
+  async function importExitFixture(target: string, fixtureDir: string, query: PgQuery) {
+    freshDb();
+    market.reset();
+    const {inst, last} = seedInstrument('ETHUSDT', {seed: 5});
+    acceptPolicy('owner', DEFAULT_POLICY);
+    updateControl('owner', {mode:'PAPER'});
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000, 'synthetic-exit-fixture');
+    const report: DecisionReport = {
+      createdAt: new Date().toISOString(), id: 'dec-pg-exit-fixture', candidateId: 'cand-pg-exit-fixture',
+      traceId: 'tr-pg-exit-fixture', asset: inst.base, instrumentId: inst.id, market: 'crypto', venue: 'binance',
+      strategy: {id:'trend_pullback',version:'1.0.0'}, regime: 'TREND_UP', direction: 'LONG',
+      reason:'synthetic exit fault fixture',supportingEvidence:[],opposingEvidence:[],
+      entryCondition:'fixture',invalidation:'fixture',
+      entryRef: last, stopLoss: last * 0.97,
+      takeProfit: [{price:last*1.045,fraction:0.5,r:1.5},{price:last*1.09,fraction:0.5,r:3}],
+      consensus: {id:'q',state:'STRONG_CONSENSUS',support:0.7,opposition:0.1,expiresAt:new Date(Date.now()+60_000).toISOString()},
+      decision: 'PAPER_TRADE', opportunity: {score:70,version:'v',factors:[],missing:[]},
+      risk:null,positionSize:null,expectedCosts:{feesUsd:null,spreadBps:null,slippageBps:null,costR:null,funding:'N/A (spot)'},
+      riskAssessment:[],missingInformation:[],dataFreshness:{quoteAgeMs:0,candleAgeMs:0,bookAgeMs:0,status:'fixture'},
+      finalDecision:'ENTER',steps:[],indicators:[],disclaimer:'Synthetic fixture — not market evidence',
+    };
+    const entry = submitFixtureEntry(report, 'bot');
+    expect(entry).toMatchObject({ok:true});
+    const position = openPositions()[0];
+    expect(position?.qty).toBeGreaterThan(4 * inst.stepSize);
+    const key = Buffer.alloc(32, 41), evidence = Buffer.alloc(32, 43);
+    const backup = createBackup({dir:fixtureDir,key,nowTs:Date.now()});
+    const stage = join(fixtureDir,'stage');
+    stageBackupRestore(join(fixtureDir,backup.file),stage,key,evidence);
+    expect(await importPostgresSnapshot(stage,target,query)).toMatchObject({destinationVerified:true,persisted:true,runtimeActivated:false});
+    return {inst, last, position};
+  }
+
+  async function readExitFixtureState(target: string, query: PgQuery) {
+    return {
+      orders:await query(`SELECT * FROM "${target}".orders ORDER BY id`),
+      fills:await query(`SELECT * FROM "${target}".fills ORDER BY id`),
+      positions:await query(`SELECT * FROM "${target}".positions ORDER BY id`),
+      ledger:await query(`SELECT * FROM "${target}".ledger_entries ORDER BY id`),
+      audit:await query(`SELECT * FROM "${target}".audit_log ORDER BY id`),
+      cash:BigInt(String((await query(`SELECT SUM(amount_units)::text AS balance FROM "${target}".ledger_entries WHERE account=$1`,[PAPER_ACCOUNT]))[0].balance)),
+    };
+  }
+
+  async function verifyExitFixtureClean(session: PostgresRehearsalSession) {
+    expect(await new PostgresPaperReconciliation(session).check()).toMatchObject({
+      ok:true, unresolvedOrders:0, missingProtection:0, fillEvidenceMismatches:0,
+      auditIntact:true, ledger:{ok:true,unitsMissing:0,unitsDivergence:0},
+    });
+  }
+
   it('rolls back a killed exit writer and reconciles a committed partial exit across independent connections', async () => {
     // TITAN T07/T40: exercise the actual F1 exit unit of work, not an invented
     // ledger table or a stub transaction. Isolate this fixture from other cases.
@@ -437,30 +490,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     // node-postgres. Consume only that victim's expected disconnection event.
     victim.on('error', () => {});
     try {
-      freshDb();
-      market.reset();
-      const {inst, last} = seedInstrument('ETHUSDT', {seed: 5});
-      acceptPolicy('owner', DEFAULT_POLICY);
-      updateControl('owner', {mode:'PAPER'});
-      ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000, 'synthetic-exit-fixture');
-      const report: DecisionReport = {
-        createdAt: new Date().toISOString(), id: 'dec-pg-exit-fixture', candidateId: 'cand-pg-exit-fixture',
-        traceId: 'tr-pg-exit-fixture', asset: inst.base, instrumentId: inst.id, market: 'crypto', venue: 'binance',
-        strategy: {id:'trend_pullback',version:'1.0.0'}, regime: 'TREND_UP', direction: 'LONG',
-        reason:'synthetic exit fault fixture',supportingEvidence:[],opposingEvidence:[],
-        entryCondition:'fixture',invalidation:'fixture',
-        entryRef: last, stopLoss: last * 0.97,
-        takeProfit: [{price:last*1.045,fraction:0.5,r:1.5},{price:last*1.09,fraction:0.5,r:3}],
-        consensus: {id:'q',state:'STRONG_CONSENSUS',support:0.7,opposition:0.1,expiresAt:new Date(Date.now()+60_000).toISOString()},
-        decision: 'PAPER_TRADE', opportunity: {score:70,version:'v',factors:[],missing:[]},
-        risk:null,positionSize:null,expectedCosts:{feesUsd:null,spreadBps:null,slippageBps:null,costR:null,funding:'N/A (spot)'},
-        riskAssessment:[],missingInformation:[],dataFreshness:{quoteAgeMs:0,candleAgeMs:0,bookAgeMs:0,status:'fixture'},
-        finalDecision:'ENTER',steps:[],indicators:[],disclaimer:'Synthetic fixture — not market evidence',
-      };
-      const entry = submitFixtureEntry(report, 'bot');
-      expect(entry).toMatchObject({ok:true});
-      const position = openPositions()[0];
-      expect(position?.qty).toBeGreaterThan(4 * inst.stepSize);
+      const {inst, position} = await importExitFixture(target, fixtureDir, a);
       // Explicit synthetic BOOK evidence, priced by the canonical depth walk.
       // This tests settlement, not real-market freshness or venue qualification.
       const book = market.deep.get(inst.id)?.book;
@@ -468,27 +498,11 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
         const fill = walkBook(book, 'sell', qty);
         return fill?.filledFully ? {price:fill.avgPrice,impactBps:fill.impactBps,basis:'BOOK'} : null;
       };
-      const key = Buffer.alloc(32, 41), evidence = Buffer.alloc(32, 43);
-      const backup = createBackup({dir:fixtureDir,key,nowTs:Date.now()});
-      const stage = join(fixtureDir,'stage');
-      stageBackupRestore(join(fixtureDir,backup.file),stage,key,evidence);
-      expect(await importPostgresSnapshot(stage,target,a)).toMatchObject({destinationVerified:true,persisted:true,runtimeActivated:false});
 
       const sa = new PostgresRehearsalSession(a,target), sb = new PostgresRehearsalSession(b,target);
       const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
-      const readState = async (query: PgQuery) => ({
-        orders:await query(`SELECT * FROM "${target}".orders ORDER BY id`),
-        fills:await query(`SELECT * FROM "${target}".fills ORDER BY id`),
-        positions:await query(`SELECT * FROM "${target}".positions ORDER BY id`),
-        ledger:await query(`SELECT * FROM "${target}".ledger_entries ORDER BY id`),
-        audit:await query(`SELECT * FROM "${target}".audit_log ORDER BY id`),
-        cash:BigInt(String((await query(`SELECT SUM(amount_units)::text AS balance FROM "${target}".ledger_entries WHERE account=$1`,[PAPER_ACCOUNT]))[0].balance)),
-      });
-      const reconciliation = new PostgresPaperReconciliation(sb);
-      const verifyClean = async () => expect(await reconciliation.check()).toMatchObject({
-        ok:true,unresolvedOrders:0,missingProtection:0,fillEvidenceMismatches:0,auditIntact:true,
-        ledger:{ok:true,unitsMissing:0,unitsDivergence:0},
-      });
+      const readState = (query: PgQuery) => readExitFixtureState(target,query);
+      const verifyClean = () => verifyExitFixtureClean(sb);
       const fence = (await leasesA.acquireOrRenew('engine','titan-exit-writer',60_000))!;
       const before = await readState(b);
       await verifyClean();
@@ -585,6 +599,132 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       expect(await leasesB.release(successor)).toBe(true);
     } finally {
       await Promise.allSettled([victim.end(),ackClient.end()]);
+      try { await a(`DROP SCHEMA IF EXISTS "${target}" CASCADE`); }
+      finally { closeDb(); market.reset(); rmSync(fixtureDir,{recursive:true,force:true}); }
+    }
+  }, 60_000);
+
+  it('settles one partial exit under twelve competing real PostgreSQL writers', async () => {
+    // QN01/QN02/QN12 + TITAN T40: same canonical exit, stale observed quantity
+    // for every contender. Exercise real independent connections and observed
+    // lock contention, not a mutex mock, fixture-only order, or live venue.
+    const target = 'mia_rehearsal_exit_' + randomUUID().replace(/-/g, '').slice(0, 20);
+    const fixtureDir = mkdtempSync(join(tmpdir(), 'mia-pg-exit-race-'));
+    const clients = Array.from({length:12}, () => new pg.Client({
+      connectionString:testUrl(), connectionTimeoutMillis:5_000, statement_timeout:20_000,
+    }));
+    try {
+      const {inst, last, position} = await importExitFixture(target, fixtureDir, a);
+      await Promise.all(clients.map(client => client.connect()));
+      const pids = await Promise.all(clients.map(async client =>
+        Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)));
+      expect(new Set(pids).size).toBe(12);
+      const observerPids = [
+        Number((await a('SELECT pg_backend_pid() AS pid'))[0].pid),
+        Number((await b('SELECT pg_backend_pid() AS pid'))[0].pid),
+      ];
+      expect(pids.some(pid => observerPids.includes(pid))).toBe(false);
+
+      const leases = new PostgresLeases(new PostgresRehearsalSession(a,target));
+      const fence = (await leases.acquireOrRenew('engine','qn-exit-race',60_000))!;
+      const readState = () => readExitFixtureState(target,b);
+      const verifyClean = () => verifyExitFixtureClean(new PostgresRehearsalSession(b,target));
+      await verifyClean();
+      const before = await readState();
+      const at = Number((await b('SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint::text AS now'))[0].now);
+      // Fixture-only book anchored to the database clock. It is depth-walked,
+      // not substituted with a ticker or represented as prospective evidence.
+      setBook(inst.id,last,at);
+      const book = market.deep.get(inst.id)?.book;
+      let priceCalls = 0;
+      const request: PostgresExitRequest = {
+        positionId:position.id, expectedQty:position.qty, wantQty:position.qty/2,
+        reason:'TP1', feeRate:DEFAULT_POLICY.feeRate, fence,
+        lot:{stepSize:inst.stepSize,minQty:inst.minQty}, at,
+        priceExit:(qty,_buffer,dbNow) => {
+          priceCalls++;
+          if (!bookFreshForExecution(book,dbNow)) return null;
+          const fill = walkBook(book,'sell',qty);
+          return fill?.filledFully ? {price:fill.avgPrice,impactBps:fill.impactBps,basis:'BOOK'} : null;
+        },
+      };
+      const writers = clients.map(client => {
+        const query: PgQuery = async (sql,params=[]) => (await client.query(sql,params)).rows;
+        return new PostgresExitSettlement(new PostgresRehearsalSession(query,target));
+      });
+
+      // Hold the actual *first* canonical fence lock before launching all 12
+      // writers, then prove each backend is waiting before releasing it.
+      await a('BEGIN');
+      let attempts: Promise<PromiseSettledResult<Awaited<ReturnType<PostgresExitSettlement['settle']>>>[]> | undefined;
+      try {
+        await a(`SELECT epoch FROM "${target}".runtime_lease_epochs WHERE name=$1 FOR UPDATE`,[fence.name]);
+        attempts = Promise.allSettled(writers.map(writer => writer.settle(request)));
+        let blocked = 0;
+        for (let i=0; i<80 && blocked!==12; i++) {
+          blocked = Number((await b(`SELECT count(*)::text AS n FROM unnest($1::integer[]) AS worker(pid)
+            WHERE cardinality(pg_blocking_pids(worker.pid)) > 0`,[pids]))[0].n);
+          if (blocked!==12) await new Promise(resolve => setTimeout(resolve,25));
+        }
+        expect(blocked).toBe(12);
+        expect(await readState()).toEqual(before);
+        expect(priceCalls).toBe(0);
+      } finally {
+        await a('ROLLBACK');
+        if (attempts) await attempts;
+      }
+      const outcomes = await attempts!;
+      const fulfilled = outcomes.flatMap(outcome => outcome.status==='fulfilled' ? [outcome.value] : []);
+      expect(fulfilled).toHaveLength(12);
+      expect(fulfilled.filter(value=>value===null)).toHaveLength(11);
+      const [winner] = fulfilled.filter(value=>value!==null);
+      expect(winner).toMatchObject({closed:false});
+      expect(winner!.qty).toBeGreaterThan(0);
+      expect(winner!.qty).toBeLessThan(position.qty);
+      expect(priceCalls).toBe(1);
+
+      const after = await readState();
+      expect(after.orders).toHaveLength(before.orders.length+1);
+      expect(after.fills).toHaveLength(before.fills.length+1);
+      expect(after.ledger).toHaveLength(before.ledger.length+2);
+      expect(after.audit).toHaveLength(before.audit.length+1);
+      expect(after.positions).toHaveLength(before.positions.length);
+      const remaining = Number(after.positions.find(row=>row.id===position.id)?.qty);
+      expect(remaining).toBeCloseTo(position.qty-winner!.qty,10);
+      expect(remaining).toBeGreaterThan(0);
+      expect(after.positions.find(row=>row.id===position.id)).toMatchObject({status:'OPEN'});
+      expect(after.orders.find(row=>row.client_order_id===`stop-${position.id}`)).toMatchObject({status:'ACTIVE',qty:remaining});
+      const exitOrders = after.orders.filter(row=>String(row.client_order_id).startsWith(`exit-${position.id}-`));
+      expect(exitOrders).toHaveLength(1);
+      expect(exitOrders[0]).toMatchObject({client_order_id:`exit-${position.id}-1`,id:winner!.orderId,status:'FILLED',
+        qty:winner!.qty,filled_qty:winner!.qty});
+      const fills = after.fills.filter(row=>row.order_id===winner!.orderId);
+      expect(fills).toHaveLength(1);
+      expect(fills[0]).toMatchObject({id:winner!.fillId,qty:winner!.qty,price:winner!.price});
+      const ledgerRows = after.ledger.filter(row=>row.ref===winner!.orderId);
+      const sellUnits = BigInt(toUnits(Number(fills[0].qty)*Number(fills[0].price)));
+      const feeUnits = BigInt(toUnits(-Number(fills[0].fee)));
+      expect(ledgerRows.map(row=>({kind:row.kind,units:String(row.amount_units)})).sort((left,right)=>
+        String(left.kind).localeCompare(String(right.kind)))).toEqual([
+        {kind:'FEE',units:String(feeUnits)},{kind:'SELL',units:String(sellUnits)},
+      ]);
+      expect(after.cash-before.cash).toBe(sellUnits+feeUnits);
+      expect(verifyAuditChain(after.audit).ok).toBe(true);
+      await verifyClean();
+
+      // Retrying the same observed state after settlement is a no-op. A stale
+      // lease also cannot mutate the remaining quantity after a real takeover.
+      expect(await writers[0].settle(request)).toBeNull();
+      expect(await leases.release(fence)).toBe(true);
+      const successor = (await leases.acquireOrRenew('engine','qn-exit-race-successor',60_000))!;
+      expect(successor.epoch).toBe(fence.epoch+1);
+      await expect(writers[1].settle({...request,expectedQty:remaining,wantQty:remaining})).rejects.toThrow(/Engine lease lost/);
+      expect(await readState()).toEqual(after);
+      expect(priceCalls).toBe(1);
+      expect(await leases.release(successor)).toBe(true);
+      await verifyClean();
+    } finally {
+      await Promise.allSettled(clients.map(client=>client.end()));
       try { await a(`DROP SCHEMA IF EXISTS "${target}" CASCADE`); }
       finally { closeDb(); market.reset(); rmSync(fixtureDir,{recursive:true,force:true}); }
     }

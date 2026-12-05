@@ -120,6 +120,14 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry and logout against canonical PostgreSQL rehearsal settings and sessions. | Rehearsal only. Vercel serves the wallet interface and its API remains gated. |
 
+**QUANTUM NEXUS P0 (Codex V1, base `94dd29e`, stacked draft):** nine briefs mapped in
+[traceability](BRAINOS_SPEC_TRACEABILITY.md#quantum-nexus-p0--foundation-synapse-and-chronosreflex).
+Extends real PG exit contention assertions, existing NEXUS fill contracts, provider evidence truth
+and prospective PAPER qualification. No financial writer or scheduler ownership changes, new migration,
+parallel fabric, production credential, or hosting cutover. #156 and #157 remain related dependencies.
+Do not merge this stack without independent review and the full merged-head gate; withheld later
+phases remain blocked by the actual prospective PAPER window and canonical release controls.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

@@ -780,3 +780,27 @@ and runtime gates and the canonical prospective PAPER qualification pass.
 
 Rollback of this draft is a normal revert: no data/schema migration, provider,
 hosting settings, deployment promotion or financial mutation is introduced.
+
+## QUANTUM NEXUS P0 — foundation, SYNAPSE and CHRONOS/REFLEX
+
+Baseline: `94dd29e2f9c30f2f94bb9d3afa6b4fb02ce3a017`, PR #140.
+The nine owner-provided P0 foundation/design/implementation briefs (files numbered
+8–16) are requirements, not replacement code. No alternate execution engine,
+database, event bus, scheduler, deployment host, secret transport or LIVE unlock
+is introduced. Existing one-writer and mandatory qualification gates govern.
+
+| Requirement | Disposition in this increment | Remaining evidence / dependency |
+|---|---|---|
+| MIA-QN-01–04: transactional foundation, fenced settlement, reservation and reconciliation | Extend V1: exercise the actual PostgreSQL PAPER exit settlement with 12 distinct concurrent connections contending on its real fence lock; verify single partial exit, no duplicate economic effects, exact accounting and stale-fence denial after takeover. Require the named assertion in existing PG16 evidence inventory. | This is exit settlement, not a reservation race or a production single-writer proof. Claude F1/F2 owns canonical admission, reservation, reconcile, lost-ack and financial cutover. |
+| MIA-QN-05–06: strictly typed signal envelope, producer/consumer ownership and validation | Harden existing `fabric/contracts.ts` and `fabric/catalog.ts` for canonical JSON, bounded structure, secret-key rejection, causal identity and active `fill.recorded.v1` payload. Keep canonical event producer and consumers; reject catalog-only topics without an implemented producer. | No claim of full engine-to-engine routing, durable per-source sequence advancement or authenticated cross-process publication. |
+| MIA-QN-07: bounded routing and admission | REUSE existing fabric and bounded lanes. | Related PR #156 and Claude R1/R2/#157 address ingress/runtime sequencing. No second queue or scheduler. |
+| MIA-QN-08: real-source integrity | Use the existing provider registry and shared transport cooldown/circuit in the actual market quality/entry gate. Unregistered/mismatched sources cannot corroborate; pending or explicitly disabled adapters cannot fetch; throttled primary source cannot authorize entry. Independently verify protective exits still settle. Existing Binance Spot public mirror, Kraken and Coinbase adapters remain the real source contracts; no invented feeds. | Cross-process provider health persistence, authenticated observation identity, independent live data availability and recovery measurements remain unqualified. |
+| MIA-QN-09–10: durable CHRONOS and independent REFLEX | REUSE existing fenced lane state and protection path; regression verifies new source gate does not disable REFLEX. | R1/R2, continuous supervision, fault recovery and hosted independent protection are still gated. |
+| MIA-QN-11–12: prospective evidence and release qualification | Harden existing PAPER soak evaluator and pinned QA assertions: bind sample identities and fences to the canonical opening owner-audit/mandate record, reject ambiguous observations and reject audited interruptions or scope drift. | No 336-hour prospective PAPER window or independent production latency/profitability certification has occurred. Do not infer readiness from synthetic tests. |
+
+Related #140 is the integration target; #156 (market ingress / DEEP), #157
+(durable lane driver), and #160 (SMC) remain separate, not wholesale imports.
+ADR-INFRA-001 remains Vercel-only; Cloudflare is DNS-only. Phase 4+ quantum-inspired
+optimization, MAHORAGA adaptation, LEVIATHAN whale reference signals and AEGIS
+release authority are deferred under this specification's explicit gate order.
+No claim of quantum hardware, unreverse-engineerable software or guaranteed returns.

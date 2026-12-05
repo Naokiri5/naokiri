@@ -5,7 +5,7 @@
  *  - ACTIVE_BEST_EFFORT     the owner already publishes it as an in-process bus notification (core/bus.ts topic);
  *  - ACTIVE_DURABLE        the owner records the event in the same transaction as the authoritative state;
  *  - STATE_EXISTS_NO_EVENT  the authoritative state already exists (OMS, ledger, DITAS tables, the in-memory book…);
- *                           no fabric event is emitted yet — a later phase (N2) records events ABOUT committed state;
+ *                           no fabric event is emitted yet — validation rejects it until an actual producer is wired;
  *  - RESERVED               no producer exists (e.g. QMC, whose 1,000-profile registry was not supplied). Validation
  *                           rejects RESERVED topics, so nothing can fake activity.
  * Read-only metadata: importing this file changes no behaviour.
@@ -17,26 +17,30 @@ export type SourceClass = 'MARKET' | 'PROVIDER' | 'STRATEGY' | 'QMC' | 'QCI' | '
 export type AccessClass = 'PUBLIC_MARKET' | 'OWNER_PRIVATE' | 'SYSTEM_RESTRICTED';
 
 export interface TopicSpec {
-  topic: string;
+  readonly topic: string;
   /** Registered producer identity (= owner file, `/`→`:`, no extension). Only this producer may emit the topic. */
-  producer: string;
+  readonly producer: string;
   /** Existing source file that owns the authoritative state, relative to server/src. `null` while RESERVED. */
-  ownerFile: string | null;
-  sourceClass: SourceClass;
-  consumers: string[];
-  priority: Priority;
-  durability: Durability;
-  retention: 'HOT_ONLY' | '30D' | '1Y' | 'PERMANENT';
-  accessClass: AccessClass;
-  maxPayloadBytes: number;
-  status: TopicStatus;
+  readonly ownerFile: string | null;
+  readonly sourceClass: SourceClass;
+  readonly consumers: readonly string[];
+  readonly priority: Priority;
+  readonly durability: Durability;
+  readonly retention: 'HOT_ONLY' | '30D' | '1Y' | 'PERMANENT';
+  readonly accessClass: AccessClass;
+  readonly maxPayloadBytes: number;
+  readonly status: TopicStatus;
   /** core/bus.ts topic the owner already publishes today, if any. */
-  busTopic: string | null;
+  readonly busTopic: string | null;
   /** Where the authoritative record lives today (table/structure), or why the topic is reserved. */
-  authority: string;
+  readonly authority: string;
 }
 
-const t = (s: Omit<TopicSpec, 'producer'>): TopicSpec => ({ ...s, producer: s.ownerFile ? s.ownerFile.replace(/\.ts$/, '').replace(/\//g, ':') : `reserved:${s.topic.split('.')[0]}` });
+const t = (s: Omit<TopicSpec, 'producer'>): TopicSpec => Object.freeze({
+  ...s,
+  consumers: Object.freeze([...s.consumers]),
+  producer: s.ownerFile ? s.ownerFile.replace(/\.ts$/, '').replace(/\//g, ':') : `reserved:${s.topic.split('.')[0]}`,
+});
 
 export const CATALOG: readonly TopicSpec[] = Object.freeze([
   t({ topic: 'market.ticker.updated.v1', ownerFile: 'market/fabric.ts', sourceClass: 'MARKET', consumers: ['market/scanner', 'web'], priority: 'P2', durability: 'BEST_EFFORT', retention: 'HOT_ONLY', accessClass: 'PUBLIC_MARKET', maxPayloadBytes: 4_096, status: 'ACTIVE_BEST_EFFORT', busTopic: 'ticker', authority: 'market/store.ts hot state' }),

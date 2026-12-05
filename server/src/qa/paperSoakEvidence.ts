@@ -26,13 +26,21 @@ export interface PaperSoakAuditRow {
   detail: string | null; prev_hash: string | null; hash: string;
 }
 const positiveInteger = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+const OBSERVATION_FIELDS = [
+  'revision', 'sessionVersion', 'sessionStartedAt', 'mandateExpiresAt', 'leaseEpoch',
+  'integrityCheckedAt', 'protectionAttempt', 'protectionFinishedAt', 'protectionMaxAgeMs', 'healthy',
+] as const satisfies readonly (keyof PaperSoakObservation)[];
 
 /** Shared strict decoder; callers still must verify provenance, time and scope before using a sample. */
 export function parseObservation(raw: string | null): PaperSoakObservation {
   const o: unknown = JSON.parse(raw ?? '');
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('invalid observation');
   const p = o as Record<string, unknown>;
-  if (typeof p.revision !== 'string' || !PAPER_SOAK_REVISION.test(p.revision) ||
+  // The v1 writer uses auditRecord's JSON.stringify format. Requiring its exact field
+  // set and round-trip bytes rejects ambiguous duplicate keys and unversioned metrics.
+  if (Object.keys(p).length !== OBSERVATION_FIELDS.length ||
+      !OBSERVATION_FIELDS.every(field => Object.hasOwn(p, field)) || JSON.stringify(p) !== raw ||
+      typeof p.revision !== 'string' || !PAPER_SOAK_REVISION.test(p.revision) ||
       ![p.sessionVersion, p.sessionStartedAt, p.mandateExpiresAt, p.leaseEpoch,
         p.integrityCheckedAt, p.protectionMaxAgeMs].every(positiveInteger) ||
       !(p.protectionAttempt === null || positiveInteger(p.protectionAttempt)) ||
@@ -51,7 +59,7 @@ export function evaluatePaperSoak(rows: readonly PaperSoakAuditRow[], expectedRe
   const fail = (reason: string) => ({ ...base, observationWindowComplete: false, reason });
   if (!PAPER_SOAK_REVISION.test(expectedRevision) || !positiveInteger(sessionVersion) || !positiveInteger(now)) return fail('invalid revision, session or clock');
   if (rows.some((row, i) => !positiveInteger(row.id) || (i > 0 && row.id <= rows[i - 1].id)) || !verifyAuditChain([...rows]).ok) return fail('audit chain mismatch');
-  let first: { at: number; data: PaperSoakObservation } | undefined;
+  let first: { id: number; at: number; data: PaperSoakObservation } | undefined;
   let last: typeof first;
   let samples = 0;
   for (const row of rows) {
@@ -69,7 +77,7 @@ export function evaluatePaperSoak(rows: readonly PaperSoakAuditRow[], expectedRe
       return fail('unhealthy, stale, future, or mismatched observation');
     if (!first) {
       if (row.ts - p.sessionStartedAt > PAPER_SOAK_MAX_GAP_MS) return fail('missing beginning of prospective session');
-      first = { at: row.ts, data: p };
+      first = { id: row.id, at: row.ts, data: p };
     }
     if (p.sessionStartedAt !== first.data.sessionStartedAt || p.mandateExpiresAt !== first.data.mandateExpiresAt ||
         p.leaseEpoch !== first.data.leaseEpoch || p.protectionMaxAgeMs !== first.data.protectionMaxAgeMs)
@@ -78,12 +86,13 @@ export function evaluatePaperSoak(rows: readonly PaperSoakAuditRow[], expectedRe
         p.integrityCheckedAt <= last.data.integrityCheckedAt ||
         p.protectionAttempt <= last.data.protectionAttempt! ||
         p.protectionFinishedAt <= last.data.protectionFinishedAt!)) return fail('gap, reused or regressing evidence');
-    last = { at: row.ts, data: p };
+    last = { id: row.id, at: row.ts, data: p };
     samples++;
   }
   if (!first || !last) return fail('no matching prospective observations');
   const elapsedMs = last.at - first.at;
   return { ...base, observationWindowComplete: elapsedMs >= PAPER_SOAK_MS, firstAt: first.at, lastAt: last.at,
+    firstAuditId: first.id, lastAuditId: last.id, leaseEpoch: first.data.leaseEpoch,
     samples, elapsedMs, sessionStartedAt: first.data.sessionStartedAt, mandateExpiresAt: first.data.mandateExpiresAt,
     reason: elapsedMs >= PAPER_SOAK_MS
       ? 'sampled 14-day window complete; independent continuous-runtime and release certification remain required'

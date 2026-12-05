@@ -45,6 +45,12 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  { file: 'server/test/quality.test.ts', fullName: 'data quality gate (Part 32.2) refuses invented source identities and excludes a registered, unrelated market' },
+  { file: 'server/test/quality.test.ts', fullName: 'provider circuit entry safety blocks new entries on shared throttling while independent REFLEX settles a protective stop' },
+  { file: 'server/test/fabric-contracts.test.ts', fullName: 'canonical JSON and payload hash refuses values JSON cannot represent faithfully' },
+  { file: 'server/test/fabric-contracts.test.ts', fullName: 'event envelope validation (fail closed) a state-only topic cannot masquerade as an implemented producer' },
+  { file: 'server/test/fabric-contracts.test.ts', fullName: 'durable fill replay boundary requires verified PAPER account, occurrence, order and position provenance' },
+  { file: 'server/test/fabric-contracts.test.ts', fullName: 'topic catalog protects declared ownership and consumer routes from mutation in-process' },
   { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies retains 100 canonical roles, exact domain/division/capability counts and no execution authority' },
   { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies freezes metadata and binding trees without breaking evaluator fault injection' },
   { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies separates policy-only and unavailable roles from predictive evidence' },
@@ -137,6 +143,8 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'recognizes a complete sampled 14-day window without certifying or enabling LIVE',
     'rejects missing, future, tampered and wrong-session evidence',
     'uses an actual sampled window, not caller-supplied elapsed time',
+    'does not accept unknown observation field even with a recomputed audit chain',
+    'rejects duplicate JSON keys instead of accepting the last value',
   ].map(title => ({ file: 'server/test/paper-soak.test.ts', fullName: `prospective PAPER soak evidence ${title}` })),
   ...[
     'appends exactly one fenced observation from an actual authorized PAPER session without financial writes',
@@ -146,6 +154,11 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'rejects final ledger drift and unresolved orders despite a complete sampled window',
     'rejects an open position without matching fill evidence or a canonical protective stop',
     'rejects a mismatched opening mandate and legacy stored LIVE even with a complete audit chain',
+    'rejects a persisted opening event without its atomic owner authorization audit',
+    'rejects a claimed observation epoch contradicting the persisted session lease epoch',
+    'rejects a newer session version without its persisted later transition',
+    'rejects same-version mandate drift despite an intact historical owner audit',
+    'rejects in-window control changes even when the final PAPER control and sample chain look healthy',
     'never records an offline, unlabeled, or lost-fence sample',
     'rejects a closed or replaced session during the sampled window even when PAPER mode is restored',
     'permits a session transition after the completed historical sample, without certifying LIVE',

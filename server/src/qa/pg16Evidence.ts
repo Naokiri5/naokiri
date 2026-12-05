@@ -19,6 +19,7 @@ export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'preserves one canonical client order identity under competing writes and unresolved reconciliation',
   'does not replay a consumed lane dispatch after a lost commit acknowledgement',
   'rolls back a killed exit writer and reconciles a committed partial exit across independent connections',
+  'settles one partial exit under twelve competing real PostgreSQL writers',
 ].map(title => ({ file: 'server/test/postgres-distributed.test.ts',
   fullName: `distributed PostgreSQL rehearsal (two independent connections) ${title}` }));
 

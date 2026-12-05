@@ -9,13 +9,13 @@ import { all, closeDb, run, tx } from '../src/db/db.js';
 import { setupOwner } from '../src/api/auth.js';
 import { updateControl } from '../src/core/mode.js';
 import { acquireOrRenewLease, releaseLease } from '../src/ops/lease.js';
-import { authorizePaperSpotSession } from '../src/ops/durableSession.js';
+import { authorizePaperSpotSession, openPaperSpotSession, requestPaperSpotClose } from '../src/ops/durableSession.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { recordPaperSoakObservation } from '../src/ops/paperSoak.js';
 import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
-import { evaluatePaperSoak, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MS, PAPER_SOAK_MAX_GAP_MS,
+import { evaluatePaperSoak, parseObservation, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MS, PAPER_SOAK_MAX_GAP_MS,
   type PaperSoakObservation, type PaperSoakAuditRow } from '../src/qa/paperSoakEvidence.js';
 import { payloadHash } from '../src/fabric/contracts.js';
 import { setSetting } from '../src/core/settings.js';
@@ -77,6 +77,7 @@ describe('prospective PAPER soak evidence', () => {
     ['changed revision', (s: ReturnType<typeof observations>) => { s[5].detail.revision = 'b'.repeat(40); }],
     ['changed epoch', (s: ReturnType<typeof observations>) => { s[5].detail.leaseEpoch++; }],
     ['changed expiry', (s: ReturnType<typeof observations>) => { s[5].detail.mandateExpiresAt++; }],
+    ['unknown observation field', (s: ReturnType<typeof observations>) => { Object.assign(s[5].detail, { claimedUptime: 100 }); }],
   ] as const)('does not accept %s even with a recomputed audit chain', (_label, mutate) => {
     const samples = observations(); mutate(samples);
     expect(evaluatePaperSoak(chain(samples), SHA, 1, END)).toMatchObject({
@@ -86,6 +87,10 @@ describe('prospective PAPER soak evidence', () => {
     const short = observations().slice(0, 2);
     expect(evaluatePaperSoak(chain(short), SHA, 1, END + PAPER_SOAK_MS).observationWindowComplete).toBe(false);
     expect(PAPER_SOAK_MAX_GAP_MS).toBeGreaterThan(INTERVAL);
+  });
+  it('rejects duplicate JSON keys instead of accepting the last value', () => {
+    const raw = JSON.stringify(observations()[0].detail);
+    expect(() => parseObservation(raw.replace('"healthy":true', '"healthy":false,"healthy":true'))).toThrow(/invalid observation/);
   });
 });
 
@@ -107,11 +112,12 @@ describe('fenced PAPER soak observation writer', () => {
   afterEach(() => {
     market.reset(); vi.unstubAllEnvs(); config.offline = offline; vi.useRealTimers(); closeDb(); rmSync(dir, { recursive: true, force: true });
   });
-  function start() {
+  function start(recordAuthorization = true) {
     const fence = acquireOrRenewLease('engine', 'soak-leader', 60_000)!;
     vi.setSystemTime(START); seedProtectionCheckpoint(fence);
     storeIntegrityResult({ ok: true, checks: [] }, 'takeover', START, fence);
-    authorizePaperSpotSession(engine, fence, { capitalCeiling: 5_000, durationHours: 360, authorizedBy: 'owner' });
+    (recordAuthorization ? authorizePaperSpotSession : openPaperSpotSession)(
+      engine, fence, { capitalCeiling: 5_000, durationHours: 360, authorizedBy: 'owner' });
     storeIntegrityResult({ ok: true, checks: [] }, 'runtime', START, fence);
     return fence;
   }
@@ -146,10 +152,10 @@ describe('fenced PAPER soak observation writer', () => {
       { cwd:REPO_ROOT, encoding:'utf8', env:{PATH:process.env.PATH, MIA_OFFLINE:'1', MIA_AUTH_MODE:'passphrase'}, timeout:15_000 });
   }
   // These are synthetic time fixtures in a real isolated SQLite database, not an actual 14-day run.
-  function seedCompleteFixture() {
-    const fence = start();
+  function seedCompleteFixture(options: { recordAuthorization?: boolean; recordedLeaseEpoch?: number } = {}) {
+    const fence = start(options.recordAuthorization);
     tx(() => { for (const { ts, detail } of observations())
-      audit(PAPER_SOAK_ACTOR, PAPER_SOAK_ACTION, { ...detail, leaseEpoch: fence.epoch }, ts); });
+      audit(PAPER_SOAK_ACTOR, PAPER_SOAK_ACTION, { ...detail, leaseEpoch: options.recordedLeaseEpoch ?? fence.epoch }, ts); });
     vi.setSystemTime(END);
   }
   it('audits a staged encrypted backup without opening or modifying the active database', () => {
@@ -263,6 +269,61 @@ describe('fenced PAPER soak observation writer', () => {
       liveAllowed:false, mandateMatched:false, paperControl:false,
       failureReasons:['persisted opening mandate mismatch','staged control is not unpaused PAPER']});
   });
+  it('rejects a persisted opening event without its atomic owner authorization audit', () => {
+    seedCompleteFixture({ recordAuthorization: false });
+    const result = verifyStage(stage());
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ observationWindowComplete: true, evidenceAccepted: false,
+      mandateMatched: true, ownerAuthorizationMatched: false, certified: false, liveAllowed: false,
+      failureReasons: ['missing or mismatched owner opening authorization audit'] });
+  });
+  it('rejects a claimed observation epoch contradicting the persisted session lease epoch', () => {
+    seedCompleteFixture({ recordedLeaseEpoch: 999 });
+    const result = verifyStage(stage());
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ observationWindowComplete: true, evidenceAccepted: false,
+      ownerAuthorizationMatched: true, recordedLeaseMatched: false, certified: false, liveAllowed: false,
+      failureReasons: ['persisted session contradicts sampled lease scope'] });
+  });
+  it('rejects a newer session version without its persisted later transition', () => {
+    seedCompleteFixture();
+    run('UPDATE brainos_sessions SET version=2, updated_at=?', END + 1);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ observationWindowComplete: true, evidenceAccepted: false,
+      ownerAuthorizationMatched: true, recordedLeaseMatched: false, certified: false, liveAllowed: false,
+      failureReasons: ['persisted session contradicts sampled lease scope'] });
+  });
+  it('rejects same-version mandate drift despite an intact historical owner audit', () => {
+    seedCompleteFixture();
+    run('UPDATE brainos_sessions SET capital_ceiling=capital_ceiling+1 WHERE version=1');
+    const result = verifyStage(stage());
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ observationWindowComplete: true, evidenceAccepted: false,
+      mandateMatched: false, ownerAuthorizationMatched: true, closedTradeEvidence: null,
+      certified: false, liveAllowed: false, failureReasons: ['persisted opening mandate mismatch'] });
+  });
+  it('rejects in-window control changes even when the final PAPER control and sample chain look healthy', () => {
+    const fence = start();
+    const samples = observations();
+    tx(() => {
+      for (const { ts, detail } of samples) {
+        if (ts === START + INTERVAL) {
+          vi.setSystemTime(ts - 2);
+          updateControl('owner', { pausedNewOrders: true });
+          vi.setSystemTime(ts - 1);
+          updateControl('owner', { pausedNewOrders: false });
+        }
+        audit(PAPER_SOAK_ACTOR, PAPER_SOAK_ACTION, { ...detail, leaseEpoch: fence.epoch }, ts);
+      }
+    });
+    vi.setSystemTime(END);
+    const result = verifyStage(stage());
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ observationWindowComplete: true, evidenceAccepted: false,
+      ownerAuthorizationMatched: true, controlHistoryIntact: false, paperControl: true, liveAllowed: false,
+      failureReasons: ['control or mandate authorization changed during sampled window'] });
+  });
   it('rejects a closed or replaced session during the sampled window even when PAPER mode is restored', () => {
     seedCompleteFixture();
     run(`INSERT INTO brainos_session_events(session_id, version, from_state, to_state, kind, fence_epoch, ts)
@@ -275,11 +336,11 @@ describe('fenced PAPER soak observation writer', () => {
   it('permits a session transition after the completed historical sample, without certifying LIVE', () => {
     seedCompleteFixture();
     vi.setSystemTime(END + 1);
-    run(`INSERT INTO brainos_session_events(session_id, version, from_state, to_state, kind, fence_epoch, ts)
-      SELECT session_id, 2, 'RUNNING', 'CLOSED', 'OWNER_CLOSE', fence_epoch, ? FROM brainos_sessions`, END + 1);
+    expect(requestPaperSpotClose(END + 1)).toMatchObject({ version: 2, state: 'CLOSING_DRAINING_ENTRIES' });
     const result = verifyStage(stage());
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({sessionHistoryIntact:true, observationWindowComplete:true, evidenceAccepted:true, liveAllowed:false});
+    expect(JSON.parse(result.stdout)).toMatchObject({sessionHistoryIntact:true, recordedLeaseMatched:true,
+      observationWindowComplete:true, evidenceAccepted:true, liveAllowed:false});
   });
   it('never records an offline, unlabeled, or lost-fence sample', () => {
     const fence = start();
