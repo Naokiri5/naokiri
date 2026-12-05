@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
 import { freshDb, seedInstrument } from './helpers.js';
 import { buildApp } from '../src/index.js';
 import { failureGate } from '../src/core/ratelimit.js';
+import { buildPaperFillEvent } from '../src/exec/fillEvents.js';
 import { buildEvent, type FabricEvent } from '../src/fabric/contracts.js';
 import { topicSpec } from '../src/fabric/catalog.js';
 import { ENGINES, SIGNALS, SIGNAL_NAMES, AUTHORITATIVE, LEVIATHAN_MODULES, validateEngineGraph, producersOf, type EngineSpec } from '../src/fabric/signals.js';
@@ -24,10 +25,11 @@ const ticker = (over: Partial<FabricEvent> & { payload?: Record<string, unknown>
   ...(over.sourceSequence ? { sourceSequence: over.sourceSequence } : {}),
   payload: over.payload ?? { last: 64000 },
 }, NOW);
-const fill = (id: string) => buildEvent({
-  eventId: id, eventType: SIGNALS.ORDER_FILLED, source: 'exec:oms', sourceClass: 'OMS', traceId: `t_${id}`, occurredAt: null,
-  producerVersion: '4.1.0', dataStatus: 'VERIFIED', accessClass: 'OWNER_PRIVATE', environment: 'PAPER', payload: { fillId: id },
-}, NOW);
+const fill = (id: string) => buildPaperFillEvent({
+  fillId: id, orderId: `order_${id}`, positionId: `position_${id}`, instrumentId: 'binance:BTCUSDT',
+  decisionId: null, side: 'BUY', qty: 1, price: 64_000, fee: 64, impactBps: 0, at: NOW,
+  closed: false, strategy: 'trend_pullback', netPnlAfterFill: 0,
+}, { session: null });
 
 describe('SYNAPSE signal and engine registry', () => {
   it('maps all 12 signals to catalogued topics', () => {
@@ -139,8 +141,9 @@ describe('SYNAPSE dispatcher', () => {
   });
   it('refuses venue sequences on non-market topics, so other producers cannot open or poison a venue stream', () => {
     const d = make();
-    const e = buildEvent({ eventId: 'fill_seq', eventType: SIGNALS.ORDER_FILLED, source: 'exec:oms', sourceClass: 'OMS', traceId: 't', occurredAt: null, producerVersion: '4.1.0', dataStatus: 'VERIFIED', accessClass: 'OWNER_PRIVATE', sourceSequence: '999999', payload: { providerId: 'binance', streamId: 'BTCUSDT' } }, NOW);
-    expect(d.publish(e)).toMatchObject({ accepted: false, reason: 'INVALID' });
+    const e = { ...fill('fill_seq'), sourceSequence: '999999' };
+    expect(d.publish(e)).toMatchObject({ accepted: false, eventId: e.eventId, reason: 'INVALID',
+      errors: [`${SIGNALS.ORDER_FILLED} may not carry a venue sourceSequence`] });
     expect(seq.openGaps()).toHaveLength(0); expect(seq.streamsFor('binance')).toHaveLength(0);
   });
   it('bounds causation depth and repeated loops', () => {
@@ -163,14 +166,18 @@ describe('SYNAPSE dispatcher', () => {
     expect(d.publish(fill('fill_3'))).toMatchObject({ accepted: false, reason: 'QUEUE_FULL' });
     expect(d.publish(ticker({ eventId: 'p2_b' }))).toMatchObject({ accepted: false, reason: 'QUEUE_FULL' });
     expect(d.drain()).toBe(2);
-    expect(d.publish(fill('fill_3')).accepted).toBe(true);
     expect(d.publish(ticker({ eventId: 'p2_c' })).accepted).toBe(true);
-    d.drain();
+    expect(d.publish(fill('fill_3')).accepted).toBe(true);
+    // The later P1 fill drains before the queued P2 ticker even without a fill subscriber.
+    expect(d.drain(1)).toBe(1);
+    expect(order).toEqual([]);
+    expect(d.drain()).toBe(1);
     expect(order).toEqual(['p2_c']);
     expect(topicSpec(SIGNALS.ORDER_FILLED)!.durability).toBe('NEVER_COALESCE');
   });
   it('a QUEUE_FULL rejection does not consume the source sequence, so the retry is accepted', () => {
-    const d = make({ capacity: 1 }); d.publish(fill('f_block'));
+    const d = make({ capacity: 1 });
+    expect(d.publish(fill('f_block')).accepted).toBe(true);
     const p = { providerId: 'binance', streamId: 'ETHUSDT', last: 1 };
     expect(d.publish(fill('f_more'))).toMatchObject({ reason: 'QUEUE_FULL' });
     const e = ticker({ eventId: 'seq_retry', sourceSequence: '7', payload: p });

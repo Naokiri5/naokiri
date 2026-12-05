@@ -134,6 +134,10 @@ The successor records exactly one reconciled stop and completes a new protection
 This verifies takeover after the lock clears. Measuring a hosted deadline during contention still
 requires an approved runner and shared database test.
 
+The SYNAPSE dispatcher tests now use the canonical PAPER fill builder. This keeps the
+non-market sequence, priority, and retry assertions valid when #161's strict fill-event
+contract is combined with #157's dispatcher.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
