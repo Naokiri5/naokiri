@@ -213,6 +213,8 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample rejects an unbridgeable or empty depth snapshot and a buffer overflow' },
   { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample withholds sparse or expired samples and never extrapolates incomplete bars' },
   { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample rejects overlapping underlying trades even when aggregate IDs are sequential' },
+  { file: 'server/test/binance-klines.test.ts', fullName: 'Binance spot kline ingress blocks a closed bar with malformed taker buy volume at canonical ingestion' },
+  { file: 'server/test/binance-klines.test.ts', fullName: 'Binance spot kline ingress preserves observed zeros and ingests the following valid closed batch after a missing field' },
   { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample expires depth by transaction time rather than a later publication timestamp' },
   { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample rejects a regressing book transaction clock even when publication time advances' },
   { file: 'server/test/crash.oms.test.ts', fullName: 'concurrent processes apply an operation once two strategies share one aggregate paper risk budget across processes' },
