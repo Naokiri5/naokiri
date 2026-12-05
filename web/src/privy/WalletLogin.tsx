@@ -58,6 +58,12 @@ export function PrivyShell({ appId, loginMethods = WALLET_LOGIN_METHODS, childre
   }}>{children}</PrivyProvider>;
 }
 
+/** The server verified the Privy proof but it belongs to a different Privy user than the bound owner. */
+export const OWNER_MISMATCH = 'This Privy account is not the configured MIA owner.';
+export const ownerMismatchHelp = (multipleMethods: boolean) => multipleMethods
+  ? 'MIA rejected this Privy account. Use your original wallet or an email or Google login already linked to your MIA owner account.'
+  : 'MIA rejected this Privy account. Connect the wallet you first used for MIA.';
+
 function friendly(e: unknown) {
   if (e instanceof ApiError) return e.status === 503
     ? 'Privy verification is unavailable. Retry when the service recovers.'
@@ -110,10 +116,16 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
           await api('/api/auth/privy/login', { body: { accessToken } });
           onDone(); // server session is authoritative
         });
-      } catch (e) { setError(friendly(e)); }
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401 && e.message === OWNER_MISMATCH) {
+          // Never leave the browser signed in to a Privy account MIA rejected; sign it out so the next try starts clean.
+          requirePrivyLogout(appId); setLoggingOut(true);
+          setError(ownerMismatchHelp(multipleMethods));
+        } else setError(friendly(e));
+      }
       finally { exchanging.current = false; setBusy(false); }
     })();
-  }, [ready, authenticated, getAccessToken, appId, loggingOut, onDone, attempt]);
+  }, [ready, authenticated, getAccessToken, appId, loggingOut, onDone, attempt, multipleMethods]);
 
   useEffect(() => {
     if (!loggingOut || !ready) return;
@@ -149,9 +161,10 @@ export function WalletLogin({ appId, onDone, loginMethods = WALLET_LOGIN_METHODS
           </button>)}
     </div>
     {authenticated && !loggingOut &&
-      <button className="ghost mia-wallet-button" disabled={busy || starting} onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>Use a different Privy account</button>}
+      <button className="ghost mia-wallet-button" disabled={busy || starting} onClick={() => { setError(null); requirePrivyLogout(appId); setLoggingOut(true); }}>
+        {multipleMethods ? 'Use another sign-in method' : 'Use another wallet'}</button>}
     {loggingOut && <div className="hint" role="status">Disconnecting your previous Privy session…</div>}
-    {loggingOut && error && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
+    {loggingOut && error && error !== ownerMismatchHelp(multipleMethods) && <button className="ghost mia-wallet-button" onClick={() => { setError(null); setLogoutAttempt(value => value + 1); }}>Retry wallet sign-out</button>}
     {slow && !ready && <div className="hint" role="status">Privy is not responding. Verify the App ID, allowed domain, installed wallet and internet access.</div>}
     {error && <div className="banner stale" role="alert">{error}</div>}
     <p className="hint">Secured by Privy · Owner-only access</p>
@@ -190,10 +203,11 @@ const accountMethods = [
   ['wallet', 'Wallet'], ['google_oauth', 'Google'], ['email', 'Email'], ['passkey', 'Passkey'],
 ] as const;
 
-export function ConnectedAccounts({ ownerId }: { ownerId: string }) {
+export function ConnectedAccounts({ ownerId }: { ownerId?: string }) {
   const { ready, accounts } = useOwnerAccounts(ownerId);
   return <section className="card"><div className="hd"><h2>Connected accounts</h2></div><div className="bd">
-    {!ready ? <p className="hint" role="status">Loading linked sign-in methods…</p>
+    {!ownerId ? <p className="hint">Linked accounts appear on the canonical MIA domain.</p>
+      : !ready ? <p className="hint" role="status">Loading linked sign-in methods…</p>
       : !accounts ? <p className="hint">Verify the same Privy account as your MIA owner session to view its linked methods.</p>
       : <dl className="mia-owner-status">{accountMethods.map(([type, label]) => <div key={type}>
           <dt>{label}</dt>

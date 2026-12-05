@@ -15,57 +15,17 @@
  *    A stolen browser session alone can therefore never set up (or replace) the owner's second factor.
  *  - Lost authenticator: `npm run owner -- reset-2fa` on the server (administrator recovery; audited).
  */
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { base32Decode, base32Encode, matchCounter, otpauthUri } from './totpCore.js';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { failureGate } from '../core/ratelimit.js';
 import { AuthError, isSetup, verifyPassphrase } from '../api/auth.js';
 import { tx } from '../db/db.js';
 
-export const STEP_SECONDS = 30;
-const DIGITS = 6;
-const WINDOW = 1; // accept the previous and next step too (clock drift)
 const PENDING_TTL_MS = 10 * 60_000;
 const CONSOLE_CODE_TTL_MS = 15 * 60_000;
-
-// ---- RFC 4648 base32 (authenticator apps expect it) -------------------------------------------------------------
-const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-export function base32Encode(buf: Buffer): string {
-  let bits = 0; let value = 0; let out = '';
-  for (const byte of buf) {
-    value = (value << 8) | byte; bits += 8;
-    while (bits >= 5) { out += B32[(value >>> (bits - 5)) & 31]; bits -= 5; }
-  }
-  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
-  return out;
-}
-export function base32Decode(s: string): Buffer {
-  const clean = s.toUpperCase().replace(/=+$/, '').replace(/\s/g, '');
-  let bits = 0; let value = 0; const out: number[] = [];
-  for (const ch of clean) {
-    const i = B32.indexOf(ch); if (i < 0) throw new Error('invalid base32');
-    value = (value << 5) | i; bits += 5;
-    if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; }
-  }
-  return Buffer.from(out);
-}
-
-// ---- RFC 4226 / 6238 ----------------------------------------------------------------------------------------------
-export function hotp(secret: Buffer, counter: number, digits = DIGITS): string {
-  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(counter));
-  const h = createHmac('sha1', secret).update(msg).digest();
-  const off = h[h.length - 1] & 0x0f;
-  return String((h.readUInt32BE(off) & 0x7fffffff) % 10 ** digits).padStart(digits, '0');
-}
-export const counterAt = (nowMs: number) => Math.floor(nowMs / 1000 / STEP_SECONDS);
-export const totpAt = (secret: Buffer, nowMs: number, digits = DIGITS) => hotp(secret, counterAt(nowMs), digits);
-/** The matching step counter within ±WINDOW, or null. Constant-time comparison per candidate. */
-export function matchCounter(secret: Buffer, code: string, nowMs: number): number | null {
-  if (!/^\d{6}$/.test(code)) return null;
-  const given = Buffer.from(code); const c0 = counterAt(nowMs); let hit: number | null = null;
-  for (let d = -WINDOW; d <= WINDOW; d++) if (timingSafeEqual(Buffer.from(hotp(secret, c0 + d)), given)) hit = c0 + d;
-  return hit;
-}
+export * from './totpCore.js';
 
 // ---- stored state -------------------------------------------------------------------------------------------------
 interface Enrolled { secret: string; enrolledAt: number; lastCounter: number }
@@ -139,7 +99,7 @@ export function beginEnrollment(proof: EnrollProof, client: string, opts: { dire
   const secret = base32Encode(randomBytes(20));
   setSetting('owner_2fa_pending', { secret, createdAt: nowMs } satisfies Pending);
   audit('owner', 'auth.2fa.enroll.begin', { replacing: !!enrolled() });
-  const otpauth = `otpauth://totp/MIA:owner?secret=${secret}&issuer=MIA&algorithm=SHA1&digits=${DIGITS}&period=${STEP_SECONDS}`;
+  const otpauth = otpauthUri(secret);
   return { secret, otpauth, expiresInSec: PENDING_TTL_MS / 1000 };
 }
 

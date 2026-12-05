@@ -175,12 +175,13 @@ It reuses the four owner identity routes and uses the protected Vercel branch al
 Claude's #155 rehearsal and the production release remain separate. The sign-in rehearsal has no wallet,
 ledger, or scheduler authority.
 
-**Wallet Nexus V2.** Codex owns the shared dashboard sign-in entry, session synchronization, and protected
-identity view in #158. The existing Privy provider and four identity routes serve both Autopilot and Wallet.
-The deployment reports identity readiness separately from dashboard data and execution. Configured authentication
-methods authenticate the same prebound owner. The Connected Accounts view is read-only. Privy account linking
-needs provider-enforced step-up and hosted MFA needs a separate durable authorization rehearsal. The owner must
-complete the wallet, linked-provider, and MFA checks before production promotion.
+**Wallet Nexus V2.** Codex and Claude combine the shared Autopilot sign-in, browser session recovery, and
+Security Center in #158. The Privy provider and gateway serve all three views. Claude restored the canonical
+identity routes with `ba7192d` and added session revocation, authenticator setup and auth health to the draft.
+Codex keeps the dashboard and execution readiness separate and restricts MFA to an explicitly enabled scope.
+The existing owner remains bound. The protected preview keeps its own role and displays no linked addresses.
+Google and email account linking need provider-enforced step-up or a supported server-mediated ceremony. The
+owner must complete the wallet, linked-provider and authenticator checks before this draft is promoted.
 
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new

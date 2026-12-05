@@ -108,7 +108,8 @@ test('direct Autopilot access can navigate to Wallet and sign out without reques
   });
   await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
   await page.route('**/api/auth/state', route => route.fulfill({
-    json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated, scope: 'wallet-only', readiness },
+    json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated, scope: 'wallet-only', readiness,
+      ...(authenticated ? { activeSessions: 1, sessionTtlMs: 30_000, mfaEnabled: false } : {}) },
   }));
   await page.route('**/api/auth/logout', route => {
     authenticated = false;
@@ -119,6 +120,12 @@ test('direct Autopilot access can navigate to Wallet and sign out without reques
   await expect(page.getByText('Dashboard data')).toBeVisible();
   await expect(page.getByText('Unavailable', { exact: true })).toBeVisible();
   await expect(page.getByText('LIVE execution')).toBeVisible();
+  await page.getByRole('link', { name: 'Security Center', exact: true }).click();
+  await expect(page).toHaveURL(/\/security$/);
+  await expect(page.getByRole('heading', { name: 'Security Center' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out other sessions' })).toBeDisabled();
+  await expect(page.getByText('Unavailable on this deployment')).toBeVisible();
+  await expect(page.getByText('Linked accounts appear on the canonical MIA domain.')).toBeVisible();
   await page.getByRole('link', { name: 'Wallet', exact: true }).click();
   await expect(page).toHaveURL(/\/app\/wallet$/);
   await expect(page.getByRole('heading', { name: 'Signed in to MIA' })).toBeVisible();

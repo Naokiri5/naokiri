@@ -52,3 +52,12 @@ describe('connected sign-in methods', () => {
     expect(mismatch).not.toContain('<dt>Google</dt>');
   });
 });
+
+describe('owner mismatch guidance', () => {
+  it('matches the server rejection text exactly so the wrong Privy account is signed out', async () => {
+    const { OWNER_MISMATCH, ownerMismatchHelp } = await import('./WalletLogin');
+    expect(OWNER_MISMATCH).toBe('This Privy account is not the configured MIA owner.');
+    expect(ownerMismatchHelp(true)).toContain('email or Google');
+    expect(ownerMismatchHelp(false)).toContain('wallet you first used');
+  });
+});

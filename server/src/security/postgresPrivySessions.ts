@@ -1,19 +1,16 @@
-import { sha256 } from '../core/util.js';
 import { appendPostgresAudit } from '../core/postgresAudit.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { postgresClock, postgresInteger, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { AuthError, createSessionToken, SESSION_MS } from './authSession.js';
 import { reservePrivyAttempt, settlePrivyAttempt } from './postgresPrivyThrottle.js';
-import { isPrivyUserId, privyAppId, verifyPrivyProof, type PrivyLink } from './privyToken.js';
+import { PostgresPrivyMfa, readMfaStatus } from './postgresPrivyMfa.js';
+import { readOwner, sessionHash, SESSION_TOKEN } from './postgresPrivyOwner.js';
+import { privyAppId, verifyPrivyProof } from './privyToken.js';
 
-const SESSION_TOKEN = /^[a-f0-9]{64}$/;
 type PrivySessionState =
   | { linked: boolean; expiresAt: null }
-  | { linked: true; expiresAt: number; remainingMs: number; ownerId: string };
-
-/** Scope opaque tokens to one provider app and binding, separate from imported SQLite hashes. */
-const sessionHash = (appId: string, owner: PrivyLink, token: string) =>
-  sha256(`mia-privy-postgres/v1:${appId}:${owner.userId}:${owner.linkedAt}:${token}`);
+  | { linked: true; expiresAt: number; remainingMs: number; ownerId: string; activeSessions: number;
+      mfa: { enrolled: boolean; verified: boolean } };
 
 function verifyIssuanceWindow(proof: Awaited<ReturnType<typeof verifyPrivyProof>>, attemptExpiresAt: number | null, now: number) {
   if (!attemptExpiresAt || attemptExpiresAt <= now) throw new AuthError('The MIA sign-in attempt expired. Try again.', 503);
@@ -21,27 +18,16 @@ function verifyIssuanceWindow(proof: Awaited<ReturnType<typeof verifyPrivyProof>
   if (proof.expiresAt <= now) throw new AuthError('The Privy proof expired while sign-in was being verified.');
 }
 
-async function readOwner(query: PgQuery, lock: boolean, expectedOwner?: string): Promise<PrivyLink | null> {
-  const row = (await query("SELECT value FROM settings WHERE key='privy_link'" + (lock ? ' FOR UPDATE' : '')))[0];
-  try {
-    if (row && typeof row.value !== 'string') throw new Error('INVALID_OWNER_LINK');
-    const owner: Partial<PrivyLink> | null = row ? JSON.parse(row.value as string) : null;
-    if (owner === null && expectedOwner === undefined) return null;
-    if (!owner || !isPrivyUserId(owner.userId) || typeof owner.linkedAt !== 'number' ||
-        !Number.isSafeInteger(owner.linkedAt) || owner.linkedAt <= 0 ||
-        (expectedOwner !== undefined && owner.userId !== expectedOwner)) throw new Error('INVALID_OWNER_LINK');
-    return { userId: owner.userId, linkedAt: owner.linkedAt };
-  } catch {
-    throw new AuthError('MIA owner binding could not be verified.', 503);
-  }
-}
-
 /**
  * P2 rehearsal against imported canonical settings and sessions. Callers must never expose this
  * through HTTP without a trusted client identifier, an exact origin and scoped database grants.
  */
 export class PostgresPrivySessions {
-  constructor(private readonly db: PostgresRehearsalSession, private readonly expectedOwner?: string) {}
+  /** Owner authenticator enrollment and verification on the same connection and owner binding. */
+  readonly mfa: PostgresPrivyMfa;
+  constructor(private readonly db: PostgresRehearsalSession, private readonly expectedOwner?: string) {
+    this.mfa = new PostgresPrivyMfa(db, expectedOwner);
+  }
 
   async signIn(accessToken: unknown, client: string): Promise<string> {
     const attempt = await this.db.transaction(query => reservePrivyAttempt(query, client));
@@ -84,7 +70,7 @@ export class PostgresPrivySessions {
     return (await this.sessionState(token)).expiresAt;
   }
 
-  async sessionState(token?: string): Promise<PrivySessionState> {
+  async sessionState(token?: string, includeMfa = true): Promise<PrivySessionState> {
     const appId = privyAppId();
     return this.db.readSnapshot(async query => {
       const owner = await readOwner(query, false, this.expectedOwner);
@@ -92,10 +78,32 @@ export class PostgresPrivySessions {
       const row = (await query('SELECT expires_at::text FROM sessions WHERE token_hash=$1', [sessionHash(appId, owner, token)]))[0];
       if (!row) return { linked: true, expiresAt: null };
       const expiresAt = postgresInteger(row.expires_at);
-      const remainingMs = expiresAt - await postgresClock(query);
-      return remainingMs > 0
-        ? { linked: true, expiresAt, remainingMs, ownerId: owner.userId }
-        : { linked: true, expiresAt: null };
+      const now = await postgresClock(query);
+      const remainingMs = expiresAt - now;
+      if (remainingMs <= 0) return { linked: true, expiresAt: null };
+      // MIA has one owner, so every unexpired session row belongs to that owner.
+      const active = (await query('SELECT count(*)::text AS n FROM sessions WHERE expires_at > $1', [now]))[0];
+      // MFA status is derived on the server from codes it verified for this exact session.
+      const mfa = includeMfa ? await readMfaStatus(query, sessionHash(appId, owner, token), now) : { enrolled: false, verified: false };
+      return { linked: true, expiresAt, remainingMs, ownerId: owner.userId, activeSessions: postgresInteger(active.n), mfa };
+    });
+  }
+
+  /**
+   * Ends every owner session except the caller's live one. Refuses (401) unless the caller's session is still active,
+   * so a stolen-but-expired token cannot evict the owner. Returns how many sessions were ended.
+   */
+  async revokeOtherSessions(token?: string): Promise<number> {
+    const appId = privyAppId();
+    if (!appId || !token || !SESSION_TOKEN.test(token)) throw new AuthError('An active MIA owner session is required.');
+    return this.db.transaction(async query => {
+      const owner = await readOwner(query, true, this.expectedOwner);
+      if (!owner) throw new AuthError('An active MIA owner session is required.');
+      const current = sessionHash(appId, owner, token);
+      const now = await postgresClock(query);
+      const live = await query('SELECT token_hash FROM sessions WHERE token_hash=$1 AND expires_at > $2', [current, now]);
+      if (live.length !== 1) throw new AuthError('An active MIA owner session is required.');
+      return (await query('DELETE FROM sessions WHERE token_hash <> $1 AND expires_at > $2 RETURNING token_hash', [current, now])).length;
     });
   }
 

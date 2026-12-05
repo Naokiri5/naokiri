@@ -22,14 +22,16 @@ import './cockpit.css';
 type AuthReply = {
   mode: 'privy' | 'passphrase'; setup: boolean; authenticated: boolean; privy: PrivyPublicConfig;
   stepUp?: string; scope?: 'wallet-only'; walletOwnerId?: string; sessionTtlMs?: number;
-  readiness?: IdentityReadiness;
+  readiness?: IdentityReadiness; activeSessions?: number;
+  mfaEnabled?: boolean; mfaEnrolled?: boolean; mfaVerified?: boolean;
 };
 type AuthState = AuthReply & { sessionDeadline?: number; sessionEnded?: boolean };
 const AUTH_STATE_TIMEOUT_MS = 14_000;
 
 function withoutOwnerSession(auth: AuthState | null, sessionEnded: boolean): AuthState | null {
   return auth && { ...auth, authenticated: false, walletOwnerId: undefined, stepUp: undefined,
-    sessionDeadline: undefined, sessionTtlMs: undefined, sessionEnded };
+    sessionDeadline: undefined, sessionTtlMs: undefined, activeSessions: undefined,
+    mfaEnabled: undefined, mfaEnrolled: undefined, mfaVerified: undefined, sessionEnded };
 }
 
 export default function ProtectedApp() {
@@ -143,7 +145,7 @@ export default function ProtectedApp() {
     </WalletAccess>;
     return <PrivyAccessBoundary key={auth.privy.appId}>
       <PrivyShell appId={auth.privy.appId} loginMethods={auth.privy.loginMethods}>
-        <PrivyOwnerApp auth={auth} onSignIn={signedIn} onSignOut={signedOut} />
+        <PrivyOwnerApp auth={auth} onSignIn={signedIn} onSignOut={signedOut} onRefresh={load} />
       </PrivyShell>
     </PrivyAccessBoundary>;
   }
@@ -151,13 +153,17 @@ export default function ProtectedApp() {
   if (!auth.authenticated) return <Login setup={auth.setup} onDone={signedIn} />;
   return <Shell onLogout={signedOut} />;
 }
-function PrivyOwnerApp({ auth, onSignIn, onSignOut }: { auth: AuthState; onSignIn: () => void; onSignOut: () => Promise<void> }) {
-  const walletOnly = auth.scope === 'wallet-only';
+function PrivyOwnerApp({ auth, onSignIn, onSignOut, onRefresh }: {
+  auth: AuthState; onSignIn: () => void; onSignOut: () => Promise<void>; onRefresh: () => Promise<void>;
+}) {
   if (!auth.authenticated) return <WalletLogin appId={auth.privy.appId!} loginMethods={auth.privy.loginMethods}
     sessionEnded={auth.sessionEnded} onDone={onSignIn} />;
-  return walletOnly
-    ? <OwnerWorkspace onLogout={onSignOut} ownerId={auth.walletOwnerId} readiness={auth.readiness} />
-    : <Shell onLogout={onSignOut} walletOwnerId={auth.walletOwnerId} />;
+  if (auth.scope !== 'wallet-only') return <Shell onLogout={onSignOut} walletOwnerId={auth.walletOwnerId} />;
+  const sessionRemainingMs = auth.sessionDeadline === undefined ? undefined : Math.max(0, auth.sessionDeadline - performance.now());
+  return <OwnerWorkspace onLogout={onSignOut} ownerId={auth.walletOwnerId} readiness={auth.readiness}
+    sessionRemainingMs={sessionRemainingMs} activeSessions={Number.isSafeInteger(auth.activeSessions) ? auth.activeSessions : undefined}
+    mfaEnabled={auth.mfaEnabled === true} mfaEnrolled={auth.mfaEnrolled === true} mfaVerified={auth.mfaVerified === true}
+    onSessionsChanged={onRefresh} />;
 }
 
 function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {

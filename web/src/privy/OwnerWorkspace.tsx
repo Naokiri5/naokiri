@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { WalletAccess } from './WalletAccess';
-import { ConnectedAccounts, ConnectedWallets } from './WalletLogin';
+import { ConnectedWallets } from './WalletLogin';
+import { SecurityCenter } from './SecurityCenter';
 
 export type IdentityReadiness = {
   authentication: 'ready';
@@ -11,8 +12,11 @@ export type IdentityReadiness = {
 };
 
 /** Identity sessions can navigate these views without starting the dashboard or stream. */
-export function OwnerWorkspace({ onLogout, ownerId, readiness }: {
+export function OwnerWorkspace({ onLogout, ownerId, readiness, sessionRemainingMs, activeSessions, onSessionsChanged,
+  mfaEnabled, mfaEnrolled, mfaVerified }: {
   onLogout: () => Promise<void>; ownerId?: string; readiness?: IdentityReadiness;
+  sessionRemainingMs?: number; activeSessions?: number; onSessionsChanged: () => Promise<void>;
+  mfaEnabled: boolean; mfaEnrolled: boolean; mfaVerified: boolean;
 }) {
   const { pathname } = useLocation();
   const [busy, setBusy] = useState(false);
@@ -37,10 +41,12 @@ export function OwnerWorkspace({ onLogout, ownerId, readiness }: {
     <nav className="mia-owner-nav" aria-label="Owner workspace">
       <Link to="/autopilot" aria-current={path === '/autopilot' ? 'page' : undefined}>Autopilot</Link>
       <Link to="/app/wallet" aria-current={wallet ? 'page' : undefined}>Wallet</Link>
-      {ownerId && <Link to="/security" aria-current={security ? 'page' : undefined}>Security Center</Link>}
+      <Link to="/security" aria-current={security ? 'page' : undefined}>Security Center</Link>
     </nav>
     {wallet && ownerId && <ConnectedWallets ownerId={ownerId} />}
-    {security && ownerId && <ConnectedAccounts ownerId={ownerId} />}
+    {security && <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: mfaEnabled && mfaVerified }}
+      mfaEnabled={mfaEnabled} mfaEnrolled={mfaEnrolled} sessionRemainingMs={sessionRemainingMs}
+      activeSessions={activeSessions} onSessionsChanged={onSessionsChanged} />}
     <dl className="mia-owner-status">
       <div><dt>Dashboard data</dt><dd>{readiness?.dashboardData === 'unavailable' ? 'Unavailable' : 'Unverified'}</dd></div>
       <div><dt>PAPER execution</dt><dd>Locked</dd></div>

@@ -83,12 +83,22 @@ describe('wallet sign-in deployment selection', () => {
     expect(at(SITE)).toBeNull();
   });
 
-  it('hands every route other than the four identity routes back to the runtime gate', async () => {
+  it('hands routes outside the identity allowlist back to the runtime gate', async () => {
     stub(production);
     const open = vi.fn();
     for (const [path, method] of [['/api/shell', 'GET'], ['/api/orders', 'POST'], ['/api/auth/state', 'POST'],
       ['/api/auth/privy/login', 'GET'], ['/api/stream', 'GET']] as const) {
       expect(await handlePrivyWalletPreview(new Request(SITE + path, { method }), open as never)).toBeUndefined();
+    }
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('leaves production MFA gated when only the preview setting is enabled', async () => {
+    stub({ ...production, MIA_WALLET_PREVIEW_MFA: '1', MIA_WALLET_PRODUCTION_MFA: '0' });
+    const open = vi.fn();
+    for (const path of ['/api/auth/mfa/enroll', '/api/auth/mfa/verify']) {
+      const request = new Request(SITE + path, { method: 'POST', headers: { origin: SITE, 'x-mia-csrf': '1' } });
+      expect(await handlePrivyWalletPreview(request, open as never)).toBeUndefined();
     }
     expect(open).not.toHaveBeenCalled();
   });
@@ -101,6 +111,18 @@ describe('wallet sign-in deployment selection', () => {
     }), open as never);
     expect((await login({ origin: 'https://evil.example', 'x-mia-csrf': '1' }))?.status).toBe(403);
     expect((await login({ origin: SITE }))?.status).toBe(403);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('requires same-origin CSRF before signing out other sessions', async () => {
+    stub(production);
+    const open = vi.fn();
+    const revoke = (headers: Record<string, string>) => handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others', {
+      method: 'POST', headers: { cookie: 'mia_session=' + 'a'.repeat(64), ...headers },
+    }), open as never);
+    expect((await revoke({ origin: 'https://evil.example', 'x-mia-csrf': '1' }))?.status).toBe(403);
+    expect((await revoke({ origin: SITE }))?.status).toBe(403);
+    expect(await handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others'), open as never)).toBeUndefined();
     expect(open).not.toHaveBeenCalled();
   });
 });
