@@ -120,6 +120,7 @@ and use approved tools when the task needs live web data.
 Both agents load the same [coding skill](../../.claude/skills/brainos-quant-references/SKILL.md). Its
 [catalog](../../.claude/skills/brainos-quant-references/references/quant-projects.md) maps 20 pinned upstream projects
 to the existing BrainOS owners for research, market data, replay and PAPER execution review.
+See [PR #175](https://github.com/Naokiri5/naokiri/pull/175) for the independent review and exact-commit verification.
 
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
