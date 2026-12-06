@@ -128,6 +128,24 @@ parallel fabric, production credential, or hosting cutover. #156 and #157 remain
 Do not merge this stack without independent review and the full merged-head gate; withheld later
 phases remain blocked by the actual prospective PAPER window and canonical release controls.
 
+**Feature boundary and QHEF observation integrity (Codex, stacked on #161 at `2446c37`):**
+`codex/feature-bus-qhef-integrity` owns the narrow changes to `market/fabric.ts`,
+`core/latency.ts`, `qhef/qhef.ts` and the existing QHEF panels. Contradictory closed-candle
+overlaps latch the existing entry-quality veto; retained candles are detached from provider
+objects. The single latency ring now exposes current-cohort timestamps and percentiles;
+paused/failed/reset dashboard reads cannot retain a current green verdict. See
+[scope, contract, acceptance tests and rollback](FEATURE_BOUNDARY_QHEF_INTEGRITY.md).
+This extends #127's telemetry rather than importing either incompatible historical 97-slot
+projection. It adds no health-score trading authority, automatic liquidation, learning writer,
+SAB runtime, schema or dependency. F1/F2, R1/R2, #156/#157 and the parent #161 stack keep their
+existing ownership and prerequisites. Independent market/risk and QHEF reviews closed the
+mixed-invalid-batch quarantine and backwards-read-clock findings; neither reviewer has a
+remaining HIGH/MEDIUM blocker in the reviewed scope. UI review also closed cross-panel reset
+invalidation and required the server's coverage verdict before an aggregate pass. Dedicated
+backend regressions passed (25 candle cases; 13 QHEF cases), including fail-before evidence.
+Full exact-revision results belong in the stacked PR; HOLD for integration until the combined
+head and parent prerequisites pass. PAPER protections and LIVE locks remain.
+
 **CORTEX-02 perception (Codex, dependent on #161 at `ea9e9f2`):** `codex/cortex-02-perception` adds an owner-only
 historical evidence view in QCI, using the existing committed record and DITAS frozen snapshot verifier.
 The [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-02--qci-perception-evidence) defines the scope and gates.
