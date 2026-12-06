@@ -4,9 +4,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freshDb } from './helpers.js';
 import { buildApp } from '../src/index.js';
+import { BUS_TOPICS, bus } from '../src/core/bus.js';
 import { failureGate } from '../src/core/ratelimit.js';
 import { CATALOG, topicSpec, catalogSummary } from '../src/fabric/catalog.js';
 import { buildEvent, canonicalJson, payloadHash, validateEvent } from '../src/fabric/contracts.js';
+import { scanOnce } from '../src/market/scanner.js';
+import { market } from '../src/market/store.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const NOW = Date.parse('2026-11-19T08:00:00.000Z');
@@ -186,9 +189,49 @@ describe('topic catalog', () => {
   it('every ACTIVE_BEST_EFFORT topic maps to a bus topic its owner really publishes today', () => {
     for (const t of CATALOG.filter((x) => x.status === 'ACTIVE_BEST_EFFORT')) {
       expect(t.busTopic, t.topic).not.toBeNull();
-      const busSrc = readFileSync(join(SRC, 'core/bus.ts'), 'utf8');
-      expect(busSrc, t.topic).toContain(`'${t.busTopic}'`);
+      expect(BUS_TOPICS, t.topic).toContain(t.busTopic);
+      expect(t).toMatchObject({ durability: 'BEST_EFFORT', retention: 'HOT_ONLY' });
+      const owner = readFileSync(join(SRC, t.ownerFile!), 'utf8');
+      expect(owner, t.topic).toMatch(new RegExp(`\\bbus\\.publish\\(\\s*['"]${t.busTopic}['"]`));
     }
+  });
+  it.each([
+    'qci.consensus.finalized.v1',
+    'filter.candidate.evaluated.v1',
+    'strategy.signal.proposed.v1',
+    'market.source.degraded.v1',
+    'risk.halt.activated.v1',
+    'order.intent.accepted.v1',
+    'order.state.changed.v1',
+    'ledger.updated.v1',
+  ])('does not advertise or accept an event for state-only topic %s', (eventType) => {
+    const spec = topicSpec(eventType)!;
+    expect(spec).toMatchObject({ status: 'STATE_EXISTS_NO_EVENT', busTopic: null });
+    expect(() => buildEvent({ ...base(), eventType, source: spec.producer, sourceClass: spec.sourceClass,
+      accessClass: spec.accessClass, payload: { id: 'record_1' } }, NOW)).toThrow(/no event producer/);
+  });
+  it('observes one scan cycle summary without candidate or proposal envelopes', async () => {
+    freshDb();
+    const universe = market.universe;
+    const lastScanAt = market.lastScanAt;
+    const notices: unknown[] = [];
+    const listener = (payload: unknown) => notices.push(payload);
+    market.universe = ['catalog:unavailable:TEST'];
+    bus.on('scan', listener);
+    try {
+      await scanOnce();
+      expect(notices).toEqual([{ at: market.lastScanAt, universe: 1, candidates: 0 }]);
+    } finally {
+      bus.off('scan', listener);
+      market.universe = universe;
+      market.lastScanAt = lastScanAt;
+    }
+  });
+  it('lists transactional PAPER fill replay without treating the order notification as the fill envelope', () => {
+    expect(topicSpec('fill.recorded.v1')).toMatchObject({
+      status: 'ACTIVE_DURABLE', busTopic: null, producer: 'exec:oms', accessClass: 'OWNER_PRIVATE',
+    });
+    expect(CATALOG.filter(t => t.status === 'ACTIVE_DURABLE').map(t => t.topic)).toEqual(['fill.recorded.v1']);
   });
   it('financial state topics are never coalesced; halts and outages are P0', () => {
     for (const name of ['order.intent.accepted.v1', 'order.state.changed.v1', 'fill.recorded.v1', 'ledger.updated.v1']) expect(topicSpec(name)!.durability).toBe('NEVER_COALESCE');
@@ -225,8 +268,7 @@ describe('fabric catalog route', () => {
     expect((await app.inject({ url: '/api/fabric/catalog' })).statusCode).toBe(401);
     const j = (await app.inject({ url: '/api/fabric/catalog', headers: { cookie } })).json();
     expect(j.counts).toEqual(catalogSummary().counts);
-    expect(j.counts.total).toBe(23); expect(j.counts.reserved).toBeGreaterThan(0);
-    expect(j.counts.activeDurable).toBe(1);
+    expect(j.counts).toEqual({ total: 23, activeBestEffort: 2, activeDurable: 1, stateExistsNoEvent: 14, reserved: 6 });
     expect(j.note).toMatch(/sources of truth/);
     expect((await app.inject({ url: '/api/fabric/events' })).statusCode).toBe(401);
     expect((await app.inject({ url: '/api/fabric/events?limit=101', headers: { cookie } })).statusCode).toBe(400);

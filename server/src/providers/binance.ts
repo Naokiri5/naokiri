@@ -53,7 +53,7 @@ export async function exchangeInfo(): Promise<SymbolRules[]> {
 }
 const UNSIGNED_DECIMAL = /^\d+(?:\.\d+)?$/;
 
-function klineDecimal(value: unknown): number {
+function binanceDecimal(value: unknown): number {
   if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
   if (typeof value !== 'string' || !UNSIGNED_DECIMAL.test(value)) return NaN;
   const parsed = Number(value);
@@ -64,7 +64,7 @@ function klineDecimal(value: unknown): number {
 function decodeKline(row: readonly unknown[]): Candle {
   const [t, o, h, l, c, v, closeTime] = row;
   return { t: typeof t === 'number' && Number.isSafeInteger(t) ? t : NaN,
-    o: klineDecimal(o), h: klineDecimal(h), l: klineDecimal(l), c: klineDecimal(c), v: klineDecimal(v),
+    o: binanceDecimal(o), h: binanceDecimal(h), l: binanceDecimal(l), c: binanceDecimal(c), v: binanceDecimal(v),
     closeTime: typeof closeTime === 'number' && Number.isSafeInteger(closeTime) ? closeTime : NaN };
 }
 
@@ -79,7 +79,7 @@ export async function klines(symbol: string, interval: string, limit = 300, endT
   // Keep invalid rows in place so the fabric invalidates the batch before updating indicators.
   return raw.map((value: unknown) => {
     const row: readonly unknown[] = Array.isArray(value) ? value : [];
-    return { ...decodeKline(row), qv: klineDecimal(row[7]), n: klineDecimal(row[8]), tbv: klineDecimal(row[9]) };
+    return { ...decodeKline(row), qv: binanceDecimal(row[7]), n: binanceDecimal(row[8]), tbv: binanceDecimal(row[9]) };
   });
 }
 /** ts is stamped when the request STARTS (age is never understated by latency); lastUpdateId orders snapshots. */
@@ -121,8 +121,31 @@ export async function depth(symbol: string, limit = 100): Promise<Book> {
 }
 export interface AggTrade { id: number; price: number; qty: number; ts: number; buyerIsMaker: boolean }
 export async function aggTrades(symbol: string, limit = 500): Promise<AggTrade[]> {
-  const raw: any[] = await fetchProvider('binance', `${BASE}/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=${limit}`);
-  return raw.map((a) => ({ id: a.a, price: +a.p, qty: +a.q, ts: a.T, buyerIsMaker: a.m }));
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+    throw new ProviderError('binance', 'invalid aggregate trade request limit');
+  }
+  const raw: unknown = await fetchProvider('binance', `${BASE}/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=${limit}`, {
+    maxJsonBytes: 1_024 + limit * 256, rejectRedirects: true,
+  });
+  if (!Array.isArray(raw) || raw.length > limit) {
+    throw new ProviderError('binance', 'invalid aggregate trade response envelope');
+  }
+  const trades = new Map<number, AggTrade | null>();
+  for (const row of raw) {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const { a: id, p, q, T: ts, m: buyerIsMaker } = row as Record<string, unknown>;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 ||
+        typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts <= 0 ||
+        typeof buyerIsMaker !== 'boolean' || typeof p !== 'string' || typeof q !== 'string') continue;
+    const price = binanceDecimal(p), qty = binanceDecimal(q);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0) continue;
+    const previous = trades.get(id);
+    if (previous === undefined) trades.set(id, { id, price, qty, ts, buyerIsMaker });
+    else if (previous && (previous.price !== price || previous.qty !== qty || previous.ts !== ts || previous.buyerIsMaker !== buyerIsMaker)) {
+      trades.set(id, null);
+    }
+  }
+  return [...trades.values()].filter((trade): trade is AggTrade => trade !== null).sort((a, b) => a.id - b.id);
 }
 
 /** Exact historical bar from the same public provider; never substitute a latest quote. */

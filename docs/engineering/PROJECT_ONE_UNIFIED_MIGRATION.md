@@ -202,6 +202,14 @@ another connection. A qualified retry on a fresh connection settles one entry an
 Subsequent delivery returns the committed receipt without repricing. This exercises the
 rehearsal adapter and leaves the canonical writer cutover with F2.
 
+**Foundation source and evidence integrity (Codex, extending #161 from `7044900`):** the existing
+Binance aggregate-trade adapter validates row identity and values, discards conflicting same-ID rows
+and refuses redirects. Scanner workers, BrainOS capability reporting and API consumers share
+print eligibility based on source event time, local receipt and the existing retention window.
+The fabric catalog reports which records have real producers. Worker reliability uses the canonical
+task policy for predictive measurements and discounts. These changes preserve the existing QCI
+veto and financial authority boundaries. The hosted PAPER release remains gated on F1, F2, R1 and R2.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
