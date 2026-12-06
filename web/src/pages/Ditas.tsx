@@ -40,9 +40,9 @@ export function Ditas() {
   const forecastCount = observationCount(counts?.forecasts);
   const reportedCalibration = data?.calibration;
   const pendingCalibration = (reportedCalibration?.cohort ?? '') !== cohort;
-  const calibration = pendingCalibration ? undefined : reportedCalibration;
+  const calibration = error || pendingCalibration ? undefined : reportedCalibration;
   const direction = calibration?.sourceVerified?.direction;
-  const calibrationStatus = pendingCalibration ? (error && !loading ? 'UNAVAILABLE' : 'LOADING') : calibration?.status ?? 'UNCALIBRATED';
+  const calibrationStatus = error ? 'UNAVAILABLE' : pendingCalibration || (!data && loading) ? 'LOADING' : calibration?.status ?? 'UNAVAILABLE';
   return <Page title="DITAS · Decision intelligence" sub="Inspect the evidence behind decisions, strategy health and hypothetical alternatives. Every result is tied to stored records."
     right={<><Badge v={controls?.mode ?? 'Mode unavailable'} /><Link className="pill" to="/risk">Risk & emergency controls</Link><button className="sm" onClick={() => { reload(); setRefreshKey((k) => k + 1); }} disabled={loading}>Refresh</button></>}>
     <ErrorLine e={error} /><ErrorLine e={detailError} />

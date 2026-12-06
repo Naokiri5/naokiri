@@ -8,7 +8,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('Overview distinguishes missing funding and valuation from observed zero', async ({ page }) => {
-  let reading: 'missing' | 'malformed' | 'missing-marks' | 'empty' | 'failed' = 'missing';
+  let reading: 'missing' | 'malformed' | 'missing-marks' | 'empty' | 'partial' | 'failed' = 'missing';
   await page.route('**/api/overview', async route => {
     const state = reading;
     if (state === 'failed') return route.fulfill({ status: 503, json: { error: 'Overview snapshot unavailable' } });
@@ -24,7 +24,8 @@ test('Overview distinguishes missing funding and valuation from observed zero', 
       drawdownPct: { used: 0.2, limit: 8 }, openRiskPct: { used: 0.5, limit: 4 },
       positions: { used: account?.openCount ?? 0, limit: 4 },
     } };
-    await route.fulfill({ response, json: { ...overview, account, risk } });
+    await route.fulfill({ response, json: { ...overview, account,
+      risk: state === 'partial' ? {} : risk, pipeline: state === 'partial' ? {} : overview.pipeline } });
   });
   await page.goto('/overview');
   const fundingUnavailable = page.getByText('Funding status unavailable', { exact: true });
@@ -55,6 +56,11 @@ test('Overview distinguishes missing funding and valuation from observed zero', 
   await expect(page.getByText('No open positions to mark', { exact: true })).toBeVisible();
   await expect(page.getByRole('meter', { name: 'Daily loss', exact: true })).toHaveAttribute('aria-valuenow', '0.1');
 
+  reading = 'partial';
+  await refresh.click();
+  await expect(page.getByText('Risk observations unavailable.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'No net paper allocation' })).toBeVisible();
+
   reading = 'failed';
   await refresh.click();
   await expect(page.getByText('Overview snapshot unavailable', { exact: false })).toBeVisible();
@@ -74,10 +80,15 @@ test('Decision record only reports an actual zero age and does not imply fresh b
   await page.route('**/api/decisions/age-*', route => {
     const id = new URL(route.request().url()).pathname.split('/').at(-1);
     if (id === 'age-partial') return route.fulfill({ json: { report: { id, ...{ asset: base.asset } }, consensus: null } });
+    if (id === 'age-legacy') return route.fulfill({ json: { report: {
+      id, asset: base.asset, decision: base.decision, direction: base.direction, strategy: base.strategy,
+      consensus: base.consensus, regime: base.regime, createdAt: base.createdAt,
+    }, consensus: null } });
     const dataFreshness = id === 'age-missing' ? undefined : id === 'age-malformed'
       ? { status: 'OK', quoteAgeMs: 0, candleAgeMs: 1000, bookAgeMs: '0' }
       : { status: 'OK', quoteAgeMs: 0, candleAgeMs: 1000, bookAgeMs: id === 'age-subsecond' ? 125 : 1200 };
-    return route.fulfill({ json: { report: { ...base, id, dataFreshness }, consensus: null } });
+    const createdAt = id === 'age-future' ? new Date(Date.now() + 60_000).toISOString() : base.createdAt;
+    return route.fulfill({ json: { report: { ...base, id, createdAt, dataFreshness }, consensus: null } });
   });
 
   await page.goto('/decision/age-missing');
@@ -91,12 +102,20 @@ test('Decision record only reports an actual zero age and does not imply fresh b
   await expect(page.getByText('quote 0s · book <1s', { exact: false })).toBeVisible();
   await page.goto('/decision/age-partial');
   await expect(page.getByText('Decision evidence unavailable.', { exact: true })).toBeVisible();
+  await page.goto('/decision/age-future');
+  await expect(page.getByText('Decision time unavailable', { exact: false })).toBeVisible();
+  await expect(page.getByText('quote unavailable · book unavailable', { exact: false })).toBeVisible();
+  await page.goto('/decision/age-legacy');
+  await expect(page.getByText('Trade explanation unavailable for this record.', { exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'QCI consensus' }).click();
+  await expect(page.getByText('No linked consensus record is available for this decision.', { exact: true })).toBeVisible();
 });
 
 test('DITAS displays controls and actual metrics only from valid PAPER observations', async ({ page }) => {
-  let state: 'missing' | 'malformed' | 'wrong-label' | 'observed' = 'missing';
+  let state: 'missing' | 'malformed' | 'wrong-label' | 'observed' | 'failed' = 'missing';
   await page.route('**/api/ditas', async route => {
     const reading = state;
+    if (reading === 'failed') return route.fulfill({ status: 503, json: { error: 'DITAS observation unavailable' } });
     const response = await route.fetch();
     const ditas = await response.json();
     const controls = reading === 'missing' ? null : reading === 'malformed'
@@ -139,4 +158,8 @@ test('DITAS displays controls and actual metrics only from valid PAPER observati
   await refresh.click();
   await expect(ordersLabel.locator('+ span')).toHaveText('0');
   await expect(page.getByText('Realized PnL', { exact: true }).locator('+ span')).toHaveText('$0.00');
+  state = 'failed';
+  await refresh.click();
+  await expect(page.getByText('DITAS observation unavailable', { exact: false })).toBeVisible();
+  await expect(page.getByText('UNAVAILABLE', { exact: true })).toBeVisible();
 });

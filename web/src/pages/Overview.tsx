@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { fmt, useApi } from '../api';
-import { observationCount, readPaperAccountObservation } from '../dashboardObservations';
+import { observationCount, readControlObservation, readPaperAccountObservation } from '../dashboardObservations';
 import { Badge, Card, Chg, Empty, ErrorLine, Page, Stat, Freshness, Meter } from '../ui';
 import { DecisionTable } from './Intel';
 
@@ -21,16 +21,18 @@ export function Overview() {
   const data = error ? null : snapshot;
   const a = readPaperAccountObservation(data?.account);
   const b = data?.breadth; const r = data?.risk; const p = data?.pipeline; const perf = data?.performance;
+  const control = readControlObservation({ mode: r?.rawMode, emergency: r?.emergency, pausedNewOrders: r?.pausedNewOrders });
+  const incidents = observationCount(r?.incidents?.open);
   const funding = a?.deposits == null ? 'Funding status unavailable'
     : a.deposits === 0 ? <Link to="/bot">No net paper allocation</Link> : `Net allocation ${fmt.usd(a.deposits)}`;
   const marks = a?.marksMissing == null ? 'Position marks unavailable'
     : a.marksMissing > 0 ? <span className="warn">Marks missing for {a.marksMissing} instrument(s)</span>
     : a.openCount === 0 ? 'No open positions to mark' : 'Executable book marks reported';
   return <Page title="Overview" sub="Paper account, market intelligence, risk state and live activity — all from MIA's authoritative backend state."
-    right={<><Freshness at={data?.asOf} />{r && <Badge v={r.mode} tone={r.emergency ? 'b-bad' : r.pausedNewOrders ? 'b-warn' : 'b-violet'} />}<button className="sm" onClick={reload} disabled={loading}>Refresh</button></>}>
+    right={<><Freshness at={data?.asOf} />{control && <Badge v={typeof r.mode === 'string' ? r.mode : control.mode} tone={control.emergency ? 'b-bad' : control.pausedNewOrders ? 'b-warn' : 'b-violet'} />}<button className="sm" onClick={reload} disabled={loading}>Refresh</button></>}>
     <ErrorLine e={error} />
-    {r?.emergency && <div className="alertbar bad" role="alert">Emergency stop is active — no new orders. <Link to="/risk">Risk Center →</Link></div>}
-    {r?.incidents.open > 0 && <div className="alertbar bad" role="status">{r.incidents.open} position(s) cannot currently be protected (no fresh executable order book). They stay open — no synthetic fill. <Link to="/risk">Review →</Link></div>}
+    {control?.emergency && <div className="alertbar bad" role="alert">Emergency stop is active — no new orders. <Link to="/risk">Risk Center →</Link></div>}
+    {incidents !== null && incidents > 0 && <div className="alertbar bad" role="status">{incidents} position(s) cannot currently be protected (no fresh executable order book). They stay open — no synthetic fill. <Link to="/risk">Review →</Link></div>}
     {!data && !error && <Empty>Loading dashboard…</Empty>}
 
     <div className="sec-title">Paper account</div>
@@ -49,12 +51,12 @@ export function Overview() {
     <div className="grid g4">
       <Stat k="Market breadth" v={b?.universe ? `${b.advancers}↑ ${b.decliners}↓` : '—'} s={b?.universe ? `median ${fmt.pct(b.medianChangePct)} · ${b.universe} liquid pairs` : 'no ticker snapshot yet'} />
       <Stat k="BTC regime (1h)" v={data?.btcRegime ? <Badge v={data.btcRegime.regime} /> : '—'} s={data?.btcRegime?.reasons?.join(' · ')} />
-      <Stat k="Scanner" v={p?.scanner.lastScanAt ? fmt.ago(p.scanner.lastScanAt) : 'not run yet'} tone={p?.scanner.ageMs != null && p.scanner.ageMs > STALE_SCAN_MS ? 'warn' : undefined}
-        s={p ? `${p.scanner.universe} instruments in deep tier${p.scanner.ageMs != null && p.scanner.ageMs > STALE_SCAN_MS ? ' · STALE' : ''}` : ''} />
-      <Stat k="Workers (QCI evidence)" v={p ? (p.workers.notYetEvaluated >= p.workers.registered ? 'standing by' : `${p.workers.productiveDataDriven} / ${p.workers.dataDriven}`) : '—'}
-        s={p ? (p.workers.notYetEvaluated >= p.workers.registered
+      <Stat k="Scanner" v={p?.scanner ? (p.scanner.lastScanAt ? fmt.ago(p.scanner.lastScanAt) : 'not run yet') : 'Unavailable'} tone={p?.scanner?.ageMs != null && p.scanner.ageMs > STALE_SCAN_MS ? 'warn' : undefined}
+        s={p?.scanner ? `${p.scanner.universe} instruments in deep tier${p.scanner.ageMs != null && p.scanner.ageMs > STALE_SCAN_MS ? ' · STALE' : ''}` : ''} />
+      <Stat k="Workers (QCI evidence)" v={p?.workers ? (p.workers.notYetEvaluated >= p.workers.registered ? 'standing by' : `${p.workers.productiveDataDriven} / ${p.workers.dataDriven}`) : '—'}
+        s={p?.workers ? (p.workers.notYetEvaluated >= p.workers.registered
           ? `${p.workers.registered} registered · they run when a strategy produces a candidate · ${p.workers.providerBlocked} awaiting providers`
-          : `productive data-driven · ${p.workers.providerBlocked} awaiting providers · ${p.consensus.recent} recent consensus`) : ''} />
+          : `productive data-driven · ${p.workers.providerBlocked} awaiting providers${observationCount(p.consensus?.recent) !== null ? ` · ${p.consensus.recent} recent consensus` : ''}`) : ''} />
     </div>
 
     <div className="grid g-2-1" style={{ marginTop: 14 }}>
@@ -67,7 +69,7 @@ export function Overview() {
         </Card>
       </div>
       <div className="col" style={{ gap: 14 }}>
-        <RiskCard r={r} marksAvailable={a?.marksMissing === 0} />
+        <RiskCard r={r} control={control} marksAvailable={a?.marksMissing === 0} />
         <DataHealth p={p} />
         <Card title="Trader Joe daily briefing" right={<Link to="/joe">Ask Joe →</Link>}><pre style={{ fontFamily: 'var(--sans)', fontSize: 13, whiteSpace: 'pre-wrap', margin: 0 }}>{data?.briefing ?? '…'}</pre></Card>
         <Card title="Critical alerts" right={<Link to="/notifications">All →</Link>} flush>
@@ -92,8 +94,10 @@ function RiskUsage({ label, usage, positions = false }: {
   return <Meter label={label} value={used} limit={limit} unit={positions ? '' : '%'} dp={positions ? 0 : 2} />;
 }
 
-function RiskCard({ r, marksAvailable }: { r: any; marksAvailable: boolean }) {
-  if (!r) return <Card title="Risk monitor"><Empty>Loading…</Empty></Card>;
+function RiskCard({ r, control, marksAvailable }: { r: any; control: ReturnType<typeof readControlObservation>; marksAvailable: boolean }) {
+  const open = observationCount(r?.incidents?.open);
+  const recovered = observationCount(r?.incidents?.awaitingAck);
+  if (!control || open === null || recovered === null) return <Card title="Risk monitor"><Empty>Risk observations unavailable.</Empty></Card>;
   const l = r.limits;
   return <Card title="Risk monitor" right={<Link to="/risk">Risk Center →</Link>}>
     <div className="kv" style={{ marginBottom: 10 }}>
