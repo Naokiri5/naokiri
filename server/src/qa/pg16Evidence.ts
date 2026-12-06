@@ -22,6 +22,7 @@ const laneCases = [
   'completes protection while the combined tick waits for books',
   'settles a PAPER stop while the combined tick waits for books',
   'rolls back an expired PAPER stop behind a financial row lock',
+  'recovers a timed-out PAPER stop in the same lease generation',
   'refuses stale protection completion after takeover',
   'quarantines an unconfirmed protection claim without execution',
   'skips entry lanes, without scheduling them, when protection fails',

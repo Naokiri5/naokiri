@@ -134,6 +134,13 @@ The successor records exactly one reconciled stop and completes a new protection
 This verifies takeover after the lock clears. Measuring a hosted deadline during contention still
 requires an approved runner and shared database test.
 
+**Foundation lock deadline verification (Codex V1, #169):** a separate PostgreSQL 16 test
+holds the actual PAPER position row through a fixture-configured `lock_timeout`. The failed
+checkpoint prevents new entry dispatch and leaves orders, fills, cash, and protection intact.
+After the lock is released, an independent pass completes one reconciled stop under the same
+lease generation. Duplicate delivery leaves financial state unchanged. Hosted protection
+still requires deployment-specific lock and scheduling budgets.
+
 The SYNAPSE dispatcher tests now use the canonical PAPER fill builder. This keeps the
 non-market sequence, priority, and retry assertions valid when #161's strict fill-event
 contract is combined with #157's dispatcher.

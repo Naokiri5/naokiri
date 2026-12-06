@@ -363,6 +363,109 @@ describe.skipIf(!configured)('durable PostgreSQL lane tick (two independent conn
     }
   }, 30_000);
 
+  it('recovers a timed-out PAPER stop in the same lease generation', async () => {
+    const target = 'mia_rehearsal_lock_timeout_' + randomUUID().replace(/-/g, '').slice(0, 20);
+    const dir = mkdtempSync(join(tmpdir(), 'mia-stop-lock-timeout-'));
+    try {
+      const fixture = await stagePaperExitFixture(a, target, dir);
+      const { position } = fixture;
+      const protectingSession = new PostgresRehearsalSession(b, target);
+      const recoverySession = new PostgresRehearsalSession(a, target);
+      const leases = new PostgresLeases(recoverySession);
+      const lease = (await leases.acquireOrRenew('engine', 'deadline-reflex', 60_000))!;
+      const { name, holder, acquired_at, epoch } = lease;
+      const fence: LeaseFence = { name, holder, acquired_at, epoch };
+      const before = await readPaperExitState(a, target);
+      const blockerPid = (await a('SELECT pg_backend_pid() AS pid'))[0].pid;
+      const protectionPid = (await b('SELECT pg_backend_pid() AS pid'))[0].pid;
+      const submittedAt = await postgresClock(b);
+      const blockedRequest = stopAtBook(fixture, submittedAt).request(fence, submittedAt);
+      const priceExit = vi.fn(blockedRequest.priceExit);
+      const settlement = new PostgresExitSettlement(protectingSession);
+      const execute = vi.fn(async (claim: LaneClaim) => {
+        await settlement.settle({ ...blockedRequest, fence: claim.fence, priceExit });
+      });
+      const { executors, ran } = recorder();
+      const checkpoint = () => a(`SELECT attempt::text,lease_epoch::text,state,interrupted_attempts::text
+        FROM "${target}".brainos_lane_checkpoints WHERE lane='protection'`);
+
+      await b("SET lock_timeout = '2s'");
+      try {
+        await a('BEGIN');
+        let outcome: Promise<PromiseSettledResult<Awaited<ReturnType<typeof runDurableLaneTick>>>[]> | undefined;
+        try {
+          expect(await a(`SELECT id FROM "${target}".positions WHERE id=$1 AND account=$2 FOR UPDATE`, [position.id, PAPER_ACCOUNT]))
+            .toEqual([{ id: position.id }]);
+          outcome = Promise.allSettled([runDurableLaneTick({
+            checkpoints: new PostgresLaneCheckpoints(protectingSession), fence, cadences: SLOW,
+            budgetMs: 10_000, executors: { ...executors, protection: execute },
+          })]);
+          await expect.poll(async () => (await a('SELECT $2::integer=ANY(pg_blocking_pids($1::integer)) AS blocked',
+            [protectionPid, blockerPid]))[0].blocked, { timeout: 3_000, interval: 20 }).toBe(true);
+
+          // Let PostgreSQL cancel the wait while the blocker still holds the row.
+          const [failed] = await outcome;
+          if (failed.status === 'rejected') throw failed.reason;
+          const report = failed.value;
+          expect(report.protectionCompleted).toBe(false);
+          expect(report.lanes.find(lane => lane.lane === 'protection')).toMatchObject({
+            status: 'FAILED', attempt: 1, reason: expect.stringMatching(/lock timeout/),
+          });
+          for (const lane of ['ticker', 'scan']) {
+            expect(report.lanes.find(run => run.lane === lane)).toMatchObject({ status: 'SKIPPED', reason: 'protection_not_completed' });
+            expect(ran).not.toContain(lane);
+          }
+          expect(await a(`SELECT lane FROM "${target}".brainos_lane_dispatches WHERE lane IN ('ticker','scan')`)).toEqual([]);
+          expect(execute).toHaveBeenCalledTimes(1);
+          await expect(execute.mock.results[0].value).rejects.toMatchObject({ code: '55P03' });
+          expect(priceExit).not.toHaveBeenCalled();
+          expect(await checkpoint()).toEqual([{ attempt: '1', lease_epoch: String(fence.epoch), state: 'FAILED', interrupted_attempts: '0' }]);
+          expect(await postgresClock(a)).toBeLessThan(lease.expires_at);
+          expect(await readPaperExitState(a, target)).toEqual(before);
+        } finally {
+          await a('ROLLBACK');
+          await outcome;
+        }
+      } finally { await b('RESET lock_timeout'); }
+
+      const recoveryAt = await postgresClock(a);
+      const freshStop = stopAtBook(fixture, recoveryAt);
+      const recoveryRequest = freshStop.request(fence, recoveryAt);
+      const recovery = new PostgresExitSettlement(recoverySession);
+      const recover = vi.fn(async (claim: LaneClaim) => {
+        expect(claim.fence).toEqual(fence);
+        expect(await recovery.settle({ ...recoveryRequest, fence: claim.fence })).toMatchObject({ closed: true });
+      });
+      const checkpoints = new PostgresLaneCheckpoints(recoverySession);
+      const run = (cadences: LaneCadences) => runDurableProtectionPass({ checkpoints, fence, cadences, executor: recover });
+      expect(await run(IMMEDIATE)).toMatchObject({ status: 'COMPLETED', reason: null, attempt: 2 });
+      expect(await checkpoint()).toEqual([{ attempt: '2', lease_epoch: String(fence.epoch), state: 'COMPLETED', interrupted_attempts: '0' }]);
+      const after = await readPaperExitState(a, target);
+      expect(after.positions).toMatchObject([{ id: position.id, status: 'CLOSED', qty: 0, exit_reason: 'STOP' }]);
+      expect(after.orders.find(order => order.client_order_id === `stop-${position.id}`)).toMatchObject({ status: 'CANCELLED' });
+      expect(after.orders.find(order => order.client_order_id === `exit-${position.id}-1`)).toMatchObject({
+        account: PAPER_ACCOUNT, side: 'SELL', status: 'FILLED', purpose: 'EXIT_STOP', filled_qty: position.qty,
+      });
+      expect(after.orders).toHaveLength(before.orders.length + 1);
+      expect(after.fills).toHaveLength(before.fills.length + 1);
+      expect(after.ledger).toHaveLength(before.ledger.length + 2);
+      const principal = position.qty * freshStop.depth.avgPrice;
+      expect(after.cash - before.cash).toBe(BigInt(toUnits(principal)) + BigInt(toUnits(-principal * DEFAULT_POLICY.feeRate)));
+      expect(after.audit).toHaveLength(before.audit.length + 1);
+      expect(await new PostgresPaperReconciliation(protectingSession).check()).toMatchObject({
+        ok: true, unresolvedOrders: 0, missingProtection: 0, fillEvidenceMismatches: 0, auditIntact: true,
+      });
+      expect(await run(SLOW)).toMatchObject({ status: 'SKIPPED', reason: 'not_due' });
+      expect(recover).toHaveBeenCalledTimes(1);
+      expect(await recovery.settle(recoveryRequest)).toBeNull();
+      expect(await readPaperExitState(a, target)).toEqual(after);
+      expect(await leases.release(fence)).toBe(true);
+    } finally {
+      try { await a(`DROP SCHEMA IF EXISTS "${target}" CASCADE`); }
+      finally { closeDb(); market.reset(); rmSync(dir, { recursive: true, force: true }); }
+    }
+  }, 30_000);
+
   it('refuses stale protection completion after takeover', async () => {
     const old = (await leasesA.acquireOrRenew('engine', 'protection-old-fence', 60_000))!;
     const executor = deferred();
