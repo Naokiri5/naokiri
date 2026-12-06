@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Page, Stat, Tabs } from '../ui';
 import { StepUp } from './Trading';
 import { LatencyReliabilityCockpit } from '../components/LatencyReliabilityCockpit';
+import { qhefBudgetSummary, qhefStageView } from '../qhefObservation';
 
 /** Asset Discovery — ranked lists from live feeds only. */
 export function Discover() {
@@ -25,25 +26,41 @@ export function Discover() {
 
 /** QHEF performance dashboard — measured latency vs budgets (Part 33.18/33.21). */
 export function Qhef() {
-  const { data, error } = useApi('/api/qhef', { every: 10_000 });
+  const { data, error, requestedAt, reload, setData } = useApi('/api/qhef', { every: 10_000, nonOverlapping: true });
+  const [resetPending, setResetPending] = useState(false);
+  const [invalidatedAfter, setInvalidatedAfter] = useState<number | null>(null);
+  const [, setClockTick] = useState(0);
+  // Evidence ages even when a request stalls or cockpit polling is paused.
+  useEffect(() => { const timer = window.setInterval(() => setClockTick(value => value + 1), 1000);
+    return () => window.clearInterval(timer); }, []);
+  const monotonicNow = performance.now();
+  const summary = qhefBudgetSummary((Array.isArray(data?.budgets) ? data.budgets : []).map((budget: unknown) =>
+    qhefStageView(budget, { serverAt: data?.timestampEpochMs, requestedAt, monotonicNow,
+      unavailable: !!error || resetPending, invalidatedAfter })));
+  const report = error || resetPending || (invalidatedAfter !== null && (requestedAt === null || requestedAt <= invalidatedAfter)) ? null : data;
+  const resetChanged = (pending: boolean, at: number) => {
+    setResetPending(pending); setInvalidatedAfter(at);
+    if (pending) setData(null);
+    else void reload();
+  };
   return <Page title="QHEF Performance" sub={<>Quantum HyperSpeed Execution Fabric: measured speed of MIA's own processing against engineering budgets. "Quantum" is a name for parallel analysis; no quantum hardware is used. {data?.note}</>}>
     <ErrorLine e={error} />
     <div className="grid g4" style={{ marginBottom: 14 }}>
-      <Stat k="Budgets met" v={data ? `${data.budgets.filter((b: any) => b.status === 'WITHIN_BUDGET').length}/${data.budgets.filter((b: any) => b.status !== 'NO_DATA').length}` : '—'} s={data ? `${data.budgets.filter((b: any) => b.status === 'NO_DATA').length} stage(s) without samples yet` : ''} />
-      <Stat k="Event-loop delay p99" v={data ? `${data.eventLoop.p99} ms` : '—'} s={data ? `blocking time beyond the ${data.eventLoop.samplingMs} ms sampler · mean ${data.eventLoop.mean} · max ${data.eventLoop.max} ms` : ''} tone={data && data.eventLoop.p99 > 100 ? 'warn' : undefined} />
-      <Stat k="Process" v={data ? `${data.process.rssMb} MB` : '—'} s={data ? `heap ${data.process.heapUsedMb} MB · up ${Math.round(data.process.uptimeSec / 60)} min · Node ${data.process.node}` : ''} />
-      <Stat k="Scan tiers" v={data ? `${data.tiers.t2Deep} deep` : '—'} s={data ? `${data.tiers.t1Broad} pairs in broad tier · ${data.scheduler.cycles} scan cycles` : ''} />
+      <Stat k="Current budgets met" v={report && summary.observed ? `${summary.met}/${summary.observed}` : '—'} s={error ? 'Telemetry unavailable' : !report ? 'Awaiting current telemetry' : `${summary.unavailable} stage(s) without current verified samples`} />
+      <Stat k="Recorded event-loop delay p99" v={report?.eventLoop.samples ? `${report.eventLoop.p99} ms` : '—'} s={report ? `diagnostic beyond the ${report.eventLoop.samplingMs} ms sampler · mean ${report.eventLoop.mean} · max ${report.eventLoop.max} ms` : ''} tone={report && report.eventLoop.p99 > 100 ? 'warn' : undefined} />
+      <Stat k="Process" v={report ? `${report.process.rssMb} MB` : '—'} s={report ? `heap ${report.process.heapUsedMb} MB · up ${Math.round(report.process.uptimeSec / 60)} min · Node ${report.process.node}` : ''} />
+      <Stat k="Scan tiers" v={report ? `${report.tiers.t2Deep} deep` : '—'} s={report ? `${report.tiers.t1Broad} pairs in broad tier · ${report.scheduler.cycles} scan cycles` : ''} />
     </div>
-    <LatencyReliabilityCockpit />
+    <LatencyReliabilityCockpit monotonicNow={monotonicNow} onResetChange={resetChanged} />
     <div className="grid g2" style={{ marginTop: 14 }}>
-      <Card title="Provider round trips (outside MIA's control)" flush><table><thead><tr><th>Stage</th><th className="num">n</th><th className="num">p50</th><th className="num">p95</th><th className="num">p99</th></tr></thead><tbody>{(data?.providers ?? []).map((p: any) => <tr key={p.stage}><td className="mono">{p.stage}</td><td className="num">{p.samples}</td><td className="num">{p.p50}</td><td className="num">{p.p95}</td><td className="num">{p.p99}</td></tr>)}</tbody></table>{!data?.providers?.length && <Empty>No provider samples yet (offline or just started).</Empty>}</Card>
+      <Card title="Recorded provider round trips (outside MIA's control)" flush><table><thead><tr><th>Stage</th><th className="num">n</th><th className="num">p50</th><th className="num">p95</th><th className="num">p99</th></tr></thead><tbody>{(report?.providers ?? []).map((p: any) => <tr key={p.stage}><td className="mono">{p.stage}</td><td className="num">{p.samples}</td><td className="num">{p.p50}</td><td className="num">{p.p95}</td><td className="num">{p.p99}</td></tr>)}</tbody></table>{!report?.providers?.length && <Empty>No current provider report available.</Empty>}</Card>
       <Card title="Fabric configuration"><div className="kv">
-        <span>Market data</span><span>{data?.transport.marketData}</span><span>Event bus</span><span>{data?.transport.eventBus}</span>
-        <span>Hot lane</span><span>tickers + position monitoring every {fmt.num((data?.scheduler.tickerIntervalMs ?? 0) / 1000, 0)} s · last {fmt.ago(data?.scheduler.lastTickerAt)}</span>
-        <span>Scan lane</span><span>every {fmt.num((data?.scheduler.scanIntervalMs ?? 0) / 1000, 0)} s · last {fmt.ago(data?.scheduler.lastScanAt)}</span>
-        <span>Background lane</span><span>news, DEX, FX, large prints every {fmt.num((data?.scheduler.backgroundIntervalMs ?? 0) / 1000, 0)} s</span>
-        <span>Worker pool</span><span>{data?.workers.concurrency} concurrent · {data?.workers.deadlineMs} ms deadline (timeout = abstain) · {data?.workers.quarantined} quarantined</span>
-        <span>Quorum</span><span>support ≥ {data?.workers.quorum.supportThreshold}, opposition ≤ {data?.workers.quorum.maxOpposition}, response ≥ {((data?.workers.quorum.minResponseRatio ?? 0) * 100).toFixed(0)}% · not calibrated</span>
+        <span>Market data</span><span>{report?.transport.marketData ?? 'Unavailable'}</span><span>Event bus</span><span>{report?.transport.eventBus ?? 'Unavailable'}</span>
+        <span>Hot lane</span><span>tickers + position monitoring every {fmt.num(report?.scheduler.tickerIntervalMs == null ? null : report.scheduler.tickerIntervalMs / 1000, 0)} s · last {fmt.ago(report?.scheduler.lastTickerAt)}</span>
+        <span>Scan lane</span><span>every {fmt.num(report?.scheduler.scanIntervalMs == null ? null : report.scheduler.scanIntervalMs / 1000, 0)} s · last {fmt.ago(report?.scheduler.lastScanAt)}</span>
+        <span>Background lane</span><span>news, DEX, FX, large prints every {fmt.num(report?.scheduler.backgroundIntervalMs == null ? null : report.scheduler.backgroundIntervalMs / 1000, 0)} s</span>
+        <span>Worker pool</span><span>{report?.workers.concurrency ?? '—'} concurrent · {report?.workers.deadlineMs ?? '—'} ms deadline (timeout = abstain) · {report?.workers.quarantined ?? '—'} quarantined</span>
+        <span>Quorum</span><span>support ≥ {report?.workers.quorum.supportThreshold ?? '—'}, opposition ≤ {report?.workers.quorum.maxOpposition ?? '—'}, response ≥ {fmt.num(report?.workers.quorum.minResponseRatio == null ? null : report.workers.quorum.minResponseRatio * 100, 0)}% · not calibrated</span>
       </div></Card>
     </div>
   </Page>;

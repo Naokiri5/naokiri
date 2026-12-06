@@ -216,6 +216,8 @@ describe('raw candle batch integrity and recovery', () => {
   it('retains one latest forming candle without ingesting it as closed', () => {
     const d = market.deep.get(inst.id)!;
     const cs = synthCandles(3, { t0: T - 2 * 3_600_000 });
+    // The overlapping finalized candle must match the already-derived history.
+    cs[0] = { ...d.engines['1h'].candles.at(-1)! };
     const result = validateCandleBatch(cs, '1h', T);
     expect(result.issues).toEqual([]); expect(result.closed).toHaveLength(2);
     expect(result.forming?.t).toBe(T);
