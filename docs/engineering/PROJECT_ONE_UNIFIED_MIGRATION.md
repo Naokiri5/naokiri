@@ -115,6 +115,13 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 public-source digests. Browser Use supports requested public-site extraction. Both workflows produce research evidence
 and use approved tools when the task needs live web data.
 
+**BrainOS quant reference skill**
+
+Both agents load the same [coding skill](../../.claude/skills/brainos-quant-references/SKILL.md). Its
+[catalog](../../.claude/skills/brainos-quant-references/references/quant-projects.md) maps 20 pinned upstream projects
+to the existing BrainOS owners for research, market data, replay and PAPER execution review.
+See [PR #175](https://github.com/Naokiri5/naokiri/pull/175) for the independent review and exact-commit verification.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
