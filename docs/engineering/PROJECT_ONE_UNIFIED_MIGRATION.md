@@ -121,6 +121,17 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry, throttling and logout against canonical PostgreSQL rehearsal settings and sessions. | #153 integrated. Follow-up implements durable login throttling. Vercel serves the wallet interface and its API remains gated. |
 | Atelier V22 dashboard restoration | Codex | Starts at deployed wallet recovery `a866067` (#163), which already contains the #142 merge. Use the shared Atelier shell for verified owner sessions. Keep BrainOS requests scoped to the runtime and surface existing auth health, security checks, and release evidence in Guardian. | IMPLEMENTED (production-line review) |
 | Atelier operating readiness | Codex | Starts at `983461c` (#166). `web/src/pages/Trading.tsx`, `web/src/pages/AutopilotSession.tsx` and `web/src/status.ts` consolidate unavailable wallet-only panels into session readiness and show completed scan/protection times from the existing shell in full-runtime PAPER. `e2e/autopilot-operations.spec.ts` covers capability isolation and failed status refresh. | TESTED (workspace typecheck, 134 web unit and 11 focused browser cases passed) |
+| Session operating evidence | Codex | Separate `codex/mia-session-evidence-enhancement` branch from #166 `b4c37db`; read-only `ops/paperSessionOperations.ts` and the existing PAPER session response, frontend validation/presentation, backend and real owner-journey browser checks. Reads existing provider observations, generation-bound lane checkpoints, decision commitments and session-bound fill receipts. No financial writer, auth, execution gate, schema or existing PR changes. | IMPLEMENTED AND VERIFIED LOCALLY (2026-12-06 Asia/Manila): typecheck/build; server 2,042 passed / 21 skipped; web 189; final browser 104; infrastructure 19; source security 27; secret scan. [Implementation, screenshot and verification record](MIA_SESSION_OPERATING_EVIDENCE.md). Full gate on the combined #140 head and hosted qualification remain open. |
+
+**Session operating evidence (Codex, separate branch from #166 `b4c37db`):** the new panel reuses the
+canonical owner observation and exposes bounded receipt evidence for the exact opening authorization.
+Source and scanner deadlines expire independently; optional observation failures retain the existing
+session and Close observation. Independent architecture, data, accounting-linkage, security, UI and
+query-bound review found no unresolved blocker. Final review reproduced and fixed an inherited-property
+decision-label render failure with four client regressions. The first full browser run had one unexplained
+search-result failure; the unchanged navigation suite and two later full browser runs passed. No search
+expectation or timeout was weakened. A read-only merge-tree/patch check against #140 `3971946` was clean;
+the full gate on that combined tree has not run. The linked guide records the test environment and limits.
 
 **Autopilot current PAPER session (Codex, #166 from `66d86a8`):** the existing owner session response adds
 a query-only observation of the current Binance spot mandate, generation, entry checks, protection,

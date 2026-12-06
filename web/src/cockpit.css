@@ -173,6 +173,7 @@
   margin: 12px 0 18px;
 }
 .mia-autopilot-controls { grid-area: controls; min-width: 0; }
+.mia-autopilot-lead.has-operations { grid-template-areas: 'controls portrait' 'operations operations' 'timeline timeline'; }
 .mia-autopilot-lead > .mia-activity { grid-area: timeline; min-width: 0; }
 .mia-autopilot-portrait {
   grid-area: portrait;
@@ -450,6 +451,7 @@
 }
 @media (max-width: 920px) {
   .mia-autopilot-lead { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'controls' 'timeline' 'portrait'; }
+  .mia-autopilot-lead.has-operations { grid-template-areas: 'controls' 'operations' 'timeline' 'portrait'; }
   .mia-autopilot-portrait { min-height: 190px; }
   .mia-autopilot-portrait img { object-fit: cover; object-position: center 45%; }
 }
