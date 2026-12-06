@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
-import { all, closeDb, get, openDb } from '../src/db/db.js';
+import { all, closeDb, get, J, openDb, run } from '../src/db/db.js';
 import { getControl, updateControl } from '../src/core/mode.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
@@ -11,6 +11,8 @@ import { cashBalance, ledger, openPositions, PAPER_ACCOUNT } from '../src/portfo
 import { reconcile } from '../src/portfolio/calendar.js';
 import { executeExit, submitEntry } from '../src/exec/oms.js';
 import { decide, type DecisionReport } from '../src/decision/engine.js';
+import { decisionEvidenceHash } from '../src/decision/commitment.js';
+import { reconstructTradeChain } from '../src/ditas/evidenceChain.js';
 import { memoryDetail, memoryEvents, recordOpportunity, verifyMemory } from '../src/ditas/memory.js';
 import { readCapturedWorkingMemory, readVerifiedWorkerContextSnapshot } from '../src/ditas/memoryEvidence.js';
 import { linkClosedTrades, tradeOutcomes } from '../src/ditas/tradeOutcomes.js';
@@ -164,6 +166,46 @@ afterEach(() => {
 });
 
 describe('CORTEX recall in the canonical PAPER runtime', () => {
+  it('uses the captured strategy regimes after the registry changes and the original vote expires', async () => {
+    const { positionId } = await closedPaperTrade(AT - 2 * HOUR, 'original-strategy');
+    const before = reconstructTradeChain(positionId)!;
+    expect(before.reflection).toMatchObject({
+      strategyEvidence: { strategyId: STRATEGY, strategyVersion: '1.0.0', suitableRegimes: ['TREND_UP'],
+        definitionHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
+    const strategy = strategyById(STRATEGY)!;
+    const prior = strategy.suitableRegimes;
+    try {
+      vi.setSystemTime(AT);
+      strategy.suitableRegimes = ['RANGE'];
+      const after = reconstructTradeChain(positionId)!;
+      expect(after.reflection).toEqual(before.reflection);
+      expect(after.settledOutcome).toEqual(before.settledOutcome);
+      expect(reconstructTradeChain(positionId, { includeReflection: false })).toEqual({ ...after, reflection: null });
+    } finally { strategy.suitableRegimes = prior; }
+  });
+
+  it.each(['altered snapshot', 'substituted snapshot'])('refuses original strategy attribution from an %s', async fault => {
+    const { positionId, report, proposal } = await closedPaperTrade(AT - 2 * HOUR, 'unverified-strategy');
+    const before = reconstructTradeChain(positionId)!;
+    expect(before.reflection?.strategyEvidence).toBeTruthy();
+    if (fault === 'altered snapshot') {
+      const payload = JSON.parse(snapshotBytes(proposal.snapshotId!));
+      payload.strategyRegimePolicy.suitableRegimes = ['RANGE'];
+      run('DROP TRIGGER ditas_snapshots_no_update');
+      run('UPDATE ditas_snapshots SET payload=? WHERE id=?', J(payload), proposal.snapshotId);
+    } else {
+      const next = await automatedProposal(AT);
+      report.consensus.memorySnapshotId = next.snapshotId;
+      report.evidenceHash = decisionEvidenceHash(report);
+      run('UPDATE decisions SET report=? WHERE id=?', J(report), report.id);
+    }
+    const after = reconstructTradeChain(positionId)!;
+    expect(after.settledOutcome).toEqual(before.settledOutcome);
+    expect(after.reflection?.strategyEvidence).toBeNull();
+    expect(after.reflection?.unassessed).toContainEqual({ category: 'STRATEGY', missing: 'verified original strategy regime policy' });
+  });
+
   it('automatically captures a ledger-verified earlier trade before actual scanner QCI and reuses its snapshot for the decision', async () => {
     const source = await closedPaperTrade(AT - 2 * HOUR, 'source');
     expect(tradeOutcomes()).toMatchObject([{ positionId: source.positionId, settlement: 'VERIFIED',

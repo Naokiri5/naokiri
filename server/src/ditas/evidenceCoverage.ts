@@ -56,7 +56,7 @@ export function evidenceCoverage(options: { decisions?: number; trades?: number 
   const gaps: Record<string, number> = {};
   let complete = 0, reconciled = 0, rejected = 0;
   for (const { id } of positions) {
-    const chain = reconstructTradeChain(id);
+    const chain = reconstructTradeChain(id, { includeReflection: false });
     if (!chain) continue;
     if (chain.complete) complete++;
     for (const g of chain.gaps) gaps[g] = (gaps[g] ?? 0) + 1;

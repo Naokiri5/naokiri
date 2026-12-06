@@ -88,9 +88,11 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'distinguishes absent historical recall from invalid captured memory without recomputing it',
   ].map(title => ({ file: 'server/test/qci-perception.test.ts', fullName: `CORTEX-02 perception ${title}` })),
   ...[
+    'uses the captured strategy regimes after the registry changes and the original vote expires',
     'automatically captures a ledger-verified earlier trade before actual scanner QCI and reuses its snapshot for the decision',
     'keeps late-linked and later-closed trades out of captured recall across new scans, market changes, and a real WAL reopen',
   ].map(title => ({ file: 'server/test/cortex-recall-runtime.test.ts', fullName: `CORTEX recall in the canonical PAPER runtime ${title}` })),
+  { file: 'server/test/ditas-evidence-chain.test.ts', fullName: 'trade evidence chain leaves legacy strategy attribution unassessed without changing settlement evidence' },
   ...[
     'recalls only linked immutable PAPER evidence without using later market state',
     'excludes outcomes that closed earlier but were linked after the captured cutoff',

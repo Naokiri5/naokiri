@@ -4,6 +4,8 @@ import { get, J } from '../db/db.js';
 import { canonical } from '../core/signing.js';
 import { sha256 } from '../core/util.js';
 import { REGIMES } from '../regime/regime.js';
+import type { StrategyDef } from '../lab/strategies.js';
+import type { Candidate } from '../workers/types.js';
 import { z } from 'zod';
 
 export interface MemoryEventContent {
@@ -35,6 +37,26 @@ const ObservedTicker = z.object({
   instrumentId: token, source: z.literal('binance'), providerTs: clock, receivedAt: clock,
 });
 const OriginalInputs = z.object({ candidate: CandidateScope, ticker: z.unknown() });
+const StrategyRegimePolicy = z.strictObject({
+  schemaVersion: z.literal('mia.strategy-regimes.v1'),
+  strategyId: token, strategyVersion: token, interval: CandidateScope.shape.interval,
+  suitableRegimes: z.array(z.enum(REGIMES)).min(1).max(REGIMES.length)
+    .refine(regimes => new Set(regimes).size === regimes.length),
+});
+const CapturedStrategyRegimePolicy = StrategyRegimePolicy.extend({ definitionHash: digest });
+export type CapturedStrategyRegimePolicy = z.infer<typeof CapturedStrategyRegimePolicy>;
+
+/** Freeze the regime policy that actually applies to the original candidate scope. */
+export function captureStrategyRegimePolicy(candidate: Pick<Candidate, 'strategyId' | 'strategyVersion' | 'interval'>,
+  strategy: StrategyDef | undefined): CapturedStrategyRegimePolicy | null {
+  if (!strategy || strategy.id !== candidate.strategyId || strategy.version !== candidate.strategyVersion ||
+      strategy.interval !== candidate.interval) return null;
+  const definition = StrategyRegimePolicy.safeParse({
+    schemaVersion: 'mia.strategy-regimes.v1',
+    strategyId: strategy.id, strategyVersion: strategy.version, interval: strategy.interval, suitableRegimes: strategy.suitableRegimes,
+  });
+  return definition.success ? { ...definition.data, definitionHash: sha256(canonical(definition.data)) } : null;
+}
 
 function capturedSpotQuote(candidate: z.infer<typeof CandidateScope>, workerInput: unknown, source: unknown, at: number) {
   const unavailable = (reason: 'QUOTE_MISSING' | 'QUOTE_SOURCE_UNVERIFIED' | 'QUOTE_AFTER_CAPTURE') =>
@@ -81,7 +103,26 @@ export type WorkingMemorySeed = NonNullable<ReturnType<typeof buildWorkingMemory
 
 interface VerifiedWorkerContextSnapshot {
   asOf: unknown; context: unknown; contextHash: string; fingerprint: unknown; recall: unknown;
-  ticker: unknown; workingMemory: unknown;
+  ticker: unknown; workingMemory: unknown; strategyRegimePolicy: unknown;
+}
+
+/** Verify the captured definition against the committed candidate, without resolving the current registry. */
+export function readCapturedStrategyRegimePolicy(snapshot: VerifiedWorkerContextSnapshot, expected: {
+  candidateId: string; traceId: string; instrumentId: string; strategyId: string; strategyVersion: string;
+  regime: string; decisionAt: number;
+}): CapturedStrategyRegimePolicy | null {
+  const context = OriginalInputs.safeParse(snapshot.context);
+  const stored = CapturedStrategyRegimePolicy.safeParse(snapshot.strategyRegimePolicy);
+  const asOf = clock.safeParse(snapshot.asOf);
+  if (!context.success || !stored.success || !asOf.success || !clock.safeParse(expected.decisionAt).success) return null;
+  const { candidate } = context.data;
+  const { definitionHash, ...definition } = stored.data;
+  if (candidate.id !== expected.candidateId || candidate.traceId !== expected.traceId || candidate.instrumentId !== expected.instrumentId ||
+      candidate.strategyId !== expected.strategyId || candidate.strategyVersion !== expected.strategyVersion || candidate.regime !== expected.regime ||
+      candidate.createdAt > asOf.data || asOf.data > expected.decisionAt ||
+      definition.strategyId !== candidate.strategyId || definition.strategyVersion !== candidate.strategyVersion ||
+      definition.interval !== candidate.interval || sha256(canonical(definition)) !== definitionHash) return null;
+  return stored.data;
 }
 
 // Follow only the bounded shape of the reconstructed seed when comparing decoded stored JSON.
@@ -122,7 +163,8 @@ export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrument
       /^[a-f0-9]{64}$/.test(contextHash) && (expectedHash === undefined || contextHash === expectedHash) &&
       evidence?.schemaVersion === 'mia.worker-context.v1' && evidence.context?.candidate?.instrumentId === instrumentId &&
       sha256(canonical(evidence)) === contextHash) return { asOf: payload.asOf, context: evidence.context,
-        contextHash, fingerprint: payload.fingerprint, recall: payload.recall, ticker: payload.ticker, workingMemory: payload.workingMemory };
+        contextHash, fingerprint: payload.fingerprint, recall: payload.recall, ticker: payload.ticker, workingMemory: payload.workingMemory,
+        strategyRegimePolicy: payload.strategyRegimePolicy };
     return null;
   } catch { return null; }
 }

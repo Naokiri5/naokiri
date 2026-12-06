@@ -15,7 +15,7 @@ import type { ChoiceShadowRound } from '../choice/arbitration.js';
 import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import type { DirectionForecast } from './directionForecast.js';
 import type { DirectionInputLineage } from './directionInput.js';
-import { buildWorkingMemorySeed, memoryEventContentHash } from './memoryEvidence.js';
+import { buildWorkingMemorySeed, captureStrategyRegimePolicy, memoryEventContentHash } from './memoryEvidence.js';
 import { recallPriorOutcomes } from './recall.js';
 export { readVerifiedWorkerContextSnapshot, verifyWorkerContextSnapshot } from './memoryEvidence.js';
 
@@ -31,11 +31,15 @@ const feature = copyFeatureSnapshot;
 type ProposalTickerObservation = { ticker: Readonly<TickerState> | null; quoteSampledAtMs: number };
 
 /** Explicit allowlist: no credentials, config, chats or unrestricted agent tool context. */
-function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: WorkerContext, observation?: ProposalTickerObservation) {
+function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: WorkerContext, proposal?: { ticker?: ProposalTickerObservation }) {
   const d = market.deep.get(instrumentId);
+  const observation = proposal?.ticker;
   const t = observation ? observation.ticker : market.tickers.get(instrumentId);
   const ticker = t ? pick(t, 'instrumentId symbol base quote last bid ask changePct quoteVolume high low open trades providerTs receivedAt source') : null;
   ctx = ctx ? detachWorkerContext(ctx) : undefined;
+  const candidate = ctx?.candidate;
+  const strategyRegimePolicy = proposal && candidate?.instrumentId === instrumentId
+    ? captureStrategyRegimePolicy(candidate, strategyById(candidate.strategyId)) : null;
   const workerEvidence = ctx ? workerContextEvidence(ctx) : undefined;
   const workerContextHash = workerEvidence ? sha256(canonical(workerEvidence)) : undefined;
   const capturedFingerprint = ctx ? fingerprint(ctx, asOf) : null;
@@ -57,6 +61,7 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
     context: ctx ? { breadth: ctx.breadth ?? null, frameQuality: ctx.frameQuality ?? null, btc1h: feature(ctx.btc1h), btc4h: feature(ctx.btc4h), ticker: ctx.ticker ? pick(ctx.ticker, 'last changePct quoteVolume trades high low') : null, safety: ctx.safety, impact: ctx.impact, news: ctx.news, prints: ctx.prints, corrToBtc: ctx.corrToBtc, feeRate: ctx.feeRate, intendedNotional: ctx.intendedNotional, strategyStats: ctx.strategyStats } : null,
     ...(workerEvidence ? { workerContextEvidence: workerEvidence, workerContextHash } : {}),
     ...(workingMemory ? { workingMemory } : {}),
+    ...(strategyRegimePolicy ? { strategyRegimePolicy } : {}),
     lineage: { intelligence: 'deterministic-workers', modelVersion: null, promptVersion: null, calibrationId: null, strategyVersions: STRATEGIES.map(s => ({ id: s.id, version: s.version })), note: 'No LLM prediction probability used by deterministic decision path.' },
   };
 }
@@ -89,7 +94,7 @@ export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION
     let snapshotId = input.snapshotId ?? input.ctx?.memorySnapshotId;
     if (snapshotId) { const original = get<any>('SELECT instrument FROM ditas_snapshots WHERE id=?', snapshotId); if (!original || original.instrument !== input.instrumentId) throw new Error('invalid original snapshot reference'); }
     else { const snapshot = J(capture(input.instrumentId, input.interval ?? '1h', ts, input.ctx,
-      input.kind === 'PROPOSAL' ? input.proposalTicker : undefined)); const hash = sha256(snapshot); snapshotId = `snap_${hash}`;
+      input.kind === 'PROPOSAL' ? { ticker: input.proposalTicker } : undefined)); const hash = sha256(snapshot); snapshotId = `snap_${hash}`;
       run('INSERT OR IGNORE INTO ditas_snapshots(id,created_at,instrument,payload,hash) VALUES (?,?,?,?,?)', snapshotId, ts, input.instrumentId, snapshot, hash); }
 
     const payload = J({ reason: input.reason, strategy: input.strategyId ? { id: input.strategyId, version: strategyById(input.strategyId)?.version ?? null } : null, candidate: input.candidate ?? null, report: input.report ?? null, prediction: { probability: null, status: 'UNCALIBRATED' } });

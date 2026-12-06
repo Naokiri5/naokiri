@@ -210,6 +210,12 @@ The fabric catalog reports which records have real producers. Worker reliability
 task policy for predictive measurements and discounts. These changes preserve the existing QCI
 veto and financial authority boundaries. The hosted PAPER release remains gated on F1, F2, R1 and R2.
 
+**Original REFLECT policy (B12, Codex, #161 from `da8cbb5`):** the canonical proposal snapshot captures
+the candidate's exact strategy-version regime policy before QCI. Per-trade REFLECT verifies the
+recorded scope and hash before assessing suitability. Legacy or unverifiable evidence stays unassessed.
+The existing coverage list skips per-trade reflection work. Decision and outcome hashes keep their
+existing formats, and REFLECT remains advisory.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
