@@ -7,3 +7,5 @@ Use [architecture](docs/ARCHITECTURE.md) and [security](docs/SECURITY.md) to fin
 Claude Code and Codex share one work register: [Claude / Codex engineering handoff](docs/engineering/PROJECT_ONE_UNIFIED_MIGRATION.md#7a-claude--codex-engineering-handoff). Read its file ownership and working rules before starting, and update it with your package status.
 
 Pull-request quality control follows `docs/engineering/AEGIS_100_PROTOCOL.md` (AEGIS-100): every stacked PR passes the division reviews and the full gate on the exact head before it lands in #140.
+
+To combine the open BrainOS drafts, follow the tested merge order and conflict resolutions in [BrainOS draft integration order](docs/brainos/INTEGRATION_ORDER.md). #166 and #167 are blocked until the owner chooses the sign-in base (#158).
