@@ -10,6 +10,8 @@ import { paperFillEvents } from '../exec/fillEvents.js';
 import { knowledgeRoutes } from '../knowledge/routes.js';
 import { analyzeChart } from '../chart/analysis.js';
 import { replayChart } from '../chart/replay.js';
+import { CHART_EMA_LIMIT, F02_EMA_VERSION } from '../features/indicators.js';
+import { INTERVAL_MS } from '../market/types.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import * as auth from './auth.js';
@@ -389,8 +391,27 @@ export async function routes(app: FastifyInstance) {
       if (!market.deep.get(i.id)?.engines['1h'].last) { const reason = 'Market data provider did not return candles for this symbol — try again shortly.'; return reply.code(503).send({ unavailable: true, reason, error: reason }); }
     }
     const d = market.deep.get(i.id);
+    const engine = d?.engines[iv];
     const f = d ? { '15m': d.engines['15m'].last, '1h': d.engines['1h'].last, '4h': d.engines['4h'].last } : {};
-    return { chartIntelligence: analyzeChart(i.id, iv, d?.engines[iv].candles ?? [], Date.now()), instrument: i, ticker: market.tickers.get(i.id) ?? null, candles: d ? [...d.engines[iv].candles.slice(-300), ...(d.forming[iv] ? [{ ...d.forming[iv], forming: true }] : [])] : [], features: d?.engines[iv].last ?? null,
+    const observedAt = Date.now();
+    const points = engine?.chartEmaObservations() ?? [];
+    const integrityIssues = [...(d?.integrityIssues?.[iv] ?? [])];
+    const prefixReceipt = engine?.chartEmaInputsAvailableThrough();
+    if ((prefixReceipt != null && prefixReceipt > observedAt)
+        || points.some(point => point.knownAt !== null
+          && (point.knownAt < point.t + INTERVAL_MS[iv] || point.knownAt > observedAt))) {
+      integrityIssues.push('candle receipt clock failed validation');
+    }
+    const chartIntelligence = analyzeChart(i.id, iv, engine?.candles ?? [], observedAt, {
+      observations: points, integrityIssues, atrSlope: engine?.chartAtrSlope(iv, observedAt),
+    });
+    const chartBlocked = integrityIssues.length > 0
+      || (points.length > 0 && chartIntelligence.issues.some(issue => issue !== 'stale candle history'));
+    const state = chartBlocked ? 'INTEGRITY_BLOCKED' : points.length === 0 ? 'UNAVAILABLE'
+      : chartIntelligence.issues.includes('stale candle history') ? 'STALE' : 'AVAILABLE';
+    const emaSeries = { schemaVersion: 'mia.chart-ema.v1', instrumentId: i.id, interval: iv, state, observedAt,
+      formulaId: 'F02', formulaVersion: F02_EMA_VERSION, points: chartBlocked ? [] : points };
+    return { chartIntelligence, emaSeries, instrument: i, ticker: market.tickers.get(i.id) ?? null, candles: d ? [...d.engines[iv].candles.slice(-CHART_EMA_LIMIT), ...(d.forming[iv] ? [{ ...d.forming[iv], forming: true }] : [])] : [], features: engine?.last ?? null,
       book: d?.book ? { bids: d.book.bids.slice(0, 20), asks: d.book.asks.slice(0, 20), ts: d.book.ts } : null, impact: bookImpact(d?.book ?? null, 'buy', 10_000), cross: d?.cross ?? {},
       quality: assessQuality(i.id), safety: assessCexAsset(i.id), regime: classifyRegime(d?.engines['1h'].last ?? null), indicators: readIndicators(f), prints: recentPrints(500).filter((p) => p.instrumentId === i.id).slice(0, 30) };
   });

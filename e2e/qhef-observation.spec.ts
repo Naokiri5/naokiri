@@ -125,7 +125,9 @@ test.describe('QHEF observation expiry', () => {
       releaseOld?.();
       await expect.poll(() => reads).toBe(3);
       await expect(summary).toHaveText('—'); // the delayed prior request is still not current evidence
+      const current = page.waitForResponse(r => r.url().endsWith('/api/qhef') && r.request().method() === 'GET');
       releaseCurrent?.();
+      expect((await current).status()).toBe(200);
       await expect(summary).toHaveText('—');
     } finally {
       releaseOld?.(); releaseCurrent?.();

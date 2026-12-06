@@ -16,10 +16,11 @@ import { currentPolicy, DEFAULT_POLICY } from '../risk/policy.js';
  * candle provider. Every run is stored immutably with its data hash, parameters, seeds and code version so it can be
  * reproduced. Results are evidence for humans and the Strategy Lab — never a trade authorization.
  */
-export const RESEARCH_VERSION = 'kb-research@1.0.0';
+export const RESEARCH_VERSION = 'kb-research@1.1.0';
 export type ExperimentKind = 'volatility_clustering' | 'return_autocorrelation' | 'strategy_walkforward';
 const sha = sha256; // shared helper (core/util.ts)
 const INTERVALS: Interval[] = ['15m', '1h', '4h'];
+const EXPECTED_SHORTFALL_ALPHA = 0.95;
 
 // ── Project 1: historical market-data store ─────────────────────────────────
 export function storeCandles(instrument: string, interval: Interval, candles: Candle[], source = 'binance') {
@@ -87,6 +88,28 @@ function shuffle<T>(a: T[], r: () => number) { const b = [...a]; for (let i = b.
 const logReturns = (c: Candle[]) => c.slice(1).map((x, i) => Math.log(x.c / c[i].c)).filter(Number.isFinite);
 const round = (x: number, d = 4) => (Number.isFinite(x) ? Math.round(x * 10 ** d) / 10 ** d : x);
 
+/** F48 over equal-weight, signed losses. Include the fractional boundary scenario in the upper tail. */
+function empiricalTailMass(count: number, alpha: number): number {
+  const mass = count * (1 - alpha);
+  const nearest = Math.round(mass);
+  // Decimal cutoffs such as 0.95 can land a few ulps past a whole scenario.
+  return nearest > 0 && Math.abs(mass - nearest) <= count * Number.EPSILON ? nearest : mass;
+}
+
+export function empiricalExpectedShortfall(losses: readonly number[], alpha: number): number | null {
+  if (!(alpha > 0 && alpha < 1) || !losses.length) return null;
+  const sorted = [...losses];
+  if (!sorted.every(Number.isFinite)) return null;
+  sorted.sort((a, b) => b - a);
+  const tailMass = empiricalTailMass(losses.length, alpha);
+  let average = 0;
+  for (let i = 0; i < Math.ceil(tailMass); i++) {
+    const weight = Math.min(1, tailMass - i) / tailMass;
+    average += sorted[i] * weight;
+  }
+  return Number.isFinite(average) ? average : null;
+}
+
 // ── Projects 4/5/8: experiments ─────────────────────────────────────────────
 function volatilityClustering(c: Candle[], seed: number) {
   const r = logReturns(c); if (r.length < 300) throw new Error(`need ≥300 returns, have ${r.length}`);
@@ -127,11 +150,21 @@ export function performanceMetrics(trades: BtTrade[], riskPct: number, bars: num
   const sorted = [...rets].sort((a, b) => a - b); const tail = sorted.slice(0, Math.max(1, Math.floor(sorted.length * 0.05)));
   const rand = rng(seed); const boots = Array.from({ length: 1000 }, () => mean(Array.from({ length: rs.length }, () => rs[Math.floor(rand() * rs.length)] ?? 0))).sort((a, b) => a - b);
   const exposureBars = trades.reduce((s, t) => s + Math.max(1, t.bars), 0);
+  const expectedShortfall = empiricalExpectedShortfall(rs.map(r => -r), EXPECTED_SHORTFALL_ALPHA);
   return {
     trades: rs.length, netReturn: round(netReturn), cagr: round(cagr), volatilityPerTrade: round(sd), sharpePerTrade: round(sd ? m / sd : NaN), sharpeAnnualized: round(sd ? (m / sd) * Math.sqrt(perYear) : NaN),
     sortinoAnnualized: round(down ? (m / down) * Math.sqrt(perYear) : NaN), maxDrawdown: round(mdd), calmar: round(mdd ? cagr / mdd : NaN), profitFactor: round(losses ? gains / losses : gains ? Infinity : NaN),
     winRate: round(rs.length ? rs.filter((r) => r > 0).length / rs.length : NaN), expectancyR: round(rs.length ? mean(rs) : NaN), expectancyR95CI: rs.length ? [round(boots[25]), round(boots[974])] : null,
     turnoverTradesPerYear: round(perYear, 1), exposure: round(bars ? exposureBars / bars : NaN), cvar5: round(mean(tail)), costsIncluded: 'fees both sides + spread + slippage (lab/backtest.ts cost model)',
+    expectedShortfall: {
+      formulaId: 'F48', formulaVersion: '1', method: 'EQUAL_WEIGHT_EMPIRICAL',
+      alpha: EXPECTED_SHORTFALL_ALPHA, unit: 'R', lossConvention: 'NEGATIVE_NET_R',
+      population: 'RETAINED_CLOSED_BACKTEST_TRADES', scenarioCount: rs.length,
+      tailScenarioMass: empiricalTailMass(rs.length, EXPECTED_SHORTFALL_ALPHA), value: expectedShortfall,
+      availability: expectedShortfall !== null ? 'ESTIMATED' : rs.length ? 'UNAVAILABLE' : 'NO_SCENARIOS',
+      note: 'Each retained simulated closed trade contributes its net R at equal weight. Historical scenarios may be dependent and omit severe outcomes.',
+      financialAuthority: false as const,
+    },
     calibration: 'not applicable to rule-based R outcomes — probability forecasts are calibrated in DITAS (ditas/calibration.ts)',
     uncertainty: rs.length < 30 ? `only ${rs.length} trades: metrics are highly uncertain` : 'bootstrap 95% CI shown for expectancy',
   };

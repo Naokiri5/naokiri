@@ -178,6 +178,12 @@ function ResearchLab() {
   const paper = useApi('/api/academy/paper-experiment', { every: 60_000 });
   const [form, setForm] = useState({ kind: 'volatility_clustering', symbol: 'BTCUSDT', interval: '1h', strategyId: 'trend_pullback', bars: 3000 });
   const [open, setOpen] = useState<any>(null); const [err, setErr] = useState<string | null>(null); const load = opener(setErr);
+  const shortfall = open?.integrity === 'VERIFIED' ? open.results?.outOfSampleAggregate?.expectedShortfall : null;
+  const hasShortfall = shortfall?.formulaId === 'F48' && shortfall.formulaVersion === '1' && shortfall.unit === 'R'
+    && shortfall.lossConvention === 'NEGATIVE_NET_R' && shortfall.population === 'RETAINED_CLOSED_BACKTEST_TRADES'
+    && shortfall.availability === 'ESTIMATED' && shortfall.financialAuthority === false
+    && Number.isFinite(shortfall.value) && Number.isFinite(shortfall.alpha) && shortfall.alpha > 0 && shortfall.alpha < 1
+    && Number.isSafeInteger(shortfall.scenarioCount) && shortfall.scenarioCount > 0;
   const run = async () => {
     const conceptId = form.kind === 'volatility_clustering' ? 'con_volatility_clustering' : form.kind === 'return_autocorrelation' ? 'con_mean_reversion' : 'con_walk_forward_validation';
     const r = await api('/api/academy/experiments', { body: { ...form, conceptId, strategyId: form.kind === 'strategy_walkforward' ? form.strategyId : undefined } });
@@ -208,6 +214,12 @@ function ResearchLab() {
       <p><b>Hypothesis:</b> {open.hypothesis}</p>
       <h4>Limitations</h4><ul>{open.limitations.map((l: string, i: number) => <li key={i}>{l}</li>)}</ul>
       <h4>Reproduce</h4><pre className="mono" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(open.reproduce, null, 2)}</pre>
+      {open.kind === 'strategy_walkforward' && <dl className="mia-facts">
+        <dt>Historical expected shortfall (F48 v1)</dt>
+        <dd>{hasShortfall
+          ? `${fmt.num(shortfall.value, 3)} R loss · ${fmt.num(shortfall.alpha * 100, 0)}% confidence level · ${shortfall.scenarioCount} retained simulated trades`
+          : 'Unavailable for this experiment'}</dd>
+      </dl>}
       <h4>Results</h4><pre className="mono" style={{ whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' }}>{JSON.stringify(open.results, null, 2)}</pre>
     </Modal>}
   </div>;

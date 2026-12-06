@@ -13,12 +13,17 @@ import { executeExit, submitEntry } from '../src/exec/oms.js';
 import { decide, type DecisionReport } from '../src/decision/engine.js';
 import { decisionEvidenceHash } from '../src/decision/commitment.js';
 import { reconstructTradeChain } from '../src/ditas/evidenceChain.js';
+import { canonical } from '../src/core/signing.js';
+import { sha256 } from '../src/core/util.js';
+import { FeatureEngine } from '../src/features/indicators.js';
+import * as formulaCatalog from '../src/knowledge/cognitive/formulaCatalog.js';
 import { memoryDetail, memoryEvents, recordOpportunity, verifyMemory } from '../src/ditas/memory.js';
-import { readCapturedWorkingMemory, readVerifiedWorkerContextSnapshot } from '../src/ditas/memoryEvidence.js';
+import { captureF02Evidence, readCapturedF02Evidence, readCapturedWorkingMemory, readVerifiedWorkerContextSnapshot } from '../src/ditas/memoryEvidence.js';
 import { linkClosedTrades, tradeOutcomes } from '../src/ditas/tradeOutcomes.js';
 import type { recallPriorOutcomes } from '../src/ditas/recall.js';
 import { strategyById } from '../src/lab/strategies.js';
 import { market } from '../src/market/store.js';
+import { ingestCandleBatch } from '../src/market/fabric.js';
 import { _scanTest, analyzeInstrument, buildContext, scanOnce } from '../src/market/scanner.js';
 import { freezeWorkerContext } from '../src/market/workerContext.js';
 import { commitConsensus, type ConsensusRow } from '../src/qci/committedEvidence.js';
@@ -123,8 +128,14 @@ async function closedPaperTrade(at: number, label: string, link = true) {
   return { positionId: position.id, report, proposal, decision };
 }
 
-async function automatedProposal(at: number, quoteReceivedAt = at) {
+async function automatedProposal(at: number, quoteReceivedAt = at, options: { admitSignalHistory?: boolean } = {}) {
   const { inst } = seedMarket(at);
+  if (options.admitSignalHistory) {
+    const state = market.deep.get(inst.id)!;
+    const candles = state.engines['1h'].candles;
+    state.engines['1h'] = new FeatureEngine({ chartObservations: true });
+    expect(ingestCandleBatch(state, '1h', candles, at)).toBe(candles.length);
+  }
   market.tickers.get(inst.id)!.receivedAt = quoteReceivedAt;
   _scanTest.reset();
   const reports: DecisionReport[] = [];
@@ -166,6 +177,74 @@ afterEach(() => {
 });
 
 describe('CORTEX recall in the canonical PAPER runtime', () => {
+  it('freezes the original signal timeframe EMA through the scanner and coordinator', async () => {
+    const before = financialState();
+    const scanned = await automatedProposal(AT, AT, { admitSignalHistory: true });
+    const perception = consensusDetail(scanned.report.consensus.id)?.perception;
+    expect(perception).toMatchObject({ formulaEvidenceStatus: 'CAPTURED', tradingAuthority: false });
+    const frame = perception?.frame;
+    const evidence = frame?.formulaEvidence;
+    const engine = market.deep.get(scanned.report.instrumentId)!.engines['1h'];
+    const point = engine.chartEmaObservations(1)[0];
+    expect(evidence).toMatchObject({
+      schemaVersion: 'mia.ditas.f02.v1', formulaId: 'F02', formulaVersion: '1', timeframe: '1h',
+      contextHash: frame?.contextHash, instrumentId: scanned.report.instrumentId, capturedAtMs: AT,
+      barOpenAtMs: point.t, barReceivedAtMs: AT, inputAvailableThroughMs: AT, financialAuthority: false,
+      definitionHash: expect.stringMatching(/^[a-f0-9]{64}$/), manifestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      outputs: [{ period: 20, value: engine.last!.ema20 }, { period: 50, value: engine.last!.ema50 }],
+    });
+    expect(evidence!.outputs[0].parameterHash).not.toBe(evidence!.outputs[1].parameterHash);
+    const originalBytes = snapshotBytes(scanned.snapshotId);
+    expect(JSON.parse(originalBytes).f02Evidence).toEqual(evidence);
+    await automatedProposal(AT + HOUR);
+    expect(snapshotBytes(scanned.snapshotId)).toBe(originalBytes);
+    closeDb();
+    openDb(database);
+    expect(consensusDetail(scanned.report.consensus.id)?.perception).toEqual(perception);
+    expect(financialState()).toEqual(before);
+  });
+
+  it('refuses unavailable inputs and rehashed formula evidence with a wrong scope, value, or cutoff', async () => {
+    const scanned = await automatedProposal(AT, AT, { admitSignalHistory: true });
+    const snapshot = readVerifiedWorkerContextSnapshot(scanned.snapshotId, scanned.report.instrumentId)!;
+    const accepted = readCapturedF02Evidence(snapshot, scanned.report.instrumentId)!;
+    expect(accepted).toBeTruthy();
+    const { evidenceHash: _digest, ...original } = accepted;
+    const definitionHash = '0'.repeat(64);
+    const manifestHash = sha256(canonical({
+      id: 'F02', version: '1', definitionHash, seed: 'SMA_SEED', unit: 'QUOTE_PER_BASE',
+      parameters: original.outputs.map(({ period, parameterHash }) => ({ period, parameterHash })),
+    }));
+    for (const change of [
+      { instrumentId: 'crypto:binance:BTCUSDT' }, { timeframe: '4h' }, { contextHash: 'f'.repeat(64) },
+      { inputAvailableThroughMs: AT + 1 }, { definitionHash, manifestHash },
+      { outputs: [{ ...original.outputs[0], value: original.outputs[0].value + 1 }, original.outputs[1]] },
+    ]) {
+      const body = { ...original, ...change };
+      expect(readCapturedF02Evidence({ ...snapshot, f02Evidence: { ...body, evidenceHash: sha256(canonical(body)) } },
+        scanned.report.instrumentId)).toBeNull();
+    }
+
+    const point = market.deep.get(scanned.report.instrumentId)!.engines['1h'].chartEmaObservations(1)[0];
+    const input = { ...snapshot, point, instrumentId: scanned.report.instrumentId, inputAvailableThrough: AT };
+    expect(captureF02Evidence(input)).toEqual(accepted);
+    const formula = formulaCatalog.math50Formula('F02')!;
+    const changedCatalog = vi.spyOn(formulaCatalog, 'math50Formula').mockReturnValue({ ...formula, definitionHash });
+    try { expect(captureF02Evidence(input)).toBeNull(); }
+    finally { changedCatalog.mockRestore(); }
+    expect(captureF02Evidence({ ...input, point: { ...point, knownAt: null } })).toBeNull();
+    expect(captureF02Evidence({ ...input, inputAvailableThrough: null })).toBeNull();
+    expect(captureF02Evidence({ ...input, inputAvailableThrough: AT + 1 })).toBeNull();
+
+    const amended = JSON.parse(snapshotBytes(scanned.snapshotId));
+    amended.f02Evidence.outputs[0].value += 1;
+    run('DROP TRIGGER ditas_snapshots_no_update');
+    run('UPDATE ditas_snapshots SET payload=? WHERE id=?', J(amended), scanned.snapshotId);
+    expect(consensusDetail(scanned.report.consensus.id)?.perception).toMatchObject({
+      status: 'ABSTAIN', frame: null, reasons: ['SNAPSHOT_UNVERIFIED'],
+    });
+  });
+
   it('uses the captured strategy regimes after the registry changes and the original vote expires', async () => {
     const { positionId } = await closedPaperTrade(AT - 2 * HOUR, 'original-strategy');
     const before = reconstructTradeChain(positionId)!;
@@ -219,6 +298,8 @@ describe('CORTEX recall in the canonical PAPER runtime', () => {
     expect(recall.recallHash).toMatch(/^[a-f0-9]{64}$/);
     const frame = consensusDetail(scanned.report.consensus.id)?.perception.frame;
     expect(frame?.recall).toEqual(recall);
+    expect(consensusDetail(scanned.report.consensus.id)?.perception).toMatchObject({ formulaEvidenceStatus: 'NOT_CAPTURED' });
+    expect(frame).not.toHaveProperty('formulaEvidence');
     const seed = frame?.workingMemory;
     expect(seed).toMatchObject({ schemaVersion: 'mia.ditas.working-memory.v1', cutoffMs: AT, quoteSampledAtMs: AT,
       scope: { candidateId: scanned.report.candidateId, instrumentId: scanned.report.instrumentId,

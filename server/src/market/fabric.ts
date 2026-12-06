@@ -165,7 +165,8 @@ export function ingestCandleBatch(state: DeepState, interval: Interval, candles:
   // A batch that is itself fully valid, contiguous, entirely newer than the cache and long enough to warm every
   // indicator (EMA200) REBUILDS the engine from that window. Anything less keeps the quality gate failed.
   if (gap && !result.issues.length && result.closed.length >= REBUILD_MIN_BARS && result.closed[0].t > engine.lastT) {
-    const fresh = new FeatureEngine(); fresh.ingest(result.closed.map(c => ({ ...c }))); state.engines[interval] = fresh;
+    const fresh = new FeatureEngine({ chartObservations: true });
+    fresh.ingest(result.closed.map(c => ({ ...c })), nowTs); state.engines[interval] = fresh;
     state.integrityIssues ??= {}; state.integrityIssues[interval] = []; state.candleFetchedAt[interval] = nowTs;
     if (result.forming) state.forming[interval] = { ...result.forming }; else delete state.forming[interval];
     bus.publish('health', { type: 'market-data-integrity', instrumentId: state.instrument.id, interval, source: state.instrument.venue, at: nowTs, status: 'REBUILT',
@@ -185,7 +186,7 @@ export function ingestCandleBatch(state: DeepState, interval: Interval, candles:
   if (result.issues.length) return 0;
   // Repeated candles across separate refreshes are expected and handled idempotently.
   // Retained evidence must not alias caller-owned provider objects after this admission boundary.
-  const added = engine.ingest(result.closed.map(c => ({ ...c })));
+  const added = engine.ingest(result.closed.map(c => ({ ...c })), nowTs);
   if (result.forming) state.forming[interval] = { ...result.forming };
   else delete state.forming[interval];
   return added;

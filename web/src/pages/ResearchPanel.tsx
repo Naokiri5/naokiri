@@ -3,10 +3,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { fmt, useApi } from '../api';
 import { Icon } from '../brand';
+import { chartIntervalMs, readMarketCandles, readMarketEma } from '../marketEma';
 import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample, type OrderFlowSkill } from '../orderFlowEvidence';
 import { Badge, Card, Empty, ErrorLine, Freshness } from '../ui';
 import type { Mind } from './AutopilotSession';
-import { CandleChart, type MarketCandle, type MarketPriceLevel } from './Markets';
+import { CandleChart, type MarketPriceLevel } from './Markets';
 
 type Candidate = {
   symbol: string;
@@ -39,7 +40,6 @@ type DexSnapshot = {
 };
 type Timeframe = ResearchTimeframe;
 const timeframes = RESEARCH_TIMEFRAMES;
-const intervalMs: Record<Timeframe, number> = { '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
 type ForecastScore = { brierScore: number; logLoss: number };
 type DirectionForecast = {
   targetAt: number;
@@ -49,6 +49,9 @@ type DirectionForecast = {
   historicalEvaluation: { sampleCount: number; model: ForecastScore; uniform: ForecastScore };
   calibrationStatus: 'MEASURED_NOT_CERTIFIED';
   tradingAuthority: false;
+};
+type FuturesContextClock = {
+  source: 'binance-usdm-premium-index'; symbol: string; receivedAt: number; localAt: number; expiresAt: number;
 };
 type DeepResult = {
   symbol: string;
@@ -62,6 +65,8 @@ type DeepResult = {
   marketContext?: {
     funding: { rate: number; localAt: number } | null;
     openInterest: { quantity: number; localAt: number } | null;
+    markIndex?: FuturesContextClock & { formulaId: 'F31'; formulaVersion: '1'; markPrice: number; indexPrice: number; premiumBps: number };
+    fundingSchedule?: FuturesContextClock & { nextFundingTime: number };
   };
   scenarioAnalysis?: {
     calibration: 'UNCALIBRATED';
@@ -90,23 +95,64 @@ type ResearchSnapshot = {
 const reasonText = (reason: string) => reason.replaceAll('_', ' ').toLowerCase();
 const pairKey = (item: { chainId: string; pairAddress: string }) => item.chainId + ':' + item.pairAddress;
 const percentage = (share: number, precision = 0) => `${fmt.num(share * 100, precision)}%`;
+function futuresContextRemaining(item: FuturesContextClock | undefined, symbol: string, serverAsOf: number | undefined,
+  requestedAt: number | null, monotonicNow: number) {
+  if (item?.source !== 'binance-usdm-premium-index' || item.symbol !== symbol ||
+      ![item.localAt, item.receivedAt, item.expiresAt].every(Number.isSafeInteger) ||
+      item.localAt <= 0 || item.localAt > item.receivedAt || serverAsOf === undefined ||
+      !Number.isSafeInteger(serverAsOf) || item.receivedAt > serverAsOf ||
+      requestedAt === null || !Number.isFinite(requestedAt) || requestedAt > monotonicNow) return 0;
+  return Math.max(0, item.expiresAt - serverAsOf - (monotonicNow - requestedAt));
+}
 
-function DeepEvidence({ result }: { result: DeepResult }) {
+function FuturesPremiumDetails({ result, serverAsOf, requestedAt }: {
+  result: DeepResult; serverAsOf: number | undefined; requestedAt: number | null;
+}) {
+  const [, expire] = useState(0);
+  const { markIndex, fundingSchedule } = result.marketContext ?? {};
+  const monotonicNow = performance.now();
+  const premiumRemaining = futuresContextRemaining(markIndex, result.symbol, serverAsOf, requestedAt, monotonicNow);
+  const fundingRemaining = futuresContextRemaining(fundingSchedule, result.symbol, serverAsOf, requestedAt, monotonicNow);
+  const remaining = Math.min(premiumRemaining || Infinity, fundingRemaining || Infinity);
+  useEffect(() => {
+    if (!Number.isFinite(remaining)) return;
+    const timer = window.setTimeout(() => expire(value => value + 1), Math.min(2_147_483_647, Math.ceil(remaining)));
+    return () => window.clearTimeout(timer);
+  }, [remaining, markIndex, fundingSchedule, result.symbol, serverAsOf, requestedAt]);
+  return <>
+    {markIndex?.formulaId === 'F31' && markIndex.formulaVersion === '1' && premiumRemaining > 0
+      && [markIndex.markPrice, markIndex.indexPrice].every(value => Number.isFinite(value) && value > 0)
+      && Number.isFinite(markIndex.premiumBps) && <>
+        <dt>Mark–index premium (F31 v1)</dt><dd>{fmt.num(markIndex.premiumBps, 2)} bps <Freshness at={markIndex.localAt} /></dd>
+        <dt>Mark / index price</dt><dd>{fmt.px(markIndex.markPrice)} / {fmt.px(markIndex.indexPrice)}</dd>
+      </>}
+    {fundingSchedule && fundingRemaining > 0 && Number.isSafeInteger(fundingSchedule.nextFundingTime)
+      && fundingSchedule.nextFundingTime > 0 && fundingSchedule.nextFundingTime <= 8.64e15 && <>
+        <dt>Next scheduled funding</dt><dd>{fmt.time(fundingSchedule.nextFundingTime)} <Freshness at={fundingSchedule.localAt} /></dd>
+      </>}
+  </>;
+}
+
+function DeepEvidence({ result, serverAsOf, requestedAt }: {
+  result: DeepResult; serverAsOf: number | undefined; requestedAt: number | null;
+}) {
   const [horizon, setHorizon] = useState<Timeframe>('15m');
   const plan = result.plan;
   const funding = result.marketContext?.funding;
   const openInterest = result.marketContext?.openInterest;
+  const now = Date.now();
   const scenario = result.scenarioAnalysis;
   const weights = scenario?.calibration === 'UNCALIBRATED' && scenario.tradingAuthority === false ? scenario.relativeWeights : null;
   const direction = result.directionForecasts?.[horizon];
   const forecast = direction?.calibrationStatus === 'MEASURED_NOT_CERTIFIED' && direction.tradingAuthority === false
-    && direction.targetAt > Date.now() ? direction : null;
+    && direction.targetAt > now ? direction : null;
   return <div className="col mia-research-detail">
     <div className="row between"><strong>{result.symbol} perpetual</strong><Badge v={result.state} /></div>
     <div className="row">{timeframes.map((interval) => <Badge key={interval} v={interval + ' ' + result.chartEvidence[interval].trend} />)}</div>
     <dl className="mia-facts">
       <dt>Observed funding rate</dt><dd>{fmt.pct(funding ? funding.rate * 100 : null, 4)} {funding && <Freshness at={funding.localAt} />}</dd>
       <dt>Observed open interest</dt><dd>{fmt.num(openInterest?.quantity, 1)} {openInterest && <Freshness at={openInterest.localAt} />}</dd>
+      <FuturesPremiumDetails result={result} serverAsOf={serverAsOf} requestedAt={requestedAt} />
     </dl>
     {!!result.directionForecasts && <label className="mia-network-filter">Forecast horizon
       <select value={horizon} onChange={(event) => setHorizon(event.target.value as Timeframe)}>
@@ -222,7 +268,9 @@ function FuturesResearch({ research, requestedAt }: { research: ResearchSnapshot
         {instruments.map((instrument) => <option key={instrument.instrumentId} value={instrument.instrumentId}>{instrument.symbol}</option>)}
       </select>
     </label> : null}
-    {result && matchesMarket && !stale && !row?.error ? <DeepEvidence result={result} /> : <Empty>{status}</Empty>}
+    {result && matchesMarket && !stale && !row?.error
+      ? <DeepEvidence result={result} serverAsOf={research.asOf} requestedAt={requestedAt} />
+      : <Empty>{status}</Empty>}
     <OrderFlowEvidence sample={row?.marketTruth} skill={row?.orderFlow} symbol={row?.symbol} serverAsOf={research.asOf} requestedAt={requestedAt} />
   </details>;
 }
@@ -242,7 +290,8 @@ function SpotEvidence({ snapshot, symbol, interval }: { snapshot: InstrumentSnap
 }
 
 type InstrumentSnapshot = {
-  candles?: (MarketCandle & { forming?: boolean })[];
+  candles?: unknown;
+  emaSeries?: unknown;
   instrument?: { id: string; base: string; quote: string };
   ticker?: { last: number; receivedAt: number } | null;
   unavailable?: boolean;
@@ -253,17 +302,19 @@ type InstrumentSnapshot = {
 function MarketWindow({ data, loading, symbol, interval, positionLevels }: {
   data: InstrumentSnapshot | null; loading: boolean; symbol: string; interval: Timeframe; positionLevels: MarketPriceLevel[];
 }) {
-  if (!data?.candles?.length) return <div className="mia-chart-empty">
+  const candles = readMarketCandles(data?.candles);
+  if (!candles?.length) return <div className="mia-chart-empty">
     <Icon name="chart" size={27} />
     <strong>{loading ? 'Loading candles…' : 'Market candles unavailable'}</strong>
     <span>{data?.reason ?? 'Candles appear once market data is available.'}</span>
   </div>;
-  const lastClosed = data.candles.findLast((candle) => !candle.forming);
-  const closeAt = lastClosed ? lastClosed.t + intervalMs[interval] : null;
-  const stale = closeAt === null || Date.now() - closeAt > 2 * intervalMs[interval];
+  const ema = readMarketEma(data?.emaSeries, data?.instrument?.id, interval, candles);
+  const lastClosed = candles.findLast((candle) => !candle.forming);
+  const closeAt = lastClosed ? lastClosed.t + chartIntervalMs[interval] : null;
+  const stale = closeAt === null || Date.now() - closeAt > 2 * chartIntervalMs[interval];
   return <>
-    <div className="row between mia-chart-quote"><strong>{data.instrument ? data.instrument.base + ' / ' + data.instrument.quote : symbol}</strong><span className="mono">{fmt.px(data.ticker?.last)}</span><Freshness at={data.ticker?.receivedAt} label="Quote" /></div>
-    <CandleChart candles={data.candles} priceLevels={positionLevels} />
+    <div className="row between mia-chart-quote"><strong>{data?.instrument ? data.instrument.base + ' / ' + data.instrument.quote : symbol}</strong><span className="mono">{fmt.px(data?.ticker?.last)}</span><Freshness at={data?.ticker?.receivedAt} label="Quote" /></div>
+    <CandleChart candles={candles} ema={ema} priceLevels={positionLevels} />
     <div className="hint">
       {closeAt === null ? 'No closed candle is available.' : `Last closed candle ${fmt.time(closeAt)}`}
       {stale && <span className="warn"> · Candles are stale or unavailable.</span>}

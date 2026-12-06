@@ -7,7 +7,8 @@ import type { DirectionForecast } from '../ditas/directionForecast.js';
 import { captureObservedDirectionInput, type DirectionInputLineage } from '../ditas/directionInput.js';
 import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
   type FastRouteObservation, type FastSwapObservation, type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
-import { fetchFuturesResearchSnapshot, futuresResearchInstrumentId, FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
+import { currentFuturesPremiumEvidence, fetchFuturesResearchSnapshot, futuresResearchInstrumentId,
+  FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
 import { fetchFinalizedMintObservations, MAX_FAST_MINTS_PER_PASS, type MintObservation } from '../providers/solanaRpc.js';
 import { FAST_ROUTE_QUOTE_MAX_AGE_MS, fetchFastRoundTripQuote } from '../providers/raydiumQuote.js';
 import { fetchFinalizedPumpSwapSample } from '../providers/solanaPumpSwaps.js';
@@ -73,6 +74,7 @@ function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol,
     .filter(([, forecast]) => !stale && forecast.asOf <= now && forecast.targetAt > now));
   return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, marketContext: {
     funding: freshContext(result.marketContext.funding), openInterest: freshContext(result.marketContext.openInterest),
+    ...(symbol === null ? {} : currentFuturesPremiumEvidence(result.marketContext, symbol, now)),
   } } };
 }
 

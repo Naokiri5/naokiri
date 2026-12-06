@@ -87,7 +87,11 @@ async function verifiedDirectionCalibration(cohort: string, windowLimit: number,
     if (claim.observedInput) locallyObserved++;
   }
   const sample = rows.length;
-  return { rows, metrics: { sample, brierScore: sample ? brier / sample : null, logLoss: sample ? logLoss / sample : null },
+  const brierScore = sample ? brier / sample : null;
+  return { rows, metrics: { sample, brierScore,
+    // F49 is a 0–1 reporting projection of the original 0–2 multiclass score.
+    normalizedBrierScore: brierScore === null ? null : brierScore / 2,
+    logLoss: sample ? logLoss / sample : null },
     inputEvidence: { locallyObserved, legacy: sample - locallyObserved, excluded: candidates.length - sample } };
 }
 export async function ditasOverview(cohort?: string) {

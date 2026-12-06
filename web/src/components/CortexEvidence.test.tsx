@@ -62,4 +62,28 @@ describe('CORTEX decision evidence presentation', () => {
     expect(markup).toContain('Insufficient prior PAPER evidence');
     expect(markup).not.toContain('Verified prior PAPER outcomes');
   });
+
+  it('displays the exact captured EMA observations and distinguishes missing and mismatched evidence', () => {
+    const at = Date.parse(cutoff), digest = 'a'.repeat(64), contextHash = 'c'.repeat(64);
+    const formula = {
+      schemaVersion: 'mia.ditas.f02.v1', formulaId: 'F02', formulaVersion: '1', financialAuthority: false,
+      instrumentId: frame.instrumentId, timeframe: '1h', contextHash,
+      barOpenAtMs: at - 3_600_000, barReceivedAtMs: at, inputAvailableThroughMs: at, capturedAtMs: at,
+      definitionHash: digest, manifestHash: digest, evidenceHash: digest,
+      outputs: [{ period: 20, value: 120, parameterHash: digest }, { period: 50, value: 80, parameterHash: 'b'.repeat(64) }],
+    } as const;
+    expect(render(perception)).toContain('Moving-average evidence was not captured');
+    const captured = { ...perception, formulaEvidenceStatus: 'CAPTURED', frame: { ...frame, contextHash, formulaEvidence: formula } } as const;
+    expect(render(captured)).toContain('Recorded moving averages · 1h · F02 v1');
+    expect(render(captured)).toContain('EMA 20');
+    expect(render(captured)).toContain('EMA 50');
+    expect(render(captured)).toContain('120.0000');
+    expect(render(captured)).toContain('80.0000');
+    expect(render(captured)).toContain(digest);
+    expect(render({ ...captured, frame: { ...captured.frame, formulaEvidence: { ...formula, instrumentId: 'another-pair' } } }))
+      .toContain('Captured moving-average evidence could not be verified');
+    const malformed = JSON.parse(JSON.stringify(captured));
+    malformed.frame.formulaEvidence.manifestHash = { toString: 'malformed' };
+    expect(render(malformed)).toContain('Captured moving-average evidence could not be verified');
+  });
 });

@@ -84,9 +84,49 @@ describe('deterministic chart intelligence', () => {
     expect(r.trend).toBe('BULLISH');
     expect(r.detections.find(d => d.kind === 'SWING_STRUCTURE')!.evidence.join(' ')).not.toContain('112');
   });
+  it('exposes a pivot only after every input bar has a known receipt at the cutoff', () => {
+    const cs = history(31);
+    cs[5].l = 94; cs[15].l = 95; cs[10].h = 105;
+    cs[27].h = 112;
+    const receiptDelay = 2 * 60_000;
+    const observed = cs.map(({ t }) => ({ t, knownAt: t + H + receiptDelay }));
+    const prefix = cs.slice(0, 30);
+    const asOf = prefix.length * H;
+    const evidence = { observations: observed };
+    expect(analyzeChart('test', '1h', cs.slice(0, 29), asOf, evidence).confirmedPivots).toHaveLength(3);
+    const pending = analyzeChart('test', '1h', prefix, asOf, evidence);
+    expect(pending.confirmedPivots).toHaveLength(3);
+    expect(pending.trend).toBe('UNKNOWN');
+    expect(pending.detections.some(row => row.kind === 'SWING_STRUCTURE')).toBe(false);
+    const accepted = analyzeChart('test', '1h', prefix, asOf + receiptDelay, evidence);
+    expect(accepted.trend).toBe('BULLISH');
+    expect(accepted.confirmedPivots?.slice(-1)).toEqual([{ kind: 'HIGH', price: 112, t: 27 * H, formulaId: 'F17', formulaVersion: '1',
+      inputBars: [25, 26, 27, 28, 29].map(i => i * H), confirmedAt: asOf, knownAt: asOf + receiptDelay }]);
+    cs[30].h = 120;
+    expect(analyzeChart('test', '1h', cs.slice(0, 30), asOf + receiptDelay, evidence)).toEqual(accepted);
+    const missing = { observations: observed.filter(row => row.t !== 25 * H) };
+    expect(analyzeChart('test', '1h', prefix, asOf + receiptDelay, missing).confirmedPivots).toHaveLength(3);
+    expect(replayChart('test', '1h', cs, 30).report.confirmedPivots).toBeUndefined();
+  });
   it('is pure and deterministic', () => {
     const cs = history(); const original = structuredClone(cs);
     expect(analyze(cs)).toEqual(analyze(cs)); expect(cs).toEqual(original);
+  });
+  it('exposes F18 only for its admitted chart window and never alters detections or replay', () => {
+    const candles = history(24);
+    const knownAt = 24 * H + 500;
+    const owner = new FeatureEngine({ chartObservations: true });
+    owner.ingest(candles, knownAt);
+    const atrSlope = owner.chartAtrSlope('1h', knownAt);
+    const evidence = { observations: owner.chartEmaObservations() };
+    const base = analyzeChart('test', '1h', candles, knownAt, evidence);
+    expect(atrSlope).not.toBeNull();
+    expect(analyzeChart('test', '1h', candles, knownAt, { ...evidence, atrSlope })).toEqual({ ...base, atrSlope });
+    expect(analyzeChart('test', '1h', candles, knownAt - 1, { ...evidence, atrSlope }).atrSlope).toBeUndefined();
+    expect(analyzeChart('test', '1h', candles, knownAt, { ...evidence, atrSlope, integrityIssues: ['provider conflict'] }).atrSlope).toBeUndefined();
+    expect(analyzeChart('test', '1h', candles.slice(0, -1), knownAt, { ...evidence, atrSlope }).atrSlope).toBeUndefined();
+    expect(analyzeChart('test', '1h', candles, 28 * H, { ...evidence, atrSlope }).atrSlope).toBeUndefined();
+    expect(replayChart('test', '1h', candles, 24).report.atrSlope).toBeUndefined();
   });
 });
 

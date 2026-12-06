@@ -1,4 +1,4 @@
-import { closedCandleMotion } from '../features/indicators.js';
+import { closedCandleMotion, type ChartAtrSlope, type ChartEmaObservation } from '../features/indicators.js';
 import { INTERVAL_MS, validCandleValues, type Candle, type Interval } from '../market/types.js';
 
 export interface Detection {
@@ -6,11 +6,26 @@ export interface Detection {
   boundaries: { low: number; high: number }; method: string; evidence: string[];
   confidence: number; calibration: 'NOT_CALIBRATED'; expiresAt: number; invalidation: string;
 }
+interface ChartSwing { kind: 'HIGH' | 'LOW'; price: number; t: number }
+interface ConfirmedPivot extends ChartSwing {
+  formulaId: 'F17';
+  formulaVersion: '1';
+  confirmedAt: number;
+  knownAt: number;
+  inputBars: number[];
+}
 export interface ChartReport {
   instrument: string; timeframe: Interval; asOf: number; status: 'VALID' | 'INVALID' | 'INSUFFICIENT_DATA';
   issues: string[]; trend: 'BULLISH' | 'BEARISH' | 'RANGING' | 'UNKNOWN';
   support: number | null; resistance: number | null; detections: Detection[];
+  confirmedPivots?: ConfirmedPivot[];
+  atrSlope?: ChartAtrSlope;
   decision: 'NO TRADE'; note: string;
+}
+interface ChartEvidence {
+  observations: readonly Pick<ChartEmaObservation, 't' | 'knownAt'>[];
+  integrityIssues?: readonly string[];
+  atrSlope?: ChartAtrSlope | null;
 }
 
 /** Strict point-in-time validation. Never sort, deduplicate or fill gaps silently. */
@@ -32,22 +47,44 @@ export function validateCandles(candles: readonly Candle[], timeframe: Interval,
 }
 
 /** Conservative OHLCV heuristics. Scores describe rule strength, never win probability. */
-export function analyzeChart(instrument: string, timeframe: Interval, candles: readonly Candle[], asOf: number): ChartReport {
-  const issues = validateCandles(candles, timeframe, asOf);
+export function analyzeChart(instrument: string, timeframe: Interval, candles: readonly Candle[], asOf: number,
+  evidence?: ChartEvidence): ChartReport {
+  const issues = [...new Set([...validateCandles(candles, timeframe, asOf), ...evidence?.integrityIssues ?? []])];
   const report: ChartReport = { instrument, timeframe, asOf, status: issues.length ? 'INVALID' : candles.length < 22 ? 'INSUFFICIENT_DATA' : 'VALID', issues, trend: 'UNKNOWN', support: null, resistance: null, detections: [], decision: 'NO TRADE', note: 'Chart evidence only; existing QCI, decision and risk engines retain trading authority. Confidence is not calibrated.' };
+  const slope = evidence?.atrSlope;
+  if (!issues.length && slope && slope.t === candles.at(-1)?.t && slope.windowStart === candles.at(-slope.lookbackBars)?.t && slope.knownAt <= asOf) {
+    report.atrSlope = slope;
+  }
   if (report.status !== 'VALID') return report;
   const duration = INTERVAL_MS[timeframe], last = candles[candles.length - 1], prev = candles[candles.length - 2];
   const add = (kind: string, low: number, high: number, method: string, evidence: string[], invalidation: string, confidence = 0.6) => report.detections.push({ instrument, timeframe, detectedAt: asOf, kind, boundaries: { low, high }, method, evidence, confidence, calibration: 'NOT_CALIBRATED', expiresAt: asOf + duration, invalidation });
   const prior = candles.slice(-21, -1);
   report.support = Math.min(...prior.map(c => c.l)); report.resistance = Math.max(...prior.map(c => c.h));
   add('SUPPORT_RESISTANCE', report.support, report.resistance, 'Prior 20 closed-bar extrema; excludes signal candle', [`support=${report.support}`, `resistance=${report.resistance}`], 'Recalculate after next candle close');
-  const swings: { kind: 'HIGH' | 'LOW'; price: number; t: number }[] = [];
+  const swings: ChartSwing[] = [];
+  const receipts = evidence && new Map(evidence.observations.map(({ t, knownAt }) => [t, knownAt]));
+  const confirmedPivots: ConfirmedPivot[] = [];
+  function recordSwing(swing: ChartSwing, index: number) {
+    if (!receipts) { swings.push(swing); return; }
+    const inputBars = candles.slice(index - 2, index + 3).map(bar => bar.t);
+    let knownAt = 0;
+    for (const t of inputBars) {
+      const receivedAt = receipts.get(t);
+      if (receivedAt == null || !Number.isSafeInteger(receivedAt) || receivedAt < t + duration || receivedAt > asOf) return;
+      knownAt = Math.max(knownAt, receivedAt);
+    }
+    swings.push(swing);
+    confirmedPivots.push({ ...swing, formulaId: 'F17', formulaVersion: '1',
+      inputBars, confirmedAt: inputBars[4] + duration, knownAt });
+    if (confirmedPivots.length > 16) confirmedPivots.shift();
+  }
   // Two bars on each side; a pivot is visible only after both right-side bars close.
   for (let i = 2; i < candles.length - 2; i++) {
     const c = candles[i], neighbors = [candles[i - 2], candles[i - 1], candles[i + 1], candles[i + 2]];
-    if (neighbors.every(x => c.h > x.h)) swings.push({ kind: 'HIGH', price: c.h, t: c.t });
-    if (neighbors.every(x => c.l < x.l)) swings.push({ kind: 'LOW', price: c.l, t: c.t });
+    if (neighbors.every(x => c.h > x.h)) recordSwing({ kind: 'HIGH', price: c.h, t: c.t }, i);
+    if (neighbors.every(x => c.l < x.l)) recordSwing({ kind: 'LOW', price: c.l, t: c.t }, i);
   }
+  if (receipts) report.confirmedPivots = confirmedPivots;
   const highs = swings.filter(s => s.kind === 'HIGH').slice(-2), lows = swings.filter(s => s.kind === 'LOW').slice(-2);
   if (highs.length === 2 && lows.length === 2) {
     report.trend = highs[1].price > highs[0].price && lows[1].price > lows[0].price ? 'BULLISH' : highs[1].price < highs[0].price && lows[1].price < lows[0].price ? 'BEARISH' : 'RANGING';

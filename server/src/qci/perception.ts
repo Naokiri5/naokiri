@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { canonical } from '../core/signing.js';
 import { sha256 } from '../core/util.js';
-import { readCapturedWorkingMemory, readVerifiedWorkerContextSnapshot } from '../ditas/memoryEvidence.js';
+import { readCapturedF02Evidence, readCapturedWorkingMemory, readVerifiedWorkerContextSnapshot } from '../ditas/memoryEvidence.js';
 import { readCapturedRecall } from '../ditas/recall.js';
 import { REGIMES } from '../regime/regime.js';
 import { verifiedConsensusObservation, type ConsensusRow } from './committedEvidence.js';
@@ -134,6 +134,7 @@ function consensusPerception(row: ConsensusRow, record: unknown) {
     instrumentId: summary.instrument_id, strategyId: summary.strategy_id,
     strategyVersion: summary.strategy_version, timeframe: candidate.interval, regime });
   const workingMemory = snapshot ? readCapturedWorkingMemory(snapshot, recall?.recallHash ?? null) : null;
+  const formulaEvidence = snapshot ? readCapturedF02Evidence(snapshot, summary.instrument_id) : null;
   const frame = {
     version: 'mia.qci.perception.v1' as const,
     instrumentId: summary.instrument_id, strategyId: summary.strategy_id, strategyVersion: summary.strategy_version,
@@ -146,6 +147,7 @@ function consensusPerception(row: ConsensusRow, record: unknown) {
     recall,
     recallUnavailableReason: recall ? null : snapshot?.recall == null ? 'NOT_CAPTURED' : 'CAPTURED_RECALL_UNVERIFIED',
     ...(workingMemory ? { workingMemory } : {}),
+    ...(formulaEvidence ? { formulaEvidence } : {}),
     consensus: { state: summary.state, weightedSupport: summary.weighted_support, weightedOpposition: summary.weighted_opposition },
     domains: summary.domains.sort((a, b) => compare(a.domain, b.domain)),
     groups: views,
@@ -167,5 +169,6 @@ function consensusPerception(row: ConsensusRow, record: unknown) {
   if (frame.opposingMandatoryWorkers.length || views.some(group => group.veto)) reasons.push('MANDATORY_OPPOSITION_OR_VETO');
   if (frame.staleInputs.length) reasons.push('MARKET_EVIDENCE_STALE');
   return { status: reasons.length ? 'ABSTAIN' as const : 'READY' as const, reasons,
+    formulaEvidenceStatus: formulaEvidence ? 'CAPTURED' as const : snapshot?.f02Evidence === undefined ? 'NOT_CAPTURED' as const : 'UNVERIFIED' as const,
     frame: { ...frame, frameHash: sha256(canonical(frame)) }, tradingAuthority: false as const };
 }
