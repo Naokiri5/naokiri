@@ -122,6 +122,12 @@ Both agents load the same [coding skill](../../.claude/skills/brainos-quant-refe
 to the existing BrainOS owners for research, market data, replay and PAPER execution review.
 See [PR #175](https://github.com/Naokiri5/naokiri/pull/175) for the independent review and exact-commit verification.
 
+**Academy strategy comparison**
+
+Codex extends the existing Academy research endpoint and UI. Each comparison shares one closed Binance candle series,
+chronological test windows and cost assumptions. A single `research_experiments` transaction saves the report and its
+candidate trials. The existing qualification and PAPER execution paths keep their authority.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
