@@ -161,7 +161,7 @@ describe('Dual-intelligence market-specific research', () => {
 
   it('uses the later raw venue clock for premium ordering and RTT for source age', async () => {
     const adapter = await vi.importActual<typeof import('../src/providers/binanceFuturesResearch.js')>('../src/providers/binanceFuturesResearch.js');
-    let monotonic = performance.now();
+    let monotonic = 0;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
     const previousOffline = config.offline;
     vi.useFakeTimers({ toFake: ['Date'] });
