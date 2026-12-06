@@ -32,13 +32,28 @@ export function quantityRules(filters: Array<Record<string, unknown>>) {
   return { stepSize, minQty, ...(maxQty === undefined ? {} : { maxQty }) };
 }
 
+// Binance's decimal wire fields can be numbers or decimal strings. In particular, null, false and ''
+// are missing/malformed, NOT zero volume or zero change. Keep malformed values as NaN for ingress rejection.
+const tickerDecimal = /^[+-]?\d+(?:\.\d+)?$/;
+const tickerInteger = /^\d+$/;
+function tickerNumber(value: unknown, integer = false): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' &&
+    (integer ? tickerInteger : tickerDecimal).test(value) ? Number(value) : NaN;
+  return Number.isFinite(parsed) && (!integer || Number.isSafeInteger(parsed)) ? parsed : NaN;
+}
+
 export async function tickers24h(): Promise<Ticker24[]> {
-  const raw: any[] = await fetchProvider('binance', `${BASE}/ticker/24hr`, { timeoutMs: 15_000 });
-  return raw.map((t) => ({
-    symbol: t.symbol, lastPrice: +t.lastPrice, priceChangePercent: +t.priceChangePercent, quoteVolume: +t.quoteVolume,
-    volume: +t.volume, highPrice: +t.highPrice, lowPrice: +t.lowPrice, openPrice: +t.openPrice, count: +t.count, closeTime: +t.closeTime,
-    bidPrice: +t.bidPrice, askPrice: +t.askPrice,
-  }));
+  const raw: unknown = await fetchProvider('binance', `${BASE}/ticker/24hr`, { timeoutMs: 15_000 });
+  if (!Array.isArray(raw)) throw new ProviderError('binance', 'invalid ticker response envelope');
+  return raw.map((value: unknown) => {
+    const t: Record<string, unknown> = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    return {
+      symbol: typeof t.symbol === 'string' ? t.symbol : '',
+      lastPrice: tickerNumber(t.lastPrice), priceChangePercent: tickerNumber(t.priceChangePercent), quoteVolume: tickerNumber(t.quoteVolume),
+      volume: tickerNumber(t.volume), highPrice: tickerNumber(t.highPrice), lowPrice: tickerNumber(t.lowPrice), openPrice: tickerNumber(t.openPrice),
+      count: tickerNumber(t.count, true), closeTime: tickerNumber(t.closeTime, true), bidPrice: tickerNumber(t.bidPrice), askPrice: tickerNumber(t.askPrice),
+    };
+  });
 }
 export async function exchangeInfo(): Promise<SymbolRules[]> {
   const raw = await fetchProvider('binance', `${BASE}/exchangeInfo?permissions=SPOT`, { timeoutMs: 20_000 });
