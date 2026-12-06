@@ -1,3 +1,5 @@
+import { readPaperSessionOperations, type PaperSessionOperations } from './paperSessionOperations';
+
 const lifecycleStates = ['CLOSED', 'RECOVERING_ON_BOOT', 'RUNNING', 'ENTRY_SUSPENDED_RISK_HALT',
   'CLOSING_DRAINING_ENTRIES', 'EMERGENCY_KILL_SWITCH'] as const;
 export type PaperLifecycleState = typeof lifecycleStates[number];
@@ -16,6 +18,7 @@ export interface PaperSessionSnapshot {
     expiresAt: number | null; reason: string };
   reconciliation: { status: 'RECONCILED' | 'MISMATCH' | 'UNAVAILABLE'; reason: string };
   lifecycle: { id: string; version: number; at: number; kind: string; fromState: PaperLifecycleState; toState: PaperLifecycleState }[];
+  operations?: PaperSessionOperations | null;
 }
 
 const integerAtLeast = (value: unknown, min: number): value is number =>
@@ -61,7 +64,10 @@ export function readPaperSessionSnapshot(raw: unknown, state: string): PaperSess
         (later && (later.fromState !== row.toState || later.at < row.at));
     })) return null;
   }
-  return view as PaperSessionSnapshot;
+  const snapshot = view as PaperSessionSnapshot;
+  return Object.hasOwn(view, 'operations')
+    ? { ...snapshot, operations: readPaperSessionOperations(view.operations, snapshot) }
+    : snapshot;
 }
 
 /** Count time since the request began, so slow responses only shorten displayed validity. */

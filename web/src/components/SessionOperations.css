@@ -1,0 +1,35 @@
+.mia-session-operations { grid-area: operations; min-width: 0; }
+.mia-session-operations > .card { margin: 0; }
+.mia-operation-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+.mia-operation-stage { min-width: 0; padding: 4px 16px; border-inline-start: 1px solid var(--line); overflow-wrap: anywhere; }
+.mia-operation-stage:first-child { border-inline-start: 0; padding-inline-start: 0; }
+.mia-operation-stage:last-child { padding-inline-end: 0; }
+.mia-operation-stage-name { color: var(--muted); text-transform: uppercase; letter-spacing: .1em; font-size: 10px; font-weight: 800; }
+.mia-operation-stage h3 { margin: 5px 0 9px; font-size: 14px; }
+.mia-operation-stage > p { margin: 9px 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.mia-operation-stage dl { margin: 12px 0; font-size: 12px; }
+.mia-operation-stage dt { color: var(--muted); margin-bottom: 4px; }
+.mia-operation-stage dd { margin: 0; }
+.mia-operation-stage details { margin-top: 10px; font-size: 12px; }
+.mia-operation-stage summary, .mia-operation-receipts > summary { cursor: pointer; font-weight: 700; }
+.mia-operation-stage details p { color: var(--muted); line-height: 1.5; }
+.mia-operation-stage a, .mia-operation-receipts a { font-size: 12px; text-underline-offset: 3px; }
+.mia-operation-receipts { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.mia-operation-receipts ol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); list-style: none; margin: 10px 0; padding: 0; gap: 8px; }
+.mia-operation-receipts li { border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow-wrap: anywhere; }
+.mia-operation-receipts li .row { gap: 6px 12px; align-items: baseline; }
+.mia-operation-receipts time { color: var(--muted); font-size: 11px; }
+.mia-operation-receipts li p { color: var(--muted); font-size: 12px; margin: 8px 0; }
+@media (max-width: 1100px) {
+  .mia-operation-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px; }
+  .mia-operation-stage:nth-child(3) { border-inline-start: 0; padding-inline-start: 0; }
+  .mia-operation-stage:nth-child(2) { padding-inline-end: 0; }
+  .mia-operation-stage:nth-child(n+3) { border-top: 1px solid var(--line); padding-top: 16px; }
+}
+@media (max-width: 600px) {
+  .mia-operation-stages, .mia-operation-receipts ol { grid-template-columns: minmax(0, 1fr); }
+  .mia-operation-stages { row-gap: 14px; }
+  .mia-operation-stage { border-inline-start: 0; padding-inline: 0; }
+  .mia-operation-stage:nth-child(n+2) { border-top: 1px solid var(--line); padding-top: 14px; }
+  .mia-operation-stage summary, .mia-operation-receipts > summary { padding-block: 7px; }
+}

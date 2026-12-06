@@ -11,6 +11,7 @@ import type { EngineView } from './readiness.js';
 import { RUNTIME_INTEGRITY_MAX_AGE_MS } from './runtimeIntegrity.js';
 import type { BrainosSessionState, DurableBrainosSession } from './sessionContract.js';
 import { paperSpotPreflightEvidence } from './sessionPreflight.js';
+import { paperSessionOperations } from './paperSessionOperations.js';
 import { completeMandate, sessionMandate, type TradingMandate } from './tradingMandateContract.js';
 
 const LIFECYCLE_LIMIT = 12;
@@ -146,6 +147,7 @@ export function paperSpotSessionView(engine: EngineView, at = Date.now()) {
       session: session ? { id: session.session_id, version: session.version, fenceEpoch: session.fence_epoch, openedVersion,
         startedAt: isObservedTime(session.started_at, at) ? session.started_at : null, state: session.state } : null,
       runtimeGeneration, entry, protection, reconciliation, lifecycle,
+      operations: paperSessionOperations(activeLease, session, openedVersion, at),
     } };
   });
 }

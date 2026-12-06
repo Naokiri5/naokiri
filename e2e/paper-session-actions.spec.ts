@@ -38,7 +38,7 @@ async function openAuthorization(page: Page, session: Locator, password = ownerP
   return dialog.getByRole('button', { name: /Swipe to authorize: swipe right, or press Enter/ });
 }
 
-test('the owner runs, protects and closes PAPER using the real browser and backend', async ({ page, request }) => {
+test('the owner runs, protects and closes PAPER using the real browser and backend', async ({ page, request }, testInfo) => {
   const directory = mkdtempSync(join(tmpdir(), 'mia-owner-paper-browser-'));
   const password = 'isolated paper browser owner';
   const runtime = fork(join(__dirname, 'owner-paper-runtime.mts'), [], {
@@ -73,6 +73,14 @@ test('the owner runs, protects and closes PAPER using the real browser and backe
     expect(opening).toMatchObject({ id: expect.any(String), openedVersion: expect.any(Number), fenceEpoch: expect.any(Number) });
     const { positionId } = await reply('enter');
     expect(typeof positionId).toBe('string');
+    await page.reload();
+    const operations = page.getByRole('region', { name: 'What MIA is doing', exact: true });
+    await expect(operations.getByText('Entry · ETHUSDT', { exact: true })).toBeVisible();
+    await expect(operations.getByRole('link', { name: 'Opening decision evidence' })).toHaveAttribute('href', /^\/decision\//);
+    const entered = await (await page.request.get(`${origin}/api/session/paper-spot`)).json();
+    expect(entered.snapshot.operations.execution).toMatchObject({ status: 'RECORDED', records: [
+      { positionId, side: 'BUY', closed: false },
+    ] });
 
     const close = page.waitForResponse(`${origin}/api/session/paper-spot/close`);
     await session.getByRole('button', { name: 'Close Session' }).click();
@@ -82,6 +90,15 @@ test('the owner runs, protects and closes PAPER using the real browser and backe
     await page.reload();
     await expect(session.getByText('Paper session closed', { exact: true })).toBeVisible();
     await expect(page.getByText('Session closed after reconciliation', { exact: true })).toBeVisible();
+    await expect(operations.getByText('Exit · ETHUSDT', { exact: true })).toBeVisible();
+    await expect(operations.getByText('Entry · ETHUSDT', { exact: true })).toBeVisible();
+    await expect(operations).toContainText('Position closed at this fill');
+    await operations.getByRole('heading', { name: 'What MIA is doing', exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('session-operations-mobile.png') });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await operations.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('session-operations-desktop.png') });
+    await page.setViewportSize({ width: 390, height: 844 });
 
     const chain = await page.request.get(`${origin}/api/ditas/trade-outcomes/${positionId}/chain`);
     expect(chain.ok()).toBe(true);

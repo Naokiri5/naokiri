@@ -4,6 +4,7 @@ import { api, ApiError, authInfo, fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { Badge, Card, Empty, ErrorLine, Freshness, Meter, Modal } from '../ui';
 import { SwipeAuthorize } from '../components/authorization/SwipeAuthorize';
+import { SessionOperations } from '../components/SessionOperations';
 import { useRibbon, type ShellState } from '../StatusRibbon';
 import joePortrait from '../assets/trader-joe.webp';
 import { paperObservationRemainingMs, type PaperSessionSnapshot } from '../paperSessionSnapshot';
@@ -148,6 +149,7 @@ export function usePaperSession(runtimeAccess: boolean, selected: boolean) {
 
   return {
     ...paper,
+    requestedAt,
     feedback,
     actionBusy,
     actionLocked: actionLocked(feedback),
@@ -226,7 +228,8 @@ export function AutopilotSession({ mind, onMindChange, shell, environment, onEnv
 }) {
   const environmentDescription = useId();
   const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment, identityOnly), DEEP: usePreflight('DEEP', environment, identityOnly) };
-  return <div className="mia-autopilot-lead">
+  const showOperations = !identityOnly && environment === 'PAPER';
+  return <div className={`mia-autopilot-lead${showOperations ? ' has-operations' : ''}`}>
     <div className="mia-autopilot-controls">
       <div className="card mia-session-panel">
         <div className="mia-environment">
@@ -250,6 +253,8 @@ export function AutopilotSession({ mind, onMindChange, shell, environment, onEnv
           view={views[value]} onSelect={() => onMindChange(value)} identityOnly={identityOnly} />)}
       </div>
     </div>
+    {showOperations && <SessionOperations snapshot={paper.snapshot} requestedAt={paper.requestedAt}
+      protection={presentProtection(paper, true)} />}
     <AutopilotActivity paper={paper} environment={environment} identityOnly={identityOnly} />
     <aside className="mia-autopilot-portrait" aria-label="Trader Joe studio">
       <img src={joePortrait} alt="" width="753" height="800" loading="lazy" decoding="async" />
