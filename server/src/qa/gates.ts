@@ -91,6 +91,8 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
     'uses the captured strategy regimes after the registry changes and the original vote expires',
     'automatically captures a ledger-verified earlier trade before actual scanner QCI and reuses its snapshot for the decision',
     'keeps late-linked and later-closed trades out of captured recall across new scans, market changes, and a real WAL reopen',
+    'freezes the original signal timeframe EMA through the scanner and coordinator',
+    'refuses unavailable inputs and rehashed formula evidence with a wrong scope, value, or cutoff',
   ].map(title => ({ file: 'server/test/cortex-recall-runtime.test.ts', fullName: `CORTEX recall in the canonical PAPER runtime ${title}` })),
   { file: 'server/test/ditas-evidence-chain.test.ts', fullName: 'trade evidence chain leaves legacy strategy attribution unassessed without changing settlement evidence' },
   ...[
@@ -169,6 +171,12 @@ export const P0_REQUIRED_TESTS: readonly TestRef[] = [
   { file: 'server/test/durable-session.test.ts', fullName: 'durable Binance spot paper authorization blocks online entry without current integrity evidence despite a fresh protection checkpoint' },
   { file: 'server/test/committed-decision-evidence.test.ts', fullName: 'durable QCI evidence at canonical OMS boundary does not require entry evidence to settle an existing protective exit' },
   { file: 'server/test/features.test.ts', fullName: 'FeatureEngine (incremental, Part 33.5) quarantines malformed bars without advancing state and accepts a corrected replay' },
+  { file: 'server/test/features.test.ts', fullName: 'FeatureEngine (incremental, Part 33.5) projects bounded closed-bar EMA history with the canonical seed and original receipt' },
+  { file: 'server/test/features.test.ts', fullName: 'FeatureEngine (incremental, Part 33.5) retains the full EMA prefix receipt across eviction and detects unknown inputs' },
+  { file: 'server/test/features.test.ts', fullName: 'F18 ATR-normalized chart slope preserves the full prefix cutoff and rejects early, unknown and gapped inputs after eviction' },
+  { file: 'server/test/chart.test.ts', fullName: 'deterministic chart intelligence exposes a pivot only after every input bar has a known receipt at the cutoff' },
+  { file: 'server/test/api.test.ts', fullName: 'HTTP API (auth, permissions, release gate) serves canonical EMA only for admitted closed bars and quarantines conflicting batches' },
+  { file: 'server/test/ditas-direction-lineage.test.ts', fullName: 'CORTEX observed futures input lineage publishes premium and schedule only while current and preserves the persisted forecast and event bytes' },
   { file: 'server/test/binance-futures-market-truth.test.ts', fullName: 'USD-M market truth sample orders same-millisecond trades by numeric venue sequence across digit boundaries' },
   { file: 'server/test/runtime-integrity.test.ts', fullName: 'runtime integrity latch requires integrity proof from the exact current lease generation and refreshes immediately after takeover' },
 

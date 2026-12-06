@@ -3,6 +3,9 @@
 import { get, J } from '../db/db.js';
 import { canonical } from '../core/signing.js';
 import { sha256 } from '../core/util.js';
+import { F02_EMA_VERSION, type ChartEmaObservation } from '../features/indicators.js';
+import { math50Formula } from '../knowledge/cognitive/formulaCatalog.js';
+import { INTERVAL_MS } from '../market/types.js';
 import { REGIMES } from '../regime/regime.js';
 import type { StrategyDef } from '../lab/strategies.js';
 import type { Candidate } from '../workers/types.js';
@@ -37,6 +40,80 @@ const ObservedTicker = z.object({
   instrumentId: token, source: z.literal('binance'), providerTs: clock, receivedAt: clock,
 });
 const OriginalInputs = z.object({ candidate: CandidateScope, ticker: z.unknown() });
+const F02Context = z.object({ candidate: CandidateScope, f: z.object({ '15m': z.unknown(), '1h': z.unknown(), '4h': z.unknown() }) });
+const EmaInput = z.object({ t: clock, ema20: z.number().positive(), ema50: z.number().positive() });
+const hash = (value: unknown) => sha256(canonical(value));
+const F02Params = [{ period: 20 as const, parameterHash: hash({ period: 20 }) }, { period: 50 as const, parameterHash: hash({ period: 50 }) }];
+// The v1 reader retains the original catalogue identity. A revised definition needs a new version and reader.
+const F02_V1_DEFINITION_HASH = '9859d1373f44afbbaa7bd245d59aea66cf2ee5c644baf481f16db7b386660466';
+const F02_V1_MANIFEST_HASH = hash({ id: 'F02', version: '1', definitionHash: F02_V1_DEFINITION_HASH,
+  seed: 'SMA_SEED', unit: 'QUOTE_PER_BASE', parameters: F02Params });
+const F02Evidence = z.strictObject({
+  schemaVersion: z.literal('mia.ditas.f02.v1'),
+  formulaId: z.literal('F02'), formulaVersion: z.literal('1'),
+  definitionHash: z.literal(F02_V1_DEFINITION_HASH), manifestHash: z.literal(F02_V1_MANIFEST_HASH),
+  evidenceHash: digest, contextHash: digest,
+  instrumentId: token, timeframe: CandidateScope.shape.interval,
+  barOpenAtMs: clock, barReceivedAtMs: clock, inputAvailableThroughMs: clock, capturedAtMs: clock,
+  outputs: z.tuple([
+    z.strictObject({ period: z.literal(20), parameterHash: digest, value: z.number().positive() }),
+    z.strictObject({ period: z.literal(50), parameterHash: digest, value: z.number().positive() }),
+  ]),
+  financialAuthority: z.literal(false),
+});
+
+function originalF02Input(rawContext: unknown, asOf: unknown, instrumentId: string) {
+  const context = F02Context.safeParse(rawContext);
+  const cutoff = clock.safeParse(asOf);
+  if (!context.success || !cutoff.success) return null;
+  const { candidate, f } = context.data;
+  if (candidate.instrumentId !== instrumentId || instrumentId !== `crypto:binance:${candidate.symbol}` ||
+      candidate.market !== 'crypto' || candidate.venue !== 'binance' ||
+      (candidate.product !== undefined && candidate.product !== 'SPOT') || candidate.createdAt > cutoff.data) return null;
+  const features = EmaInput.safeParse(f[candidate.interval]);
+  return features.success ? { candidate, features: features.data, asOf: cutoff.data } : null;
+}
+
+type FrozenF02Evidence = z.infer<typeof F02Evidence>;
+
+/** Freeze canonical EMA values for the signal's timeframe. Latest receipt and whole-prefix availability are distinct. */
+export function captureF02Evidence(input: {
+  asOf: unknown; context: unknown; contextHash: string; instrumentId: string;
+  point: ChartEmaObservation | undefined; inputAvailableThrough: number | null;
+}): FrozenF02Evidence | null {
+  const origin = originalF02Input(input.context, input.asOf, input.instrumentId);
+  const point = input.point;
+  if (!origin || !point || point.t !== origin.features.t ||
+      point.ema20 !== origin.features.ema20 || point.ema50 !== origin.features.ema50) return null;
+  const formula = math50Formula('F02');
+  if (formula?.formulaVersion !== F02_EMA_VERSION || formula.formulaVersion !== '1' ||
+      formula.definitionHash !== F02_V1_DEFINITION_HASH) return null;
+  const evidence = {
+    schemaVersion: 'mia.ditas.f02.v1', formulaId: 'F02', formulaVersion: F02_EMA_VERSION,
+    definitionHash: F02_V1_DEFINITION_HASH, manifestHash: F02_V1_MANIFEST_HASH, contextHash: input.contextHash,
+    instrumentId: input.instrumentId, timeframe: origin.candidate.interval,
+    barOpenAtMs: point.t, barReceivedAtMs: point.knownAt, inputAvailableThroughMs: input.inputAvailableThrough,
+    capturedAtMs: origin.asOf, financialAuthority: false,
+    outputs: [{ ...F02Params[0], value: point.ema20 }, { ...F02Params[1], value: point.ema50 }],
+  };
+  return readF02Evidence({ ...evidence, evidenceHash: hash(evidence) }, origin, input.contextHash);
+}
+
+function readF02Evidence(raw: unknown, origin: NonNullable<ReturnType<typeof originalF02Input>>, contextHash: string): FrozenF02Evidence | null {
+  const checked = F02Evidence.safeParse(raw);
+  if (!checked.success) return null;
+  const value = checked.data;
+  const { candidate, features, asOf } = origin;
+  const { evidenceHash, ...evidence } = value;
+  if (hash(evidence) !== evidenceHash ||
+      value.contextHash !== contextHash || value.instrumentId !== candidate.instrumentId || value.timeframe !== candidate.interval ||
+      value.barOpenAtMs !== features.t || value.capturedAtMs !== asOf ||
+      features.t + INTERVAL_MS[candidate.interval] > value.barReceivedAtMs ||
+      value.barReceivedAtMs > value.inputAvailableThroughMs || value.inputAvailableThroughMs > asOf ||
+      value.outputs[0].parameterHash !== F02Params[0].parameterHash || value.outputs[1].parameterHash !== F02Params[1].parameterHash ||
+      value.outputs[0].value !== features.ema20 || value.outputs[1].value !== features.ema50) return null;
+  return value;
+}
 const StrategyRegimePolicy = z.strictObject({
   schemaVersion: z.literal('mia.strategy-regimes.v1'),
   strategyId: token, strategyVersion: token, interval: CandidateScope.shape.interval,
@@ -103,7 +180,13 @@ export type WorkingMemorySeed = NonNullable<ReturnType<typeof buildWorkingMemory
 
 interface VerifiedWorkerContextSnapshot {
   asOf: unknown; context: unknown; contextHash: string; fingerprint: unknown; recall: unknown;
-  ticker: unknown; workingMemory: unknown; strategyRegimePolicy: unknown;
+  ticker: unknown; workingMemory: unknown; strategyRegimePolicy: unknown; f02Evidence: unknown;
+}
+
+/** Read the stored formula evidence only after the owner has verified the original worker snapshot. */
+export function readCapturedF02Evidence(snapshot: VerifiedWorkerContextSnapshot, instrumentId: string): FrozenF02Evidence | null {
+  const origin = originalF02Input(snapshot.context, snapshot.asOf, instrumentId);
+  return origin ? readF02Evidence(snapshot.f02Evidence, origin, snapshot.contextHash) : null;
 }
 
 /** Verify the captured definition against the committed candidate, without resolving the current registry. */
@@ -164,7 +247,7 @@ export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrument
       evidence?.schemaVersion === 'mia.worker-context.v1' && evidence.context?.candidate?.instrumentId === instrumentId &&
       sha256(canonical(evidence)) === contextHash) return { asOf: payload.asOf, context: evidence.context,
         contextHash, fingerprint: payload.fingerprint, recall: payload.recall, ticker: payload.ticker, workingMemory: payload.workingMemory,
-        strategyRegimePolicy: payload.strategyRegimePolicy };
+        strategyRegimePolicy: payload.strategyRegimePolicy, f02Evidence: payload.f02Evidence };
     return null;
   } catch { return null; }
 }

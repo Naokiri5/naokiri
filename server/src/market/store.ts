@@ -37,7 +37,11 @@ class MarketStore {
   deepState(inst: Instrument): DeepState {
     let d = this.deep.get(inst.id);
     if (!d) {
-      d = { instrument: inst, engines: { '15m': new FeatureEngine(), '1h': new FeatureEngine(), '4h': new FeatureEngine() }, forming: {}, candleFetchedAt: {}, book: null, cross: {} };
+      d = { instrument: inst, engines: {
+        '15m': new FeatureEngine({ chartObservations: true }),
+        '1h': new FeatureEngine({ chartObservations: true }),
+        '4h': new FeatureEngine({ chartObservations: true }),
+      }, forming: {}, candleFetchedAt: {}, book: null, cross: {} };
       this.deep.set(inst.id, d);
     }
     return d;

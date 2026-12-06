@@ -102,7 +102,12 @@ export function Ditas() {
         </label>
         <div className="hint">Calibration evaluates stored probability forecasts against outcomes. It does not turn chart confidence, opportunity scores or votes into win probabilities.</div>
         {direction && <>
-          <div className="kv"><span>Venue-verified direction outcomes</span><span>{direction.sample}</span><span>Three-way Brier score</span><span>{fmt.num(direction.brierScore, 4)}</span><span>Three-way log loss</span><span>{fmt.num(direction.logLoss, 4)}</span></div>
+          <div className="kv">
+            <span>Venue-verified direction outcomes</span><span>{direction.sample}</span>
+            <span>Three-way Brier score (0–2)</span><span>{fmt.num(direction.brierScore, 4)}</span>
+            <span>Normalized three-way Brier score (0–1)</span><span>{fmt.num(direction.normalizedBrierScore, 4)}</span>
+            <span>Three-way log loss</span><span>{fmt.num(direction.logLoss, 4)}</span>
+          </div>
           <div className="hint">The reliability bins below evaluate the bullish outcome against all other outcomes.</div>
         </>}
         <div className="kv"><span>Matched outcomes</span><span>{calibration?.sample ?? calibration?.sampleSize ?? 0}</span><span>Brier score</span><span>{fmt.num(calibration?.brierScore, 4)}</span><span>Log loss</span><span>{fmt.num(calibration?.logLoss, 4)}</span><span>Expected calibration error</span><span>{fmt.num(calibration?.ece, 4)}</span></div>

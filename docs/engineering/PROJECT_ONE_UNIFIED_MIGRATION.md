@@ -146,6 +146,29 @@ backend regressions passed (25 candle cases; 13 QHEF cases), including fail-befo
 Full exact-revision results belong in the stacked PR; HOLD for integration until the combined
 head and parent prerequisites pass. PAPER protections and LIVE locks remain.
 
+**Math50 formula evidence (Codex, stacked on #172 at `1e62cdb`):**
+`codex/math50-chart-evidence` extends the existing FeatureEngine, instrument API, chart
+analyzer, BrainOS cognitive registry and DITAS projections. Both spot charts read the
+same bounded F02 history from closed candles. F17 markers and swing structure require
+five admitted receipts in that chart observation. F18 uses the canonical Wilder ATR14
+and a fixed 20-bar research lookback, with the full input prefix available by the cutoff.
+DITAS captures the original F02 signal-frame values and pinned manifest before QCI.
+Its read projection verifies the committed outputs and recorded receipt cutoff. A full
+replay of evicted seed bars still requires durable source history or a checkpoint.
+
+The 50 catalog rows describe source ownership, dependencies and versions. DEEP reads
+F31 mark-index premium and the observed funding schedule from the existing Binance
+request, with distinct source expiry. Academy reports F48 with fractional tail
+mass over retained simulated trades. DITAS reports F49 as verified multiclass Brier
+divided by two alongside the original score. Run the exact child and combined parent
+revisions through CI and independent review before integration.
+
+F45 and F46 require a frozen causal cohort and verified cost and execution evidence.
+Comparable OI histories, realized perpetual funding, and complete FAST observation
+windows remain provider prerequisites. Existing DEFEND, OMS and financial stores
+retain execution authority, conditional on their documented gates. F1/F2 and R1/R2
+retain the ownership documented above.
+
 **CORTEX-02 perception (Codex, dependent on #161 at `ea9e9f2`):** `codex/cortex-02-perception` adds an owner-only
 historical evidence view in QCI, using the existing committed record and DITAS frozen snapshot verifier.
 The [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-02--qci-perception-evidence) defines the scope and gates.

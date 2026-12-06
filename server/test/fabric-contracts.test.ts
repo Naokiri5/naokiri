@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { freshDb } from './helpers.js';
 import { buildApp } from '../src/index.js';
 import { BUS_TOPICS, bus } from '../src/core/bus.js';
+import { canonicalJson as coreCanonicalJson, payloadHash as corePayloadHash } from '../src/core/canonicalJson.js';
 import { failureGate } from '../src/core/ratelimit.js';
 import { CATALOG, topicSpec, catalogSummary } from '../src/fabric/catalog.js';
 import { buildEvent, canonicalJson, payloadHash, validateEvent } from '../src/fabric/contracts.js';
@@ -21,8 +22,12 @@ const base = () => ({
 
 describe('canonical JSON and payload hash', () => {
   it('is independent of key order and stable across calls', () => {
+    expect(canonicalJson).toBe(coreCanonicalJson);
+    expect(payloadHash).toBe(corePayloadHash);
     expect(canonicalJson({ b: 1, a: { d: [1, { z: 1, y: 2 }], c: null } })).toBe('{"a":{"c":null,"d":[1,{"y":2,"z":1}]},"b":1}');
-    expect(payloadHash({ x: 1, y: 2 })).toBe(payloadHash({ y: 2, x: 1 }));
+    const historicalHash = '689a8f1db95402580476e38c264278ce7b1e664320cfb4e9ae8d3a908cf09964';
+    expect(payloadHash({ x: 1, y: 2 })).toBe(historicalHash);
+    expect(payloadHash({ y: 2, x: 1 })).toBe(historicalHash);
   });
   it('refuses values JSON cannot represent faithfully', () => {
     expect(() => canonicalJson({ v: Number.NaN })).toThrow(/non-finite/);

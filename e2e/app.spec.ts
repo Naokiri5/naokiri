@@ -124,8 +124,12 @@ test('FAST labels finalized samples and indicative quotes without changing execu
 
 test('DEEP switches between instrument evidence without granting execution authority', async () => {
   const statusPath = '**/api/choice/dual/status';
+  let marketReadAt: number | undefined;
   const snapshot = (symbol: string, funding: number, openInterest: number, bullish: number, stale = false) => {
-    const asOf = Date.now() - (stale ? 25 * 60_000 : 10_000);
+    marketReadAt ??= Date.now();
+    const asOf = marketReadAt - (stale ? 25 * 60_000 : 10_000);
+    const premiumSource = { source: 'binance-usdm-premium-index', symbol, at: asOf,
+      localAt: asOf, receivedAt: asOf, expiresAt: asOf + 60_000 };
     return {
       instrumentId: 'futures:binance-usdm:' + symbol, symbol, stale, error: null,
       attemptAt: asOf, successAt: asOf, consecutiveFailures: 0,
@@ -133,7 +137,12 @@ test('DEEP switches between instrument evidence without granting execution autho
         symbol, asOf, market: 'CRYPTO_PERPETUAL_FUTURES', tradingAuthority: false,
         source: 'binance-usdm-public-klines', state: 'NO_TRADE', reason: 'MULTI_TIMEFRAME_TREND_CONFLICT', plan: null,
         chartEvidence: { '15m': { trend: 'BULLISH' }, '1h': { trend: 'RANGING' }, '4h': { trend: 'BEARISH' } },
-        marketContext: { funding: { rate: funding, localAt: asOf }, openInterest: { quantity: openInterest, localAt: asOf } },
+        marketContext: { funding: { rate: funding, localAt: asOf }, openInterest: { quantity: openInterest, localAt: asOf },
+          markIndex: { ...premiumSource, symbol: 'BTCUSDT', formulaId: 'F31', formulaVersion: '1',
+            markPrice: 100.12, indexPrice: 100, premiumBps: 12 },
+          fundingSchedule: { ...premiumSource, nextFundingTime: asOf + 2_500,
+            expiresAt: symbol === 'BTCUSDT' ? marketReadAt + 7_000 : asOf },
+        },
         scenarioAnalysis: { calibration: 'UNCALIBRATED', tradingAuthority: false,
           relativeWeights: { bullish, sideways: 0.2, bearish: 0.8 - bullish } },
         directionForecasts: { '15m': {
@@ -152,7 +161,7 @@ test('DEEP switches between instrument evidence without granting execution autho
     const btc = snapshot('BTCUSDT', 0, 100, 0.7);
     const eth = snapshot('ETHUSDT', -0.0002, 40, 0.3);
     return route.fulfill({ json: {
-      tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
+      asOf: Date.now(), tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
       deepInstruments: [btc, eth, snapshot('SOLUSDT', 0.001, 999, 0.2, true)],
     } });
   });
@@ -166,15 +175,22 @@ test('DEEP switches between instrument evidence without granting execution autho
     await expect(futures.getByRole('option')).toHaveCount(3);
     await expect(strategy).toContainText('BTCUSDT perpetual');
     await expect(strategy).toContainText('0.0000%');
+    await expect(strategy).toContainText('Mark–index premium (F31 v1)');
+    await expect(strategy).toContainText('12.00 bps');
+    await expect(strategy).toContainText('Next scheduled funding');
     await expect(strategy).toContainText('15m direction forecast · Measured, uncertified');
     await expect(strategy).toContainText('Bullish 60.0%');
     await expect(strategy).toContainText('0.500 model / 0.667 uniform · 31 observations');
     await expect(strategy).toContainText('Bullish 70%');
     await expect(strategy).toContainText('Uncalibrated');
+    await expect(strategy.getByText('Next scheduled funding')).toHaveCount(0, { timeout: 10_000 });
+    await expect(strategy).toContainText('12.00 bps');
 
     await futures.selectOption({ label: 'ETHUSDT' });
     await expect(strategy).toContainText('ETHUSDT perpetual');
     await expect(strategy).toContainText('-0.0200%');
+    await expect(strategy).not.toContainText('Mark–index premium (F31 v1)');
+    await expect(strategy).not.toContainText('Next scheduled funding');
     await expect(strategy).toContainText('Bullish 20.0%');
     await expect(strategy).toContainText('Bullish 30%');
     await expect(strategy).not.toContainText('BTCUSDT perpetual');
@@ -490,6 +506,42 @@ test('Trader Joe explains the real preflight and Academy exposes the capability 
   const release = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'release gates' }) });
   await release.getByText('View source and freshness').click();
   await expect(release).toContainText('releaseGates()');
+});
+
+test('Academy distinguishes verified F48 estimates from older experiment records', async () => {
+  const listPath = '**/api/academy/experiments';
+  const detailPath = '**/api/academy/experiments/math50-*';
+  const entries = ['math50-current', 'math50-legacy'].map((id, i) => ({
+    id, kind: 'strategy_walkforward', hypothesis: i === 0 ? 'F48 study' : 'Historical study',
+    dataset: { symbol: 'BTCUSDT', interval: '1h', bars: 800 }, created_at: Date.now(),
+    verdict: 'INCONCLUSIVE', integrity: 'VERIFIED', limitations: [], reproduce: {},
+  }));
+  await page.route(listPath, route => route.fulfill({ json: entries }));
+  await page.route(detailPath, route => {
+    const current = route.request().url().endsWith(entries[0].id);
+    return route.fulfill({ json: { ...entries[current ? 0 : 1], results: current ? { outOfSampleAggregate: {
+      expectedShortfall: { formulaId: 'F48', formulaVersion: '1', unit: 'R', lossConvention: 'NEGATIVE_NET_R',
+        population: 'RETAINED_CLOSED_BACKTEST_TRADES', alpha: 0.95, availability: 'ESTIMATED',
+        scenarioCount: 27, value: 1.25, financialAuthority: false },
+    } } : {} } });
+  });
+  try {
+    await page.goto('/academy');
+    await page.getByRole('tab', { name: 'Research lab', exact: true }).click();
+    const studies = page.getByRole('button', { name: 'Open experiment strategy_walkforward' });
+    await studies.filter({ hasText: 'F48 study' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Historical expected shortfall (F48 v1)');
+    await expect(dialog).toContainText('1.250 R loss · 95% confidence level · 27 retained simulated trades');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await studies.filter({ hasText: 'Historical study' }).click();
+    await expect(dialog).toContainText('Unavailable for this experiment');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  } finally {
+    await page.unroute(listPath);
+    await page.unroute(detailPath);
+  }
 });
 
 test('status ribbon goes STALE (never green) when the server stops answering, then recovers', async ({ browser }) => {

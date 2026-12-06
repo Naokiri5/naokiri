@@ -3,10 +3,12 @@ import type { Candle, Interval } from '../src/market/types.js';
 import type { DexPair } from '../src/providers/dexscreener.js';
 import { market } from '../src/market/store.js';
 import { buildApp } from '../src/index.js';
+import { config } from '../src/config.js';
 import { all, closeDb } from '../src/db/db.js';
 import { freshDb } from './helpers.js';
 import { INTERVAL_MS } from '../src/market/types.js';
-import { parseFuturesMarketContext, parseFuturesResearchCandles, type fetchFuturesResearchSnapshot } from '../src/providers/binanceFuturesResearch.js';
+import { fetchFuturesResearchSnapshot, FUTURES_CONTEXT_MAX_AGE_MS, parseFuturesMarketContext,
+  parseFuturesResearchCandles } from '../src/providers/binanceFuturesResearch.js';
 import { assessFastMemecoinResearch, reconstructDeepFuturesResearch } from '../src/choice/dualResearch.js';
 
 // Tests never call a real exchange. The live adapter is checked separately for pure parsing.
@@ -73,6 +75,17 @@ describe('Dual-intelligence market-specific research', () => {
     expect(enriched.plan?.requiredMissing).not.toContain('FUTURES_FUNDING');
     expect(enriched.plan?.requiredMissing).not.toContain('OPEN_INTEREST');
     expect(enriched.plan?.planId).not.toBe(result.plan?.planId);
+    const observed = parseFuturesMarketContext('BTCUSDT',
+      { symbol: 'BTCUSDT', time: NOW - 1_000, markPrice: '115', lastFundingRate: '0.0001',
+        indexPrice: '100', nextFundingTime: NOW + 60_000 },
+      { symbol: 'BTCUSDT', time: NOW - 100, openInterest: '321.5' }, NOW);
+    const withPremium = reconstructDeepFuturesResearch({ ...snapshot, context: observed });
+    expect(withPremium.marketContext).toMatchObject({
+      markIndex: { formulaId: 'F31', premiumBps: 1500 }, fundingSchedule: { nextFundingTime: NOW + 60_000 },
+    });
+    expect(withPremium.plan).toEqual(enriched.plan);
+    expect(withPremium.directionForecasts).toEqual(enriched.directionForecasts);
+    expect(withPremium.tradingAuthority).toBe(false);
     expect(reconstructDeepFuturesResearch({ ...snapshot, candles: { ...snapshot.candles, '4h': [] } }).state).toBe('NO_TRADE');
     expect(() => reconstructDeepFuturesResearch({ ...snapshot, market: 'crypto' as any })).toThrow(/IDENTITY/);
   });
@@ -103,6 +116,102 @@ describe('Dual-intelligence market-specific research', () => {
     expect(parseFuturesMarketContext('BTCUSDT', mark, interest, NaN))
       .toEqual({ funding: null, openInterest: null });
     expect(parseFuturesMarketContext('BTCUSDT', mark, interest, NOW).funding).not.toBeNull();
+  });
+
+  it('retains a signed same-response premium and independently expiring funding schedule', () => {
+    const exchangeTime = NOW + 1_000;
+    const time = exchangeTime - 100;
+    const mark = { symbol: 'BTCUSDT', time, markPrice: '99', indexPrice: '100', nextFundingTime: exchangeTime + 1_500 };
+    const context = parseFuturesMarketContext('BTCUSDT', mark, null, NOW, exchangeTime);
+    const observation = { symbol: 'BTCUSDT', source: 'binance-usdm-premium-index', at: time, localAt: NOW - 100, receivedAt: NOW };
+    expect(context).toEqual({ funding: null, openInterest: null,
+      markIndex: { ...observation, formulaId: 'F31', formulaVersion: '1', markPrice: 99, indexPrice: 100,
+        premiumBps: -100, expiresAt: NOW - 100 + FUTURES_CONTEXT_MAX_AGE_MS },
+      fundingSchedule: { ...observation, nextFundingTime: mark.nextFundingTime, expiresAt: NOW + 1_500 },
+    });
+    expect(parseFuturesMarketContext('BTCUSDT', { ...mark, markPrice: '100' }, null, NOW, exchangeTime)
+      .markIndex?.premiumBps).toBe(0);
+    expect(parseFuturesMarketContext('BTCUSDT', { ...mark, nextFundingTime: exchangeTime + 86_400_000 }, null, NOW, exchangeTime)
+      .fundingSchedule?.expiresAt).toBe(NOW - 100 + FUTURES_CONTEXT_MAX_AGE_MS);
+  });
+
+  it('leaves unavailable premium and schedule fields absent without rewriting other valid observations', () => {
+    const mark = { symbol: 'BTCUSDT', time: NOW - 100, markPrice: '99', indexPrice: '100',
+      lastFundingRate: '0', nextFundingTime: NOW + 3_600_000 };
+    for (const indexPrice of [undefined, 'NaN', 'Infinity', '-1', '0', '1e-310']) {
+      const context = parseFuturesMarketContext('BTCUSDT', { ...mark, indexPrice }, null, NOW);
+      expect(context).not.toHaveProperty('markIndex');
+      expect(context.funding).toMatchObject({ rate: 0 });
+      expect(context.fundingSchedule?.nextFundingTime).toBe(mark.nextFundingTime);
+    }
+    for (const nextFundingTime of [undefined, NOW - 1, NOW, NOW + 1.5, String(NOW + 1), Infinity, Number.MAX_SAFE_INTEGER]) {
+      const context = parseFuturesMarketContext('BTCUSDT', { ...mark, nextFundingTime }, null, NOW);
+      expect(context).not.toHaveProperty('fundingSchedule');
+      expect(context.markIndex?.premiumBps).toBe(-100);
+    }
+    for (const source of [
+      { ...mark, symbol: 'ETHUSDT' }, { ...mark, time: NOW + 1 }, { ...mark, time: NOW - FUTURES_CONTEXT_MAX_AGE_MS },
+    ]) {
+      const context = parseFuturesMarketContext('BTCUSDT', source, null, NOW);
+      expect(context).not.toHaveProperty('markIndex');
+      expect(context).not.toHaveProperty('fundingSchedule');
+    }
+    expect(parseFuturesMarketContext('BTCUSDT', mark, null, NOW, null)).toEqual({ funding: null, openInterest: null });
+  });
+
+  it('uses the later raw venue clock for premium ordering and RTT for source age', async () => {
+    const adapter = await vi.importActual<typeof import('../src/providers/binanceFuturesResearch.js')>('../src/providers/binanceFuturesResearch.js');
+    let monotonic = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
+    const previousOffline = config.offline;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    config.offline = false;
+    let premiumTime = NOW + 1;
+    const fetchProviderResponse = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith('/time')) {
+        monotonic += 400;
+        vi.setSystemTime(NOW + 400);
+        return Response.json({ serverTime: NOW });
+      }
+      if (url.pathname.endsWith('/premiumIndex')) return Response.json({
+        symbol: 'BTCUSDT', time: premiumTime, markPrice: '101', indexPrice: '100',
+        lastFundingRate: '0.0001', nextFundingTime: NOW + 10_000,
+      });
+      if (url.pathname.endsWith('/openInterest')) return Response.json({
+        symbol: 'BTCUSDT', time: NOW - 1, openInterest: '1000',
+      });
+      const interval = url.searchParams.get('interval') as Interval;
+      return Response.json(bars(interval).map(({ t, o, h, l, c, v, closeTime }) =>
+        [t, String(o), String(h), String(l), String(c), String(v), closeTime]));
+    });
+    vi.stubGlobal('fetch', fetchProviderResponse);
+    try {
+      const result = await adapter.fetchFuturesResearchSnapshot('BTCUSDT', NOW);
+      expect(result.context).toEqual({
+        funding: { rate: 0.0001, markPrice: 101, at: NOW + 1, localAt: NOW + 1 },
+        openInterest: { quantity: 1000, at: NOW - 1, localAt: NOW - 1 },
+      });
+      expect(fetchProviderResponse).toHaveBeenCalledTimes(6);
+      const premiumRequest = fetchProviderResponse.mock.calls.findIndex(([url]) => String(url).includes('/premiumIndex?'));
+      const clockRequest = fetchProviderResponse.mock.calls.findIndex(([url]) => String(url).endsWith('/time'));
+      expect(premiumRequest).toBeGreaterThanOrEqual(0);
+      expect(clockRequest).toBeGreaterThan(premiumRequest);
+
+      premiumTime = NOW;
+      vi.setSystemTime(NOW);
+      const current = await adapter.fetchFuturesResearchSnapshot('BTCUSDT', NOW);
+      expect(current.context).toMatchObject({
+        markIndex: { at: NOW, localAt: NOW, receivedAt: NOW + 400, premiumBps: 100, expiresAt: NOW + FUTURES_CONTEXT_MAX_AGE_MS },
+        fundingSchedule: { at: NOW, nextFundingTime: NOW + 10_000, expiresAt: NOW + 10_000 },
+      });
+    } finally {
+      config.offline = previousOffline;
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      clock.mockRestore();
+    }
   });
 
   it('refuses malformed, replayed, stale, or forming futures candle history', () => {
@@ -140,5 +249,27 @@ describe('Read-only authenticated dual intelligence API', () => {
     expect((await app.inject({ url: '/api/choice/dual/deep?symbol=UNKNOWN', headers: { cookie } })).statusCode).toBe(400);
     for (const table of ['orders', 'fills', 'positions', 'ledger_entries'])
       expect(all('SELECT * FROM ' + table)).toHaveLength(0);
+  });
+
+  it('returns research-only premium and schedule to a verified owner', async () => {
+    const setup = await app.inject({ method: 'POST', url: '/api/auth/setup', payload: { password: 'premium research test owner' } });
+    expect(setup.statusCode).toBe(200);
+    const cookie = String(setup.headers['set-cookie']).split(';')[0];
+    const observedAt = Date.now();
+    const context = parseFuturesMarketContext('BTCUSDT', { symbol: 'BTCUSDT', time: observedAt,
+      markPrice: '101', indexPrice: '100', nextFundingTime: observedAt + 3_600_000 }, null, observedAt);
+    vi.mocked(fetchFuturesResearchSnapshot).mockResolvedValueOnce({
+      symbol: 'BTCUSDT', market: 'CRYPTO_PERPETUAL_FUTURES', source: 'binance-usdm-public-klines',
+      asOf: NOW, candles: { '15m': bars('15m'), '1h': bars('1h'), '4h': bars('4h') }, context,
+    });
+    const previousOffline = config.offline;
+    try {
+      config.offline = false;
+      const observed = await app.inject({ url: '/api/choice/dual/deep?symbol=BTCUSDT', headers: { cookie } });
+      expect(observed.statusCode).toBe(200);
+      expect(observed.json()).toMatchObject({ tradingAuthority: false, marketContext: {
+        markIndex: { formulaId: 'F31', premiumBps: 100 }, fundingSchedule: { nextFundingTime: observedAt + 3_600_000 },
+      } });
+    } finally { config.offline = previousOffline; }
   });
 });
