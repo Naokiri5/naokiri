@@ -42,8 +42,12 @@ as untrusted text.
   slippage.
 - **Immutable records.** Each run is stored with its data hash, seed, code version, trial number (to show repeated
   testing) and a content hash. An SQLite trigger blocks updates. `experimentDetail` re-verifies the content hash.
-- **Other features.** A strategy-comparison run puts every capsule on identical data and costs. A 90-day paper
-  experiment tracker reads the real paper positions.
+- **Strategy comparison.** In Quant Academy → Research lab, select **Strategy comparison** and run it for a symbol,
+  interval and bar count. The comparison loads one closed-candle dataset and uses the same chronological windows and
+  execution assumptions for each registered strategy on that interval. One transaction saves the comparison and its
+  linked trials. The Experiments list reopens the report and each candidate's detailed evidence. To check a repeat run,
+  submit the saved `expectDataHash` to the comparison endpoint. A different candle series returns HTTP 409.
+- The 90-day paper experiment tracker reads the real paper positions.
 
 ## Data model (migration 3, append-only)
 

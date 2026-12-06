@@ -173,42 +173,125 @@ function Conflicts() {
   </Card>;
 }
 
+type ExperimentKind = 'volatility_clustering' | 'return_autocorrelation' | 'strategy_walkforward' | 'strategy_comparison';
+type ExperimentDataset = {
+  symbol: string;
+  interval: string;
+  bars: number;
+  from: number;
+  to: number;
+  source: string;
+  origin: 'PROVIDER+STORE' | 'STORE_ONLY';
+};
+type ExperimentSummary = {
+  id: string;
+  kind: ExperimentKind;
+  created_at: number;
+  hypothesis: string;
+  verdict: string;
+  dataset: ExperimentDataset;
+};
+type ComparisonResults = {
+  rows: {
+    strategyId: string;
+    experimentId: string;
+    verdict: string;
+    positiveOosWindows: string;
+    oos: {
+      trades: number;
+      expectancyR: number | null;
+      expectancyR95CI: [number | null, number | null] | null;
+      maxDrawdown: number | null;
+    };
+  }[];
+  note: string;
+};
+type ExperimentDetail = ExperimentSummary & {
+  integrity: 'VERIFIED' | 'MISMATCH';
+  limitations: string[];
+  reproduce: unknown;
+} & (
+  { kind: 'strategy_comparison'; results: ComparisonResults }
+  | { kind: Exclude<ExperimentKind, 'strategy_comparison'>; results: unknown }
+);
+
+const experimentName = (kind: ExperimentKind) => kind === 'strategy_comparison' ? 'Strategy comparison' : kind;
+
+function StrategyComparison({ dataset, results, openExperiment }: {
+  dataset: ExperimentDataset;
+  results: ComparisonResults;
+  openExperiment: (id: string) => Promise<void>;
+}) {
+  return <>
+    <dl className="kv"><dt>Dataset</dt><dd>{dataset.bars.toLocaleString()} closed bars · {dataset.source} · {dataset.origin === 'STORE_ONLY' ? 'Stored history' : 'Provider and stored history'}</dd>
+      <dt>First and last bar opens</dt><dd>{fmt.time(dataset.from)} – {fmt.time(dataset.to)}</dd></dl>
+    <div className="tablewrap"><table aria-label="Out-of-sample strategy results">
+      <thead><tr><th>Strategy</th><th>Verdict</th><th className="num">Trades</th><th className="num">Expectancy (R)</th><th className="num">95% interval (R)</th><th className="num">Max drawdown (%)</th><th className="num">Positive windows</th></tr></thead>
+      <tbody>{results.rows.map(({ strategyId, experimentId, verdict, oos, positiveOosWindows }) => <tr key={experimentId}>
+        <td><Action className="sm" label={strategyId.replaceAll('_', ' ')} run={() => openExperiment(experimentId)} /></td>
+        <td><Status v={verdict} /></td>
+        <td className="num">{fmt.num(oos.trades, 0)}</td>
+        <td className="num">{fmt.num(oos.expectancyR, 3)}</td>
+        <td className="num">{oos.expectancyR95CI?.map(bound => fmt.num(bound, 3)).join(' – ') ?? '—'}</td>
+        <td className="num">{fmt.num(oos.maxDrawdown == null ? null : oos.maxDrawdown * 100)}</td>
+        <td className="num">{positiveOosWindows}</td>
+      </tr>)}</tbody>
+    </table></div>
+    <p className="hint">{results.note}</p>
+  </>;
+}
+
 function ResearchLab() {
-  const exps = useApi<any[]>('/api/academy/experiments');
+  const exps = useApi<ExperimentSummary[]>('/api/academy/experiments');
   const paper = useApi('/api/academy/paper-experiment', { every: 60_000 });
   const [form, setForm] = useState({ kind: 'volatility_clustering', symbol: 'BTCUSDT', interval: '1h', strategyId: 'trend_pullback', bars: 3000 });
-  const [open, setOpen] = useState<any>(null); const [err, setErr] = useState<string | null>(null); const load = opener(setErr);
+  const [open, setOpen] = useState<ExperimentDetail | null>(null); const [err, setErr] = useState<string | null>(null); const load = opener(setErr);
+  const comparing = form.kind === 'strategy_comparison';
+  const openExperiment = async (id: string) => setOpen(await api<ExperimentDetail>(`/api/academy/experiments/${encodeURIComponent(id)}`));
   const run = async () => {
+    if (comparing) {
+      const { symbol, interval, bars } = form;
+      if (!Number.isInteger(bars) || bars < 1500 || bars > 8000) throw new Error('Enter 1,500 to 8,000 bars for a comparison.');
+      const { comparisonId } = await api<{ comparisonId: string }>('/api/academy/strategy-comparison', { body: { symbol, interval, bars } });
+      void exps.reload();
+      await openExperiment(comparisonId);
+      return;
+    }
     const conceptId = form.kind === 'volatility_clustering' ? 'con_volatility_clustering' : form.kind === 'return_autocorrelation' ? 'con_mean_reversion' : 'con_walk_forward_validation';
-    const r = await api('/api/academy/experiments', { body: { ...form, conceptId, strategyId: form.kind === 'strategy_walkforward' ? form.strategyId : undefined } });
-    setOpen(r); exps.reload();
+    const r = await api<ExperimentDetail>('/api/academy/experiments', { body: { ...form, conceptId, strategyId: form.kind === 'strategy_walkforward' ? form.strategyId : undefined } });
+    setOpen(r); void exps.reload();
   };
   const set = (k: string, v: string | number) => setForm((f) => ({ ...f, [k]: v }));
   return <div className="col" style={{ gap: 14 }}>
     <Card title="Run an experiment" right={<span className="hint">Binance public candles · seeded · stored immutably</span>}>
       <div className="row">
-        <select aria-label="Experiment" value={form.kind} onChange={(e) => set('kind', e.target.value)}><option value="volatility_clustering">Volatility clustering</option><option value="return_autocorrelation">Return autocorrelation (mean reversion / momentum)</option><option value="strategy_walkforward">Strategy walk-forward (purged + embargo)</option></select>
+        <select aria-label="Experiment" value={form.kind} onChange={(e) => set('kind', e.target.value)}><option value="volatility_clustering">Volatility clustering</option><option value="return_autocorrelation">Return autocorrelation (mean reversion / momentum)</option><option value="strategy_walkforward">Strategy walk-forward (purged + embargo)</option><option value="strategy_comparison">Strategy comparison</option></select>
         <input aria-label="Symbol" value={form.symbol} onChange={(e) => set('symbol', e.target.value.toUpperCase())} style={{ width: 120 }} />
         <select aria-label="Interval" value={form.interval} onChange={(e) => set('interval', e.target.value)}><option>15m</option><option>1h</option><option>4h</option></select>
         {form.kind === 'strategy_walkforward' && <select aria-label="Strategy" value={form.strategyId} onChange={(e) => set('strategyId', e.target.value)}><option value="trend_pullback">trend_pullback (1h)</option><option value="donchian_breakout">donchian_breakout</option><option value="range_reversion">range_reversion</option></select>}
-        <input aria-label="Bars" type="number" min={500} max={8000} value={form.bars} onChange={(e) => set('bars', Number(e.target.value))} style={{ width: 100 }} />
-        <Action label="Run" run={run} />
+        <input aria-label="Bars" type="number" min={comparing ? 1500 : 500} max={8000} value={form.bars} onChange={(e) => set('bars', Number(e.target.value))} style={{ width: 100 }} />
+        <Action label={comparing ? 'Compare strategies' : 'Run'} run={run} />
       </div>
-      <div className="hint" style={{ marginTop: 8 }}>Results are historical evidence only. A supported result does not promote a strategy; promotion still requires the Strategy Lab gate, the risk engine and paper trading.</div>
+      <div className="hint" style={{ marginTop: 8 }}>Historical research evidence. Strategy promotion requires Strategy Lab qualification.</div>
     </Card>
     <Card title="Experiments" flush><ErrorLine e={exps.error} /><ErrorLine e={err} />
       <div className="tablewrap"><table><thead><tr><th>When</th><th>Experiment</th><th>Dataset</th><th>Verdict</th></tr></thead><tbody>
-        {(exps.data ?? []).map((e) => <tr key={e.id} {...rowProps(load(async () => setOpen(await api(`/api/academy/experiments/${e.id}`))), `Open experiment ${e.kind}`)}><td>{fmt.time(e.created_at)}</td><td><b>{e.kind}</b><div className="hint">{e.hypothesis}</div></td><td className="mono">{e.dataset.symbol} {e.dataset.interval} · {e.dataset.bars} bars</td><td><Status v={e.verdict} /></td></tr>)}
+        {(exps.data ?? []).map((e) => <tr key={e.id} {...rowProps(load(() => openExperiment(e.id)), `Open experiment ${experimentName(e.kind)}`)}><td>{fmt.time(e.created_at)}</td><td><b>{experimentName(e.kind)}</b><div className="hint">{e.hypothesis}</div></td><td className="mono">{e.dataset.symbol} {e.dataset.interval} · {e.dataset.bars} bars</td><td><Status v={e.verdict} /></td></tr>)}
       </tbody></table></div>
       {exps.data && !exps.data.length && <Empty>No experiments yet.</Empty>}
     </Card>
     <Card title="90-day paper experiment"><div className="kv"><span>Status</span><span>{paper.data ? <Status v={paper.data.status} /> : '—'}</span><span>Days elapsed</span><span>{paper.data?.daysElapsed ?? '—'} / 90</span><span>Closed paper trades</span><span>{paper.data?.closedTrades ?? '—'}</span><span>Expectancy (R)</span><span>{fmt.num(paper.data?.expectancyR)}</span></div><div className="hint">{paper.data?.note}</div></Card>
-    {open && <Modal title={`${open.kind} · ${open.dataset.symbol} ${open.dataset.interval}`} onClose={() => setOpen(null)}>
-      <div className="row"><Status v={open.verdict} /><Badge v={`integrity ${open.integrity}`} tone={open.integrity === 'VERIFIED' ? 'b-good' : 'b-bad'} /></div>
-      <p><b>Hypothesis:</b> {open.hypothesis}</p>
-      <h4>Limitations</h4><ul>{open.limitations.map((l: string, i: number) => <li key={i}>{l}</li>)}</ul>
-      <h4>Reproduce</h4><pre className="mono" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(open.reproduce, null, 2)}</pre>
-      <h4>Results</h4><pre className="mono" style={{ whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' }}>{JSON.stringify(open.results, null, 2)}</pre>
+    {open && <Modal title={`${experimentName(open.kind)} · ${open.dataset.symbol} ${open.dataset.interval}`} onClose={() => setOpen(null)}>
+      {open.integrity === 'VERIFIED' ? <>
+        <div className="row"><Status v={open.verdict} /><Badge v="integrity VERIFIED" tone="b-good" /></div>
+        <p>{open.hypothesis}</p>
+        <h4>Results</h4>
+        {open.kind === 'strategy_comparison'
+          ? <StrategyComparison dataset={open.dataset} results={open.results} openExperiment={openExperiment} />
+          : <pre className="mono" style={{ whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' }}>{JSON.stringify(open.results, null, 2)}</pre>}
+        <h4>Limitations</h4><ul>{open.limitations.map((limitation, i) => <li key={i}>{limitation}</li>)}</ul>
+        <h4>Reproduce</h4><pre className="mono" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(open.reproduce, null, 2)}</pre>
+      </> : <Empty>Saved experiment failed the integrity check.</Empty>}
     </Modal>}
   </div>;
 }
