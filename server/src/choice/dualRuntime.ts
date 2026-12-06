@@ -3,6 +3,7 @@ import { sampleFuturesMarketTruth, type FuturesTruthObservation } from '../provi
 import { market } from '../market/store.js';
 import { projectOrderFlowEvidence, type OrderFlowEvidence } from '../market/orderFlowEvidence.js';
 import { isDbOpen } from '../db/db.js';
+import { INTERVAL_MS } from '../market/types.js';
 import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
   type FastRouteObservation, type FastSwapObservation, type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
 import { fetchFuturesResearchSnapshot, futuresResearchInstrumentId, FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
@@ -69,7 +70,11 @@ function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol,
     item && item.localAt <= now && now - item.localAt <= FUTURES_CONTEXT_MAX_AGE_MS ? item : null;
   const directionForecasts = Object.fromEntries(Object.entries(result.directionForecasts)
     .filter(([, forecast]) => !stale && forecast.targetAt > now));
-  return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, marketContext: {
+  // A forecast whose first path bar has closed is no longer prospective; show it as withdrawn rather than current.
+  const adaptiveEvidence = Object.fromEntries(Object.entries(result.adaptiveEvidence ?? {}).map(([interval, evidence]) => [interval, {
+    ...evidence, firstTouch: !stale && evidence.firstTouch && now < evidence.firstTouch.referenceAt + INTERVAL_MS[evidence.firstTouch.timeframe]
+      ? evidence.firstTouch : null }]));
+  return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, adaptiveEvidence, marketContext: {
     funding: freshContext(result.marketContext.funding), openInterest: freshContext(result.marketContext.openInterest),
   } } };
 }

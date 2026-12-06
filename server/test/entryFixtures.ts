@@ -33,7 +33,7 @@ export function seedFixtureEntryEvidence(report: DecisionReport) {
     vetoes: [], challenge: [], missing_inputs: [], coordinator_version: 'synthetic-fixture',
   };
   if (old) run('DELETE FROM consensus_records WHERE id=?', consensusId);
-  const commitReceipt = commitConsensus(summary, packets);
+  const commitReceipt = commitFixtureConsensus(summary, packets);
   const proof = committedConsensus(consensusId, Date.now(), commitReceipt);
   if (!proof) throw new Error('synthetic consensus fixture did not commit');
   report.consensus = { ...report.consensus, id: consensusId, evidenceHash: proof.hash, commitReceipt };
@@ -44,6 +44,26 @@ export function seedFixtureEntryEvidence(report: DecisionReport) {
     report.id, report.candidateId, report.instrumentId, report.market, report.direction ?? 'LONG', report.strategy.id, report.decision,
     report.opportunity?.score ?? null, report.risk?.decision ?? null, consensusId, Date.parse(report.createdAt), J(report));
   return report;
+}
+
+const FIXTURE_COMMIT_ATTEMPTS = 3;
+
+/**
+ * The real commit refuses evidence whose synchronous SQLite commit exceeds its 250 ms budget, and that
+ * budget stays untouched. A file-backed test database on a slow CI disk can exceed it on the first fsync.
+ * The fixture is only supplying setup evidence, so it removes the unusable row and retries, but only for
+ * the budget error. Every other failure still fails the test. Tests of the budget itself do not use this fixture.
+ */
+export function commitFixtureConsensus(summary: ConsensusRecord, packets: EvidencePacket[]) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return commitConsensus(summary, packets);
+    } catch (error) {
+      const overBudget = error instanceof Error && error.cause instanceof Error && error.cause.message === 'QCI_COMMIT_BUDGET_EXCEEDED';
+      if (!overBudget || attempt >= FIXTURE_COMMIT_ATTEMPTS) throw error;
+      run('DELETE FROM consensus_records WHERE id=?', summary.consensus_id);
+    }
+  }
 }
 
 /** Explicit fixture adapters, never imported by runtime. */
