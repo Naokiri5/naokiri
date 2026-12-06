@@ -110,6 +110,11 @@ explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build
 - Exactly one authoritative financial writer at any time. No PG financial writes on the runtime path
   until the single-writer switch, paired replay tests and owner approval exist.
 
+**BrainOS web research skill:** `AGENTS.md` and `CLAUDE.md` load the same
+[repository skill](../../.claude/skills/brainos-web-research/SKILL.md) for each coding task. Firecrawl supports
+public-source digests. Browser Use supports requested public-site extraction. Both workflows produce research evidence
+and use approved tools when the task needs live web data.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
