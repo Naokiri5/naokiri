@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
+import { readDecisionFreshness } from '../dashboardObservations';
 import { Badge, Card, Chg, Empty, ErrorLine, Page, Tabs, useSort, Action, Freshness, Modal } from '../ui';
 import { StepUp } from './Trading';
 
@@ -44,11 +45,27 @@ export function DecisionTable({ rows }: { rows: any[] }) {
 }
 
 export function DecisionPage() {
-  const { id } = useParams(); const { data, error } = useApi(`/api/decisions/${id}`);
-  return <Page title="Decision record" sub="Part 8.3 trade explanation · Part 16.10 opportunity report · Part 29.6 consensus record"><ErrorLine e={error} />{data && <DecisionView report={data.report} consensus={data.consensus} />}</Page>;
+  const { id } = useParams();
+  const { data, error, requestedAt } = useApi(id ? `/api/decisions/${encodeURIComponent(id)}` : null, { isolatePath: true });
+  const report = !error && data?.report?.id === id ? data?.report : null;
+  const invalid = requestedAt !== null && !report;
+  return <Page title="Decision record" sub="Part 8.3 trade explanation · Part 16.10 opportunity report · Part 29.6 consensus record">
+    <ErrorLine e={error ?? (invalid ? 'Decision evidence unavailable.' : null)} />
+    {report && <DecisionView report={report} consensus={data.consensus} />}
+  </Page>;
 }
 export function DecisionView({ report: r, consensus }: { report: any; consensus?: any }) {
   const [tab, setTab] = useState('Explanation');
+  const rows = (value: unknown) => Array.isArray(value) && value.every(row => row !== null && typeof row === 'object');
+  const lines = (value: unknown) => Array.isArray(value) && value.every(line => typeof line === 'string');
+  if (!r || ![r.asset, r.decision, r.direction, r.strategy?.id, r.strategy?.version, r.consensus?.state, r.createdAt,
+    r.regime, r.disclaimer, r.market, r.venue, r.finalDecision, r.reason, r.entryCondition, r.invalidation].every(value => typeof value === 'string') ||
+    !r.expectedCosts || !rows(r.takeProfit) || !rows(r.opportunity?.factors) || !rows(r.steps) || !rows(r.indicators) ||
+    !lines(r.supportingEvidence) || !lines(r.opposingEvidence) || !lines(r.riskAssessment) || !lines(r.missingInformation)) {
+    return <Empty>Decision evidence unavailable.</Empty>;
+  }
+  const freshness = readDecisionFreshness(r.dataFreshness);
+  const duration = (ms: number | null) => ms === null ? 'unavailable' : ms === 0 ? '0s' : ms < 1000 ? '<1s' : `${fmt.num(ms / 1000, 0)}s`;
   return <div className="col" style={{ gap: 14 }}>
     <div className="row"><h2 style={{ fontSize: 18 }}>{r.asset}</h2><Badge v={r.decision} /><Badge v={r.direction} tone={r.direction === 'LONG' ? 'b-good' : 'b-neutral'} /><Badge v={r.consensus.state} /><span className="muted">{r.strategy.id} v{r.strategy.version} · {r.regime} · {fmt.time(r.createdAt)}</span></div>
     <div className="banner info" style={{ marginBottom: 0 }}>{r.disclaimer}</div>
@@ -61,7 +78,7 @@ export function DecisionView({ report: r, consensus }: { report: any; consensus?
         <span>Take-profit</span><span className="mono">{r.takeProfit.map((t: any) => `${fmt.px(t.price)} (${t.r}R, ${t.fraction * 100}%)`).join(' · ')}</span>
         <span>Position size</span><span className="mono">{r.positionSize ? `${r.positionSize.qty} ≈ ${fmt.usd(r.positionSize.notional)} · max loss ${fmt.usd(r.positionSize.plannedMaxLoss)}` : 'not sized (not eligible for execution)'}</span>
         <span>Expected costs</span><span className="mono">fees {fmt.usd(r.expectedCosts.feesUsd)} · spread {fmt.num(r.expectedCosts.spreadBps, 1)}bps · slippage {fmt.num(r.expectedCosts.slippageBps, 1)}bps · {r.expectedCosts.costR ?? '—'}R · funding {r.expectedCosts.funding}</span>
-        <span>Data freshness</span><span><Badge v={r.dataFreshness.status} /> quote {fmt.num((r.dataFreshness.quoteAgeMs ?? 0) / 1000, 0)}s · book {fmt.num((r.dataFreshness.bookAgeMs ?? 0) / 1000, 0)}s</span>
+        <span>Data freshness at decision</span><span><Badge v={freshness.status ?? 'Unavailable'} /> quote {duration(freshness.quoteAgeMs)} · book {duration(freshness.bookAgeMs)}</span>
         <span>Opportunity score</span><span className="mono">{r.opportunity.score} <span className="faint">({r.opportunity.version})</span></span>
       </div></Card>
       <div className="col" style={{ gap: 14 }}>

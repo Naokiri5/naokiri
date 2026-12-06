@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { fmt, useApi } from '../api';
+import { observationCount, readPaperAccountObservation } from '../dashboardObservations';
 import { Badge, Card, Chg, Empty, ErrorLine, Page, Stat, Freshness, Meter } from '../ui';
 import { DecisionTable } from './Intel';
 
@@ -16,9 +17,15 @@ const pnlTone = (x: number | null | undefined) => (x == null || x === 0 ? undefi
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 export function Overview() {
-  const { data, error, loading, reload } = useApi('/api/overview', { topics: ['scan', 'decision', 'order', 'position', 'notification', 'risk', 'mode'], every: 30_000 });
-  const a = data?.account; const b = data?.breadth; const r = data?.risk; const p = data?.pipeline; const perf = data?.performance;
-  const funded = !!a?.deposits;
+  const { data: snapshot, error, loading, reload } = useApi('/api/overview', { topics: ['scan', 'decision', 'order', 'position', 'notification', 'risk', 'mode'], every: 30_000 });
+  const data = error ? null : snapshot;
+  const a = readPaperAccountObservation(data?.account);
+  const b = data?.breadth; const r = data?.risk; const p = data?.pipeline; const perf = data?.performance;
+  const funding = a?.deposits == null ? 'Funding status unavailable'
+    : a.deposits === 0 ? <Link to="/bot">No net paper allocation</Link> : `Net allocation ${fmt.usd(a.deposits)}`;
+  const marks = a?.marksMissing == null ? 'Position marks unavailable'
+    : a.marksMissing > 0 ? <span className="warn">Marks missing for {a.marksMissing} instrument(s)</span>
+    : a.openCount === 0 ? 'No open positions to mark' : 'Executable book marks reported';
   return <Page title="Overview" sub="Paper account, market intelligence, risk state and live activity — all from MIA's authoritative backend state."
     right={<><Freshness at={data?.asOf} />{r && <Badge v={r.mode} tone={r.emergency ? 'b-bad' : r.pausedNewOrders ? 'b-warn' : 'b-violet'} />}<button className="sm" onClick={reload} disabled={loading}>Refresh</button></>}>
     <ErrorLine e={error} />
@@ -28,12 +35,14 @@ export function Overview() {
 
     <div className="sec-title">Paper account</div>
     <div className="grid g6">
-      <Stat k="Equity" v={fmt.usd(a?.equity)} s={funded ? `deposits ${fmt.usd(a.deposits)}` : <Link to="/bot">not funded — Bot Account</Link>} />
-      <Stat k="Available cash" v={fmt.usd(a?.cash)} s={a ? `positions ${fmt.usd(a.positionsValue)}` : ''} />
-      <Stat k="Open positions" v={a ? `${a.openCount}${r?.limits.positions.limit != null ? ` / ${r.limits.positions.limit}` : ''}` : '—'} s={a ? `open risk ${fmt.num(a.openRiskPct, 2)}%` : ''} />
-      <Stat k="Unrealized P&L" v={fmt.usd(a?.unrealizedPnl)} tone={pnlTone(a?.unrealizedPnl)} s={a?.marksMissing?.length ? <span className="warn">marks missing: {a.marksMissing.length}</span> : 'marked to fresh quotes'} />
+      <Stat k="Equity" v={fmt.usd(a?.equity)} s={funding} />
+      <Stat k="Available cash" v={fmt.usd(a?.cash)} s={a?.positionsValue == null ? undefined : `Positions ${fmt.usd(a.positionsValue)}`} />
+      <Stat k="Open positions" v={a?.openCount == null ? '—' : `${a.openCount}${r?.limits?.positions?.limit != null ? ` / ${r.limits.positions.limit}` : ''}`}
+        s={a?.openRiskPct == null ? undefined : `Open risk ${fmt.num(a.openRiskPct, 2)}%`} />
+      <Stat k="Unrealized P&L" v={fmt.usd(a?.unrealizedPnl)} tone={pnlTone(a?.unrealizedPnl)} s={marks} />
       <Stat k="Realized P&L" v={fmt.usd(perf?.realizedPnl)} tone={pnlTone(perf?.realizedPnl)} s={perf ? `${perf.closedTrades} closed · today ${fmt.usd(a?.realizedToday)} · fees ${fmt.usd(perf.feesPaid)}` : ''} />
-      <Stat k="Today / week" v={fmt.pct(a?.dailyPnlPct)} tone={pnlTone(a?.dailyPnlPct)} s={a ? `week ${fmt.pct(a.weeklyPnlPct)} · drawdown ${fmt.num(a.drawdownPct, 2)}%` : ''} />
+      <Stat k="Today / week" v={fmt.pct(a?.dailyPnlPct)} tone={pnlTone(a?.dailyPnlPct)}
+        s={a?.weeklyPnlPct == null || a.drawdownPct == null ? undefined : `Week ${fmt.pct(a.weeklyPnlPct)} · drawdown ${fmt.num(a.drawdownPct, 2)}%`} />
     </div>
 
     <div className="sec-title">Market intelligence</div>
@@ -58,7 +67,7 @@ export function Overview() {
         </Card>
       </div>
       <div className="col" style={{ gap: 14 }}>
-        <RiskCard r={r} />
+        <RiskCard r={r} marksAvailable={a?.marksMissing === 0} />
         <DataHealth p={p} />
         <Card title="Trader Joe daily briefing" right={<Link to="/joe">Ask Joe →</Link>}><pre style={{ fontFamily: 'var(--sans)', fontSize: 13, whiteSpace: 'pre-wrap', margin: 0 }}>{data?.briefing ?? '…'}</pre></Card>
         <Card title="Critical alerts" right={<Link to="/notifications">All →</Link>} flush>
@@ -70,7 +79,20 @@ export function Overview() {
   </Page>;
 }
 
-function RiskCard({ r }: { r: any }) {
+function RiskUsage({ label, usage, positions = false }: {
+  label: string; usage?: { used?: number; limit?: number | null } | null; positions?: boolean;
+}) {
+  const used = usage?.used;
+  const limit = usage?.limit;
+  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 ||
+    (limit != null && (!Number.isFinite(limit) || limit < 0)) ||
+    (positions && (observationCount(used) === null || (limit != null && observationCount(limit) === null)))) {
+    return <div className="hint">{label} unavailable</div>;
+  }
+  return <Meter label={label} value={used} limit={limit} unit={positions ? '' : '%'} dp={positions ? 0 : 2} />;
+}
+
+function RiskCard({ r, marksAvailable }: { r: any; marksAvailable: boolean }) {
   if (!r) return <Card title="Risk monitor"><Empty>Loading…</Empty></Card>;
   const l = r.limits;
   return <Card title="Risk monitor" right={<Link to="/risk">Risk Center →</Link>}>
@@ -82,11 +104,13 @@ function RiskCard({ r }: { r: any }) {
       <span>Live execution</span><span className="muted">{r.gates}</span>
     </div>
     {r.policy ? <div className="col" style={{ gap: 8 }}>
-      <Meter label="Daily loss" value={l.dailyLossPct.used} limit={l.dailyLossPct.limit} />
-      <Meter label="Weekly loss" value={l.weeklyLossPct.used} limit={l.weeklyLossPct.limit} />
-      <Meter label="Drawdown (halt)" value={l.drawdownPct.used} limit={l.drawdownPct.limit} />
-      <Meter label="Open risk" value={l.openRiskPct.used} limit={l.openRiskPct.limit} />
-      <Meter label="Positions" value={l.positions.used} limit={l.positions.limit} unit="" dp={0} />
+      {marksAvailable ? <>
+        <RiskUsage label="Daily loss" usage={l?.dailyLossPct} />
+        <RiskUsage label="Weekly loss" usage={l?.weeklyLossPct} />
+        <RiskUsage label="Drawdown (halt)" usage={l?.drawdownPct} />
+        <RiskUsage label="Open risk" usage={l?.openRiskPct} />
+      </> : <div className="hint">Mark-derived risk readings unavailable.</div>}
+      <RiskUsage label="Positions" usage={l?.positions} positions />
     </div> : <div className="hint">Limits appear once a risk policy is accepted.</div>}
   </Card>;
 }

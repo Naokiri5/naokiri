@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
+import { observationCount, readControlObservation, readDitasPaperPerformance } from '../dashboardObservations';
 import { Action, Badge, Card, Empty, ErrorLine, Modal, Page, Stat, Tabs } from '../ui';
 import { StepUp } from './Trading';
 
 const tabs = ['Overview', 'Decision ledger', 'Decision Twin', 'Strategy passports', 'Calibration', 'Execution quality', 'Intelligence evaluation', 'Foundation coverage'];
-const count = (v: unknown) => Array.isArray(v) ? v.length : typeof v === 'number' ? v : 0;
 function forecastCohortLabel(key: string) {
   try {
     const [target, instrument, model, horizon, deadband, lead] = JSON.parse(key);
@@ -32,33 +32,39 @@ export function Ditas() {
     catch (e: any) { setDetailError(e.message); }
     finally { setOpening(null); }
   };
-  const counts = data?.counts;
+  const counts = error ? null : data?.counts;
+  const actual = error ? null : readDitasPaperPerformance(data?.actual);
+  const controls = error ? null : readControlObservation(data?.controls);
+  const controlStatus = !controls ? 'Controls unavailable' : controls.emergency ? 'EMERGENCY'
+    : controls.pausedNewOrders ? 'PAUSED' : 'Pause and emergency off';
+  const forecastCount = observationCount(counts?.forecasts);
   const reportedCalibration = data?.calibration;
   const pendingCalibration = (reportedCalibration?.cohort ?? '') !== cohort;
   const calibration = pendingCalibration ? undefined : reportedCalibration;
   const direction = calibration?.sourceVerified?.direction;
   const calibrationStatus = pendingCalibration ? (error && !loading ? 'UNAVAILABLE' : 'LOADING') : calibration?.status ?? 'UNCALIBRATED';
   return <Page title="DITAS · Decision intelligence" sub="Inspect the evidence behind decisions, strategy health and hypothetical alternatives. Every result is tied to stored records."
-    right={<><Badge v={data?.controls?.mode ?? 'OBSERVE'} /><Link className="pill" to="/risk">Risk & emergency controls</Link><button className="sm" onClick={() => { reload(); setRefreshKey((k) => k + 1); }} disabled={loading}>Refresh</button></>}>
+    right={<><Badge v={controls?.mode ?? 'Mode unavailable'} /><Link className="pill" to="/risk">Risk & emergency controls</Link><button className="sm" onClick={() => { reload(); setRefreshKey((k) => k + 1); }} disabled={loading}>Refresh</button></>}>
     <ErrorLine e={error} /><ErrorLine e={detailError} />
     <div className="banner info">Research and paper trading. Decision Twin results are hypothetical simulations; rule strength and specialist agreement are not calibrated win probabilities. Live execution remains locked.</div>
     <div className="grid g4" style={{ marginBottom: 14 }}>
-      <Stat k="Decision events" v={counts?.events ?? '—'} s="Append-only decision history" />
-      <Stat k="Market snapshots" v={counts?.snapshots ?? '—'} s="Evidence available at the decision time" />
-      <Stat k="Decision Twin runs" v={counts?.twins ?? '—'} s="Hypothetical; separate from paper fills" />
-      <Stat k="Forecast outcomes" v={counts?.outcomes ?? '—'} s={`${counts?.forecasts ?? 0} probability forecasts recorded`} />
+      <Stat k="Decision events" v={observationCount(counts?.events) ?? '—'} s="Append-only decision history" />
+      <Stat k="Market snapshots" v={observationCount(counts?.snapshots) ?? '—'} s="Evidence available at the decision time" />
+      <Stat k="Decision Twin runs" v={observationCount(counts?.twins) ?? '—'} s="Hypothetical; separate from paper fills" />
+      <Stat k="Forecast outcomes" v={observationCount(counts?.outcomes) ?? '—'} s={forecastCount === null ? 'Forecast count unavailable' : `${forecastCount} probability forecasts recorded`} />
     </div>
     <Tabs tabs={tabs} value={tab} onChange={setTab} />
     {!data && !error && <Empty>Loading DITAS records…</Empty>}
     {data && tab === 'Overview' && <div className="col" style={{ gap: 14 }}>
       <div className="grid g2">
-        <Card title="Actual portfolio · PAPER" right={<Badge v="PAPER" tone="b-violet" />}>
-          <div className="kv"><span>Recorded orders</span><span>{count(data.actual?.orders)}</span><span>Recorded fills</span><span>{count(data.actual?.fills)}</span><span>Closed positions</span><span>{count(data.actual?.closedPositions)}</span><span>Realized PnL</span><span>{fmt.usd(data.actual?.realizedPnl)}</span><span>Fees</span><span>{fmt.usd(data.actual?.fees)}</span></div>
+        <Card title="Actual portfolio · PAPER" right={actual && <Badge v="PAPER" tone="b-violet" />}>
+          {actual ? <div className="kv"><span>Recorded orders</span><span>{actual.orders}</span><span>Recorded fills</span><span>{actual.fills}</span><span>Closed positions</span><span>{actual.closedPositions}</span><span>Realized PnL</span><span>{fmt.usd(actual.realizedPnl)}</span><span>Fees</span><span>{fmt.usd(actual.fees)}</span></div>
+            : <Empty>Paper performance unavailable.</Empty>}
           <p className="hint">Paper execution records from the existing OMS and portfolio ledger. Simulated Decision Twin returns are excluded.</p>
           <Link to="/history">Inspect orders and fills</Link>
         </Card>
         <Card title="Calibration & operating state">
-          <div className="col"><div className="row"><Badge v={calibrationStatus} tone="b-warn" /><Badge v={data.controls?.emergency ? 'EMERGENCY' : data.controls?.pausedNewOrders ? 'PAUSED' : 'MONITORING'} /></div>
+          <div className="col"><div className="row"><Badge v={calibrationStatus} tone="b-warn" /><Badge v={controlStatus} /></div>
             <div className="hint">{calibration?.note ?? 'Probability forecasts require observed outcomes and sufficient samples. Evidence scores are not converted into probabilities.'}</div>
             <div className="row"><Link to="/risk">Risk Center</Link><Link to="/intelligence">Agent evidence</Link><Link to="/qhef">Performance</Link><Link to="/qa">Release gates</Link></div></div>
         </Card>
