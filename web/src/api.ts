@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createEventCoalescer, type EventCoalescer } from './runtime/photon/eventCoalescer';
 
 /** Auth mode is fetched from MIA's existing server-owned session endpoint. */
 export const authInfo: { mode: 'privy' | 'passphrase' } = { mode: 'privy' };
 
-export class ApiError extends Error { constructor(public status: number, msg: string, public retryAfterSeconds?: number) { super(msg); } }
+export class ApiError extends Error {
+  constructor(public status: number, msg: string, public retryAfterSeconds?: number, public code?: string) { super(msg); }
+}
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; cache?: RequestCache } = {}): Promise<T> {
   const res = await fetch(path, { method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'), headers: { 'content-type': 'application/json', 'x-mia-csrf': '1' }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin', signal: opts.signal, cache: opts.cache });
   const data = await res.json().catch(() => ({}));
@@ -12,7 +15,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   if (!res.ok) {
     const retryAfter = res.headers.get('retry-after');
     const retryAfterSeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined;
-    throw new ApiError(res.status, data.error ?? `HTTP ${res.status}`, retryAfterSeconds);
+    throw new ApiError(res.status, typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`,
+      retryAfterSeconds, typeof data?.code === 'string' ? data.code : undefined);
   }
   return data as T;
 }
@@ -40,40 +44,65 @@ export function connectStream() {
   es.addEventListener('resync', () => { streamState.lastEventAt = Date.now(); for (const t of TOPICS) handlers.forEach((h) => h(t, null)); });
 }
 export function disconnectStream() { es?.close(); es = null; streamState.connected = false; }
-export function useStream(fn: Handler) { const ref = useRef(fn); ref.current = fn; useEffect(() => { const h: Handler = (t, p) => ref.current(t, p); handlers.add(h); return () => { handlers.delete(h); }; }, []); }
+export function useStream(fn: Handler, enabled = true) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!enabled) return;
+    const handler: Handler = (topic, payload) => ref.current(topic, payload);
+    handlers.add(handler);
+    return () => { handlers.delete(handler); };
+  }, [enabled]);
+}
 
 /** A serial poll must recover from a stalled request rather than suppress all future refreshes. */
 const SERIAL_API_TIMEOUT_MS = 15_000;
 
-/** Fetch + auto-refresh on listed stream topics (debounced) and optional interval. */
+interface PendingRefresh {
+  done: Promise<void>;
+  explicit: boolean;
+  stream: EventCoalescer | null;
+}
+
+/** Fetch + auto-refresh on listed stream topics (bounded coalescing) and optional interval. */
 export function useApi<T = any>(path: string | null, opts: { topics?: string[]; every?: number; isolatePath?: boolean; nonOverlapping?: boolean } = {}) {
   const [data, setData] = useState<T | null>(null); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
   const [dataPath, setDataPath] = useState<string | null>(null); const [errorPath, setErrorPath] = useState<string | null>(null);
   /** Monotonic (performance.now()) time the newest successful request was SENT; conservative for freshness checks. */
   const [requestedAt, setRequestedAt] = useState<number | null>(null);
-  const timer = useRef<number | null>(null); const seq = useRef(0); const scope = useRef(0);
+  const coalescer = useRef<EventCoalescer | null>(null); const seq = useRef(0); const scope = useRef(0);
   const effectPath = useRef<{ path: string | null } | null>(null);
   const controllers = useRef(new Map<AbortController, number | null>());
-  const active = useRef<{ path: string; done: Promise<void>; followup?: Promise<void> } | null>(null);
-  const load = useCallback((trigger: 'auto' | 'manual'): Promise<void> => {
+  const active = useRef<{ path: string; done: Promise<void>; followup?: PendingRefresh } | null>(null);
+  const listenForRefresh = !!path && !!opts.topics?.length;
+  const load = useCallback((trigger: 'auto' | 'stream' | 'manual'): Promise<void> => {
     // A retained mutation callback must not restart a request after unmount or scope change.
     if (!effectPath.current || effectPath.current.path !== path) return Promise.resolve();
     if (!path) { setLoading(false); return Promise.resolve(); }
     const current = active.current;
     if (opts.nonOverlapping && current?.path === path) {
       if (trigger === 'auto') return current.done;
-      // Explicit refreshes (e.g. after a mutation) require a new response even if
-      // an older poll is in flight. Coalesce them into one trailing serial read.
+      // Invalidation or an explicit refresh needs a read started after the
+      // event. Share one trailing read while this request is in flight.
       if (!current.followup) {
         const source = scope.current;
-        current.followup = current.done.then(() => {
-          if (scope.current === source) return load('auto');
-        });
+        const followup: PendingRefresh = {
+          explicit: false,
+          stream: null,
+          done: current.done.then(() => {
+            if (scope.current === source &&
+                (followup.explicit || (followup.stream && followup.stream === coalescer.current))) return load('auto');
+          }),
+        };
+        current.followup = followup;
       }
-      return current.followup;
+      if (trigger === 'manual') current.followup.explicit = true;
+      else current.followup.stream = coalescer.current;
+      return current.followup.done;
     }
-    // Keep default latest-response-wins behavior for other consumers. Only the
-    // opt-in serial mode coalesces in-flight requests; all scopes abort on cleanup.
+    // A fresh request covers preceding stream events. Explicit refresh and
+    // polling retain their normal behavior on non-serial routes.
+    coalescer.current?.cancel();
     const controller = new AbortController();
     setLoading(true);
     const n = ++seq.current; const sent = performance.now();
@@ -111,20 +140,20 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
       }
       controllers.current.clear(); active.current = null;
       if (interval !== null) window.clearInterval(interval);
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
     };
   }, [load, opts.every, path]);
+  useEffect(() => {
+    if (!listenForRefresh) return;
+    const refresh = createEventCoalescer(() => void load('stream'));
+    coalescer.current = refresh;
+    return () => {
+      refresh.cancel();
+      coalescer.current = null;
+    };
+  }, [listenForRefresh, load]);
   useStream((topic) => {
-    if (!path || !opts.topics?.includes(topic)) return;
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      void load('auto');
-    }, 600);
-  });
+    if (effectPath.current?.path === path && opts.topics?.includes(topic)) coalescer.current?.signal();
+  }, listenForRefresh);
   return {
     data: opts.isolatePath && dataPath !== path ? null : data,
     error: opts.isolatePath && errorPath !== path ? null : error,

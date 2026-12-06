@@ -1,3 +1,5 @@
+import { workspaceAccessSchema } from '@mia/contracts/workspace-access';
+
 /**
  * Wallet Nexus V2 access contract (frontend-only display and routing logic).
  *
@@ -39,6 +41,19 @@ export function canAccess(auth: AuthState, runtime: RuntimeReadiness, capability
     case 'wallet:sign':
     case 'live:execute': return false;
   }
+}
+
+/** Admit the runtime workspace only with an explicit claim from the authenticated server reply. */
+export function hasRuntimeWorkspaceAccess(reply: {
+  authenticated?: boolean;
+  workspaceAccess?: unknown;
+  scope?: unknown;
+  readiness?: unknown;
+}): boolean {
+  // The legacy scope and readiness fields belong to the hosted identity response.
+  if (reply.authenticated !== true || reply.scope !== undefined || reply.readiness !== undefined) return false;
+  const access = workspaceAccessSchema.safeParse(reply.workspaceAccess);
+  return access.success && access.data.scope === 'runtime';
 }
 
 const RETURN_BASE = 'https://mia.invalid';

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { workspaceAccessSchema } from '@mia/contracts/workspace-access';
 import { handlePrivyWalletPreview, walletDeployment } from '../src/security/privyWalletPreview.js';
 
 const owner = 'did:privy:owner0000000001';
@@ -10,9 +11,26 @@ const production = {
 };
 const stub = (env: Record<string, string>) => { for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v); };
 const at = (origin: string) => walletDeployment(new URL(origin + '/api/auth/state'));
+const csrfHeaders = { origin: SITE, 'x-mia-csrf': '1' };
+
+function loginRequest(body: string | ReadableStream<Uint8Array>, signal?: AbortSignal) {
+  const init = { method: 'POST', headers: { ...csrfHeaders, 'content-type': 'application/json',
+    'x-vercel-forwarded-for': '192.0.2.15' }, body, signal, duplex: 'half' };
+  return new Request(SITE + '/api/auth/privy/login', init);
+}
+
+function heldBody() {
+  const cancel = vi.fn();
+  let controller: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) { controller = stream; stream.enqueue(new TextEncoder().encode('{')); },
+    cancel,
+  });
+  return { body, cancel, finish: () => { if (!cancel.mock.calls.length) controller.close(); } };
+}
 
 describe('wallet sign-in deployment selection', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
   it('serves production only on the exact canonical HTTPS origin with the production role and schema', () => {
     stub(production);
@@ -104,6 +122,30 @@ describe('wallet sign-in deployment selection', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it('reports an explicit wallet-only workspace for a verified hosted owner', async () => {
+    stub(production);
+    const sessions = {
+      sessionState: vi.fn().mockResolvedValue({ linked: true, expiresAt: Date.now() + 60_000,
+        remainingMs: 60_000, ownerId: owner, activeSessions: 1 }),
+      signIn: vi.fn(), logout: vi.fn(), revokeOtherSessions: vi.fn(),
+    };
+    const response = await handlePrivyWalletPreview(new Request(SITE + '/api/auth/state', {
+      headers: { cookie: 'mia_session=' + 'a'.repeat(64) },
+    }), async (_deployment, work) => work(sessions));
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('cache-control')).toContain('no-store');
+    const data = await response?.json();
+    expect(data).toMatchObject({ authenticated: true, scope: 'wallet-only',
+      readiness: { dashboardData: 'unavailable', paperExecution: 'locked', liveExecution: 'locked' } });
+    expect(workspaceAccessSchema.parse(data.workspaceAccess)).toEqual({
+      schemaVersion: 'mia.workspace-access.v1', scope: 'wallet-only', paperExecution: 'LOCKED', liveExecution: 'LOCKED',
+    });
+    sessions.sessionState.mockResolvedValue({ linked: true, expiresAt: null });
+    const signedOut = await handlePrivyWalletPreview(new Request(SITE + '/api/auth/state'),
+      async (_deployment, work) => work(sessions));
+    expect(await signedOut?.json()).not.toHaveProperty('workspaceAccess');
+  });
+
   it('requires same-origin CSRF before signing out other sessions', async () => {
     stub(production);
     const open = vi.fn();
@@ -114,5 +156,117 @@ describe('wallet sign-in deployment selection', () => {
     expect((await revoke({ origin: SITE }))?.status).toBe(403);
     expect(await handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others'), open as never)).toBeUndefined();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('accepts a complete sign-in and preserves the secure session response', async () => {
+    stub(production);
+    const proof = 'fixture-proof-'.repeat(4);
+    const session = 'a'.repeat(64);
+    const sessions = { sessionState: vi.fn(), signIn: vi.fn().mockResolvedValue(session), logout: vi.fn(), revokeOtherSessions: vi.fn() };
+    const response = await handlePrivyWalletPreview(loginRequest(JSON.stringify({ accessToken: proof })),
+      async (_deployment, work) => work(sessions));
+    expect(sessions.signIn).toHaveBeenCalledExactlyOnceWith(proof, '192.0.2.15');
+    expect(response?.status).toBe(200);
+    expect(await response?.json()).toEqual({ ok: true });
+    expect(response?.headers.get('set-cookie')).toBe(`mia_session=${session}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=43200`);
+    expect(response?.headers.get('cache-control')).toContain('no-store');
+    expect(response?.headers.get('x-mia-request-id')).toBeTruthy();
+  });
+
+  it('rejects an oversized sign-in body without waiting for stream cleanup', async () => {
+    stub(production);
+    vi.useFakeTimers();
+    let completeCleanup: () => void;
+    const cleanup = new Promise<void>(resolve => { completeCleanup = resolve; });
+    const cancel = vi.fn(() => cleanup);
+    const open = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ start(stream) { stream.enqueue(new Uint8Array(8193)); }, cancel });
+    let finished = false;
+    const reply = handlePrivyWalletPreview(loginRequest(body), open as never).then(response => {
+      finished = true;
+      return response;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(finished).toBe(true);
+      expect((await reply)?.status).toBe(413);
+      expect(open).not.toHaveBeenCalled();
+    } finally { completeCleanup!(); }
+  });
+
+  it('stops reading an incomplete sign-in at the total body deadline', async () => {
+    stub(production);
+    vi.useFakeTimers();
+    const input = heldBody();
+    const open = vi.fn();
+    const reply = handlePrivyWalletPreview(loginRequest(input.body), open as never);
+    try {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(input.cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(input.cancel).toHaveBeenCalledTimes(1);
+      expect((await reply)?.status).toBe(408);
+      expect(open).not.toHaveBeenCalled();
+    } finally { input.finish(); }
+  });
+
+  it('stops reading an aborted sign-in before opening the database', async () => {
+    stub(production);
+    const input = heldBody();
+    const abort = new AbortController();
+    const open = vi.fn();
+    const reply = handlePrivyWalletPreview(loginRequest(input.body, abort.signal), open as never);
+    try {
+      abort.abort();
+      expect(input.cancel).toHaveBeenCalledTimes(1);
+      expect((await reply)?.status).toBe(408);
+      expect(open).not.toHaveBeenCalled();
+    } finally { input.finish(); }
+  });
+
+  it('reports an interrupted sign-in when the source errors as the client aborts', async () => {
+    stub(production);
+    const abort = new AbortController();
+    const open = vi.fn();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller; } });
+    const reply = handlePrivyWalletPreview(loginRequest(body, abort.signal), open as never);
+    streamController.error(new Error('test source closed'));
+    abort.abort();
+    expect((await reply)?.status).toBe(408);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'mia_session=invalid'])('handles a missing or invalid mutation cookie without a database connection (%s)', async cookie => {
+    stub(production);
+    const open = vi.fn().mockRejectedValue(new Error('database unavailable'));
+    const headers: Record<string, string> = { ...csrfHeaders };
+    if (cookie !== undefined) headers.cookie = cookie;
+    const request = (path: string) => new Request(SITE + path, { method: 'POST', headers });
+    const revoke = await handlePrivyWalletPreview(request('/api/auth/sessions/revoke-others'), open as never);
+    expect(revoke?.status).toBe(401);
+    expect(await revoke?.json()).toEqual({ error: 'An active MIA owner session is required.' });
+    const logout = await handlePrivyWalletPreview(request('/api/auth/logout'), open as never);
+    expect(logout?.status).toBe(200);
+    expect(await logout?.json()).toEqual({ ok: true });
+    expect(logout?.headers.get('set-cookie')).toBe('mia_session=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0');
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('uses the session repository for revocation and logout with a well-formed cookie', async () => {
+    stub(production);
+    const token = 'b'.repeat(64);
+    const sessions = { sessionState: vi.fn(), signIn: vi.fn(), logout: vi.fn(), revokeOtherSessions: vi.fn().mockResolvedValue(1) };
+    const revoke = await handlePrivyWalletPreview(new Request(SITE + '/api/auth/sessions/revoke-others', {
+      method: 'POST', headers: { ...csrfHeaders, cookie: 'mia_session=' + token },
+    }), async (_deployment, work) => work(sessions));
+    expect(await revoke?.json()).toEqual({ ok: true, revoked: 1 });
+    expect(sessions.revokeOtherSessions).toHaveBeenCalledExactlyOnceWith(token);
+    const logout = await handlePrivyWalletPreview(new Request(SITE + '/api/auth/logout', {
+      method: 'POST', headers: { ...csrfHeaders, cookie: 'mia_session=' + token },
+    }), async (_deployment, work) => work(sessions));
+    expect(logout?.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(sessions.logout).toHaveBeenCalledExactlyOnceWith(token);
   });
 });

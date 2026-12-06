@@ -10,7 +10,7 @@ const production = {
   MIA_WALLET_DATABASE_URL: 'postgresql://mia_wallet_production:fixture-secret@ep-fixture.neon.tech/neondb',
 };
 const stub = (env: Record<string, string>) => { for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v); };
-const health = (open: unknown) => handlePrivyWalletPreview(new Request(SITE + '/api/auth/health'), open as never);
+const health = (open: unknown, site = SITE) => handlePrivyWalletPreview(new Request(site + '/api/auth/health'), open as never);
 
 describe('auth health tick', () => {
   beforeEach(() => _resetAuthHealthCache());
@@ -54,6 +54,17 @@ describe('auth health tick', () => {
     stub(production);
     const open = vi.fn(async (_c: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState: async () => ({}) }));
     await Promise.all([health(open), health(open), health(open)]);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('keeps health across canonical and inactive origins isolated (canonical first: %s)', async canonicalFirst => {
+    stub(production);
+    const open = vi.fn(async (_c: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState: async () => ({}) }));
+    for (const canonical of [canonicalFirst, !canonicalFirst]) {
+      const reply = await health(open, canonical ? SITE : 'https://fixture.vercel.app');
+      expect(reply?.status).toBe(canonical ? 200 : 503);
+      expect(await reply!.json()).toMatchObject({ status: canonical ? 'ok' : 'not_configured', checks: { database: canonical ? 'ok' : 'skipped' } });
+    }
     expect(open).toHaveBeenCalledTimes(1);
   });
 

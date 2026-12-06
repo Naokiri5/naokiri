@@ -17,6 +17,7 @@
     "test:live": "cross-env NODE_USE_ENV_PROXY=1 MIA_LIVE_TESTS=1 NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run test/live"
   },
   "dependencies": {
+    "@mia/contracts": "*",
     "@anthropic-ai/sdk": "^1.8.0",
     "@fastify/static": "^10.1.11",
     "fast-xml-parser": "^5.12.1",
