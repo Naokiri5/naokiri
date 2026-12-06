@@ -1,4 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { PaperSessionSnapshot } from '../web/src/paperSessionSnapshot';
 
 const sessionPath = '**/api/session/paper-spot';
@@ -25,13 +30,82 @@ function sessionFixture(session: PaperSessionSnapshot['session'], lifecycle: Pap
     authorization: { maxCapital: 1_000, minDurationHours: 1, maxDurationHours: 720 } };
 }
 
-async function openAuthorization(page: Page, session: Locator) {
+async function openAuthorization(page: Page, session: Locator, password = ownerPassphrase, capital = '100') {
   await session.getByRole('button', { name: 'Run Session' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Authorized capital (USD)').fill('100');
-  await dialog.getByLabel('Owner passphrase for step-up authentication').fill(ownerPassphrase);
+  await dialog.getByLabel('Authorized capital (USD)').fill(capital);
+  await dialog.getByLabel('Owner passphrase for step-up authentication').fill(password);
   return dialog.getByRole('button', { name: /Swipe to authorize: swipe right, or press Enter/ });
 }
+
+test('the owner runs, protects and closes PAPER using the real browser and backend', async ({ page, request }) => {
+  const directory = mkdtempSync(join(tmpdir(), 'mia-owner-paper-browser-'));
+  const password = 'isolated paper browser owner';
+  const runtime = fork(join(__dirname, 'owner-paper-runtime.mts'), [], {
+    execArgv: ['--import', 'tsx'],
+    env: { PATH: process.env.PATH, TZ: 'UTC', MIA_DATA_DIR: directory, MIA_OFFLINE: '1', MIA_AUTH_MODE: 'passphrase', MIA_LOG: 'warn' },
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const stopped = once(runtime, 'exit');
+  const reply = async (command?: 'enter' | 'protect') => {
+    const next = once(runtime, 'message', { signal: AbortSignal.timeout(15_000) });
+    if (command) runtime.send(command);
+    const [message] = await next;
+    expect(message.error).toBeUndefined();
+    return message;
+  };
+  try {
+    const { port } = await reply();
+    const origin = `http://127.0.0.1:${port}`;
+    expect((await request.get(`${origin}/api/session/paper-spot`)).status()).toBe(401);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${origin}/autopilot`);
+    await page.getByLabel('Passphrase', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+    const session = page.getByRole('region', { name: 'Trading session' });
+    const swipe = await openAuthorization(page, session, password, '5000');
+    const run = page.waitForResponse(`${origin}/api/session/paper-spot/run`);
+    await swipe.press('Enter');
+    expect(await (await run).json()).toEqual({ state: 'RUNNING' });
+    await expect(session.getByText('Paper session running', { exact: true })).toBeVisible();
+    const { snapshot: { session: opening } } = await (await page.request.get(`${origin}/api/session/paper-spot`)).json();
+    expect(opening).toMatchObject({ id: expect.any(String), openedVersion: expect.any(Number), fenceEpoch: expect.any(Number) });
+    const { positionId } = await reply('enter');
+    expect(typeof positionId).toBe('string');
+
+    const close = page.waitForResponse(`${origin}/api/session/paper-spot/close`);
+    await session.getByRole('button', { name: 'Close Session' }).click();
+    expect(await (await close).json()).toEqual({ state: 'CLOSING_DRAINING_ENTRIES' });
+    await expect(session.getByText('Paper session closing', { exact: true })).toBeVisible();
+    expect(await reply('protect')).toEqual({ protected: true });
+    await page.reload();
+    await expect(session.getByText('Paper session closed', { exact: true })).toBeVisible();
+    await expect(page.getByText('Session closed after reconciliation', { exact: true })).toBeVisible();
+
+    const chain = await page.request.get(`${origin}/api/ditas/trade-outcomes/${positionId}/chain`);
+    expect(chain.ok()).toBe(true);
+    const evidence = await chain.json();
+    expect(evidence).toMatchObject({
+      complete: true, position: { status: 'CLOSED', exitReason: 'STOP' },
+      session: { sessionId: opening.id, sessionVersion: opening.openedVersion, fencingEpoch: opening.fenceEpoch },
+      settledOutcome: { settlement: 'VERIFIED', hashVerified: true },
+    });
+    expect(evidence.orders).toEqual(expect.arrayContaining([
+      expect.objectContaining({ side: 'BUY', purpose: 'ENTRY', status: 'FILLED' }),
+      expect.objectContaining({ side: 'SELL', purpose: 'EXIT_STOP', status: 'FILLED' }),
+    ]));
+    expect(evidence.fills).toHaveLength(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.goto(`${origin}/ditas`);
+    await page.getByRole('tab', { name: 'Execution quality', exact: true }).click();
+    await expect(page.getByRole('row').filter({ hasText: /ETHUSDT.*EXIT_STOP.*FILLED/ })).toBeVisible();
+  } finally {
+    runtime.kill('SIGTERM');
+    await stopped;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('a lost Run response and uncertain Close use only a fresh PAPER read to reconcile or enable deliberate re-review', async ({ page }) => {
   await signIn(page);

@@ -131,6 +131,13 @@ An owner API regression exercises one real simulated authorization, duplicate Ru
 the existing protection lane completing reconciliation. The account activity feed retains its account scope.
 Candidate and outcome attribution to this session needs durable links for each event.
 
+**Dashboard observations and owner journey (Codex, #166 from `44bcddf`):** Overview,
+Decision and DITAS validate the existing account, freshness and control responses before
+displaying a value or status. A Chromium test uses the existing confirmed Run and Close paths
+against isolated Fastify and SQLite. Synthetic Binance inputs exercise the canonical OMS stop,
+reconciliation and DITAS settlement without injecting browser API responses. Auth integration
+with #158 and hosted run qualification remain release gates.
+
 **V22 unified recovery (Codex, #166 from `781aabe`, 2026-12-06 Asia/Manila):** the Atelier shell keeps
 its original Brand V4 art and four routes. Autopilot puts the existing versioned controls, protection
 verdict and recorded timeline first, with FAST and DEEP as research views. Joe and Autopilot use the
