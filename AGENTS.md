@@ -2,7 +2,7 @@
 
 [CLAUDE.md](CLAUDE.md) is the shared engineering guide for this repository. Read its trading and security invariants, then the applicable path-specific rules in [`.claude/rules`](.claude/rules).
 
-Read the [BrainOS web research skill](.claude/skills/brainos-web-research/SKILL.md) at the start of every coding task. It determines when current web evidence is useful and how to verify it.
+Read the [BrainOS web research skill](.claude/skills/brainos-web-research/SKILL.md) and [BrainOS quant reference skill](.claude/skills/brainos-quant-references/SKILL.md) at the start of every coding task. Use them to decide when external evidence can improve the existing implementation and how to verify it.
 
 Use [architecture](docs/ARCHITECTURE.md) and [security](docs/SECURITY.md) to find the owning modules. Verify the current behavior against the source and tests at the exact commit under review. For Guardian Shield work, start with the [security audit](docs/engineering/GUARDIAN_SHIELD_SECURITY_AUDIT.md).
 
