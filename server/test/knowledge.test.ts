@@ -9,7 +9,8 @@ import { chunkDocument } from '../src/knowledge/chunk.js';
 import { seedCatalog, catalog, importCatalog, uploadDocument, waitForIdle, listDocuments, documentDetail, reprocessDocument, updateDocumentMeta, libraryStats, processDocument } from '../src/knowledge/store.js';
 import { seedConcepts, conceptDetail, conflicts, addClaim, researchSpec, listConcepts, createConcept } from '../src/knowledge/concepts.js';
 import { search, ask, citation, ftsQuery, matchConcepts } from '../src/knowledge/search.js';
-import { embedder, claudeReasoner, fenceSafe } from '../src/knowledge/providers.js';
+import { embedder } from '../src/knowledge/providers.js';
+import { claudeReasoner, fenceSafe } from '../src/knowledge/claudeReasoner.js';
 import { config } from '../src/config.js';
 import { researchCandles, storeCandles, runExperiment, experimentDetail, ljungBox, acf, chiSquareSurvival, performanceMetrics } from '../src/knowledge/research.js';
 import { memoryOverview } from '../src/knowledge/memory.js';
@@ -17,6 +18,7 @@ import { strategyKnowledge, knowledgeForAssistant } from '../src/knowledge/integ
 import { PRIORITY_CATALOG, DISCIPLINES, CONCEPT_CARDS } from '../src/knowledge/taxonomy.js';
 import { evaluateRisk } from '../src/risk/gate.js';
 import { BACKTEST_MODEL_VERSION } from '../src/lab/backtest.js';
+import * as providerHttp from '../src/providers/http.js';
 
 // Synthetic study text written for these tests (no copyrighted material).
 const VOL_TEXT = `# Volatility Notes
@@ -292,6 +294,30 @@ describe('research laboratory', () => {
       expect(result.candles.map((bar) => bar.t)).toEqual([history[0].t, history[1].t]);
     } finally {
       clock.mockRestore();
+    }
+  });
+  it('attributes online research to the store alone until a nonempty provider history is accepted', async () => {
+    const history = synthCandles(2, { t0: Date.UTC(2026, 0, 1) });
+    const bar = history[0];
+    storeCandles('TESTUSDT', '1h', history);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(history[1].t);
+    const previousOffline = config.offline;
+    config.offline = false;
+    const fetch = vi.spyOn(providerHttp, 'fetchProvider')
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([[bar.t, bar.o, bar.h, bar.l, bar.c, bar.v, bar.t + 3_600_000 - 1, 0, 0, 0]]);
+    try {
+      for (let fallback = 0; fallback < 2; fallback++) {
+        const result = await researchCandles('TESTUSDT', '1h', 1);
+        expect(result.origin).toBe('STORE_ONLY');
+        expect(result.candles.map(({ t }) => t)).toEqual([bar.t]);
+      }
+      expect(await researchCandles('TESTUSDT', '1h', 1)).toMatchObject({ origin: 'PROVIDER+STORE' });
+    } finally {
+      config.offline = previousOffline;
+      clock.mockRestore();
+      fetch.mockRestore();
     }
   });
   it('statistics helpers match known values', () => {

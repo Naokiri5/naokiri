@@ -427,10 +427,9 @@ function researchLane() {
   }
   return runLane('research', async (lease) => {
     lanes.research.deferReason = null;
-    const startedAt = Date.now();
-    const { deep } = await runDualResearchPass(undefined, startedAt, () => stillLeader(lease));
-    if (!stillLeader(lease) || deep.successAt !== startedAt || !deep.result || storageBlocksEntries(storageStatus())) return;
-    for (const forecast of Object.values(deep.result.directionForecasts)) registerDirectionForecast(forecast, lease);
+    const { directionForecastCaptures } = await runDualResearchPass(undefined, undefined, () => stillLeader(lease));
+    if (!stillLeader(lease) || !directionForecastCaptures.length || storageBlocksEntries(storageStatus())) return;
+    for (const { forecast, inputLineage } of directionForecastCaptures) registerDirectionForecast(forecast, lease, inputLineage);
   });
 }
 

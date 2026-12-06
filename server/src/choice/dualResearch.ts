@@ -100,7 +100,7 @@ export interface DeepFuturesResearchResult {
  * Chart pattern evidence is NOT a profitable futures strategy or order authorization.
  * Never imports Risk, OMS, credentials or the financial ledger.
  */
-export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot): DeepFuturesResearchResult {
+export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot, capturedAt = snapshot.asOf): DeepFuturesResearchResult {
   if (snapshot.market !== 'CRYPTO_PERPETUAL_FUTURES' || snapshot.source !== 'binance-usdm-public-klines'
       || !Number.isSafeInteger(snapshot.asOf)) throw new Error('INVALID_FUTURES_SNAPSHOT_IDENTITY');
   const id = futuresResearchInstrumentId(snapshot.symbol);
@@ -112,7 +112,7 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
   const marketContext = snapshot.context ?? { funding: null, openInterest: null };
   const directionForecasts: DeepFuturesResearchResult['directionForecasts'] = {};
   for (const interval of ['15m', '1h', '4h'] as const) {
-    const forecast = buildDirectionForecast(id, interval, snapshot.candles[interval], snapshot.asOf);
+    const forecast = buildDirectionForecast(id, interval, snapshot.candles[interval], capturedAt, snapshot.asOf);
     if (forecast) directionForecasts[interval] = forecast;
   }
   const common = {

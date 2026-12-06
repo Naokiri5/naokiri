@@ -70,6 +70,14 @@ describe('PAPER soak bounded status telemetry', () => {
       sessionAgeAtObservationMs: null, verifiedClosedTradeCount: null, certified: false, liveAllowed: false });
   });
 
+  it('refuses a mandate that expires exactly at the earliest possible complete observation', () => {
+    const fence = start(336);
+    expect(paperSoakTelemetry(START)).toMatchObject({ status: 'MANDATE_TOO_SHORT', latestObservationAt: null,
+      targetObservationHours: 336, certified: false, liveAllowed: false });
+    expect(recordPaperSoakObservation(fence, engine)).toBe(false);
+    expect(all('SELECT id FROM audit_log WHERE action=?', PAPER_SOAK_ACTION)).toHaveLength(0);
+  });
+
   it('distinguishes stale and unhealthy samples from recent healthy observations', () => {
     const fence = start();
     expect(recordPaperSoakObservation(fence, engine)).toBe(true);

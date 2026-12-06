@@ -37,17 +37,25 @@ export async function researchCandles(symbol: string, interval: Interval, bars: 
   if (!/^[A-Z0-9]{5,20}$/.test(symbol)) throw new Error('invalid symbol');
   if (!INTERVALS.includes(interval)) throw new Error('interval must be 15m, 1h or 4h');
   const cutoff = Date.now();
+  let origin: 'PROVIDER+STORE' | 'STORE_ONLY' = 'STORE_ONLY';
   if (!config.offline) {
     try {
-      storeCandles(symbol, interval, await fetchHistory(symbol, interval, bars, cutoff));
-    } catch (e: any) {
-      if (!storedCandles(symbol, interval, 1, cutoff).length) throw new Error(`no stored history and provider failed: ${e.message}`);
+      const refreshed = await fetchHistory(symbol, interval, bars, cutoff);
+      if (refreshed.length) {
+        storeCandles(symbol, interval, refreshed);
+        origin = 'PROVIDER+STORE';
+      }
+    } catch (error) {
+      if (!storedCandles(symbol, interval, 1, cutoff).length) {
+        const detail = error instanceof Error ? error.message : 'unknown error';
+        throw new Error(`no stored history and provider failed: ${detail}`);
+      }
     }
   }
   const candles = storedCandles(symbol, interval, bars, cutoff);
   const gaps = candles.slice(1).filter((c, i) => c.t - candles[i].t !== INTERVAL_MS[interval]).length;
   if (gaps) throw new Error(`stored history for ${symbol} ${interval} has ${gaps} gap(s); refresh it before research`);
-  return { candles, origin: config.offline ? 'STORE_ONLY' : 'PROVIDER+STORE' };
+  return { candles, origin };
 }
 export function candleInventory() { return all('SELECT instrument, interval, COUNT(*) bars, MIN(t) first, MAX(t) last, MAX(fetched_at) fetched FROM research_candles GROUP BY instrument, interval ORDER BY instrument, interval'); }
 const dataHash = (c: Candle[]) => sha(c.map((x) => `${x.t},${x.o},${x.h},${x.l},${x.c},${x.v}`).join(';'));

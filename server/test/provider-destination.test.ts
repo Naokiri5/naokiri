@@ -59,6 +59,15 @@ describe('provider destination allowlist (SSRF guard)', () => {
     await expect(fetchProvider('telegram', 'https://evil.example/botSECRET123/sendMessage')).rejects.not.toThrow(/SECRET123/);
   });
 
+  it.each(['DISABLED', 'PENDING_CREDENTIALS'] as const)('does not fetch a %s adapter even with an allowed hostname', async status => {
+    const blocked = registerProvider({ id: `blocked-${status}`, name: 'blocked', sourceClass: 'cex', markets: ['crypto'],
+      license: 'fixture', realtime: 'REALTIME', requiresCredentials: true, hosts: ['api.example.invalid'], status });
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    await expect(fetchProvider(blocked.id, 'https://api.example.invalid/x')).rejects.toThrow(/disabled|credentials unavailable/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(blocked).toMatchObject({ status, errorCount: 0 });
+  });
+
   it('every provider that can fetch declares its hosts', () => {
     const fetching = ['binance', 'telegram'];
     for (const id of fetching) expect(providers().find((p) => p.id === id)?.hosts?.length, id).toBeGreaterThan(0);

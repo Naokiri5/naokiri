@@ -53,6 +53,25 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(all('SELECT * FROM brainos_sessions')).toEqual([]);
     failureGate.reset();
   });
+  it('serves sanitized process usage and the application cap only to the owner', async () => {
+    const url = '/api/connections';
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    const response = await app.inject({ url, headers: { cookie } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    const encoded = await app.inject({ url: '/%61pi/connections', headers: { cookie } });
+    expect(encoded.statusCode).toBe(200);
+    expect(encoded.headers['cache-control']).toBe('no-store');
+    const { providers, usage } = response.json();
+    expect(usage).toMatchObject({ scope: 'PROCESS', since: expect.any(Number),
+      anthropicDailyBudget: { scope: 'SHARED_SQLITE_DATABASE' } });
+    expect(usage.providers.map((row: { id: string }) => row.id)).toEqual(providers.map((row: { id: string }) => row.id));
+    expect(usage.providers.find((row: { id: string }) => row.id === 'anthropic')).toEqual({
+      id: 'anthropic', dispatchedRequests: 0, tokenReportedResponses: 0, reportedInputTokens: null, reportedOutputTokens: null,
+    });
+    expect((await app.inject({ url: '/api/joe', headers: { cookie } })).json().llm).toBe(false);
+    expect((await app.inject({ url: '/api/settings', headers: { cookie } })).json().joe.llm).toBe(false);
+  });
   it('requires an authenticated cookie for sampled PAPER soak telemetry and never grants execution authority', async () => {
     const url = '/api/session/paper-soak';
     expect((await app.inject({ url })).statusCode).toBe(401);

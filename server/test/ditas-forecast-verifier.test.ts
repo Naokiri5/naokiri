@@ -61,7 +61,7 @@ describe('canonical DITAS source forecast settlement',()=>{
     expect(ethOutcome.outcome).toBe(0);
     expect(JSON.parse(ethOutcome.payload)).toMatchObject({ realizedClass: 'SIDEWAYS' });
     closeDb(); openDb(file);
-    const report = sourceVerifiedCalibration(btc.cohort);
+    const report = await sourceVerifiedCalibration(btc.cohort);
     expect(report).toMatchObject({ sample: 1, binaryProjection: 'BULLISH', direction: { sample: 1 } });
     expect(report.direction?.brierScore).toBeCloseTo((50 ** 2 + 49 ** 2 + 1) / 51 ** 2);
     expect(report.direction?.logLoss).toBeCloseTo(Math.log(51));
@@ -89,7 +89,7 @@ describe('canonical DITAS source forecast settlement',()=>{
     expect(await verifyDueForecasts(lease)).toMatchObject({settled:1});
     expect(String(fetch.mock.calls.length)).toBe('1');
     closeDb();openDb(file);
-    expect(sourceVerifiedCalibration(f.cohort)).toMatchObject({sample:1,brierScore:.0625,tradingAuthority:false});
+    expect(await sourceVerifiedCalibration(f.cohort)).toMatchObject({sample:1,brierScore:.0625,tradingAuthority:false});
     expect(await verifyDueForecasts(lease)).toMatchObject({settled:0});
     expect(get('SELECT COUNT(*) n FROM ditas_outcomes')).toMatchObject({n:1});
     for(const table of ['orders','fills','positions','ledger_entries']) expect(all('SELECT * FROM '+table)).toHaveLength(0);
@@ -101,7 +101,7 @@ describe('canonical DITAS source forecast settlement',()=>{
     expect(await verifyDueForecasts(lease)).toMatchObject({settled:0,deferred:1});
     addOutcome(f.id,90,target,'owner fixture');
     expect(await verifyDueForecasts(lease)).toMatchObject({settled:0});
-    expect(sourceVerifiedCalibration(f.cohort).sample).toBe(0);
+    expect((await sourceVerifiedCalibration(f.cohort)).sample).toBe(0);
   });
   it('rejects settlement after lease takeover during network I/O',async()=>{
     forecast('fence');vi.setSystemTime(target+3000);
