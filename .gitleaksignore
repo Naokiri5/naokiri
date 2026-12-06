@@ -1,0 +1,4 @@
+# Reviewed false positive in immutable development history: public Solana USDC mint
+# (also present in the canonical knownQuotes set and existing quote/RPC tests).
+# This fingerprint is only the exact public-address test fixture in fb68489.
+fb68489d8ce58d2a9901081710f48ea269b45a0d:server/test/fast-bundle-rehearsal.test.ts:generic-api-key:8

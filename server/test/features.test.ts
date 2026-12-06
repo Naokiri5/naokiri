@@ -11,6 +11,15 @@ describe('FeatureEngine (incremental, Part 33.5)', () => {
     expect(b.last).toEqual(a.last);
     expect(b.candles.length).toBe(a.candles.length);
   });
+  it('quarantines malformed bars without advancing state and accepts a corrected replay', () => {
+    const cs = synthCandles(260), engine = new FeatureEngine(), reference = new FeatureEngine();
+    engine.ingest(cs.slice(0, 250)); const prior = engine.last, lastT = engine.lastT;
+    expect(engine.ingest([{ ...cs[250], c: NaN }, cs[251]])).toBe(0);
+    expect(engine.last).toEqual(prior); expect(engine.lastT).toBe(lastT);
+    expect(engine.ingest(cs.slice(250))).toBe(10);
+    reference.ingest(cs);
+    expect(engine.last).toEqual(reference.last);
+  });
   it('ignores duplicates and out-of-order older candles', () => {
     const cs = synthCandles(100); const e = new FeatureEngine();
     expect(e.ingest(cs)).toBe(100);

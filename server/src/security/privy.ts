@@ -16,28 +16,16 @@
  * Verification key: MIA_PRIVY_VERIFICATION_KEY (the PEM public key from the Privy dashboard) is preferred; otherwise
  * the app's public JWKS is fetched from auth.privy.io. Neither is a secret. No Privy app secret is needed or used.
  */
-import { createLocalJWKSet, createRemoteJWKSet, errors, exportJWK, importSPKI, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey } from 'jose';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { failureGate } from '../core/ratelimit.js';
-import { AuthError, createSession, revokeAllSessions } from '../api/auth.js';
+import { createSession, revokeAllSessions } from '../api/auth.js';
+import { AuthError } from './authSession.js';
+import { isPrivyUserId, privyAppId, privyEnabled, verifyPrivyAccessToken, type PrivyLink } from './privyToken.js';
 import { tx } from '../db/db.js';
 
-/** Privy app ids are exactly 25 characters (the React SDK refuses anything else). */
-const APP_ID_RE = /^[A-Za-z0-9]{25}$/;
-const DID_RE = /^did:privy:[A-Za-z0-9_-]{8,128}$/;
-const ISSUER = 'privy.io';
-
-export function privyAppId(): string | null {
-  const v = process.env.MIA_PRIVY_APP_ID?.trim();
-  return v && APP_ID_RE.test(v) ? v : null;
-}
-export const privyEnabled = () => privyAppId() !== null;
-/** A set-but-invalid MIA_PRIVY_APP_ID leaves Privy OFF; this explains why (for the startup log). */
-export function privyConfigProblem(): string | null {
-  const v = process.env.MIA_PRIVY_APP_ID?.trim();
-  return v && !APP_ID_RE.test(v) ? 'MIA_PRIVY_APP_ID is set but is not a 25-character Privy app id; Privy sign-in stays OFF' : null;
-}
+export { _setPrivyKeyForTests, PrivyVerificationUnavailable, privyAppId, privyConfigProblem,
+  privyEnabled, verifyPrivyAccessToken } from './privyToken.js';
 
 /**
  * The browser CSP. Unchanged (strict, `connect-src 'self'`) unless Privy is enabled; then only Privy's sign-in iframe,
@@ -68,69 +56,16 @@ export function privyPublicConfig() {
  */
 export const embeddedWalletsAllowed = () => privyEnabled() && process.env.MIA_PRIVY_EMBEDDED_WALLETS === '1';
 
-interface PrivyLink { userId: string; linkedAt: number }
 export const getLink = () => getSetting<PrivyLink | null>('privy_link', null);
-
-// ---- token verification -----------------------------------------------------------------------------------------
-let keyCache: { appId: string; source: string; key: JWTVerifyGetKey } | null = null;
-export class PrivyVerificationUnavailable extends AuthError {
-  constructor(message: string) { super(message, 503); }
-}
-/** Test hook: inject a key resolver (e.g. a local JWKS) instead of the dashboard key / remote JWKS. */
-export function _setPrivyKeyForTests(jwks: JSONWebKeySet | null) {
-  keyCache = jwks ? { appId: privyAppId() ?? '', source: 'test', key: createLocalJWKSet(jwks) } : null;
-}
-async function verificationKey(appId: string): Promise<JWTVerifyGetKey> {
-  if (keyCache && (keyCache.appId === appId || keyCache.source === 'test')) return keyCache.key;
-  const pem = process.env.MIA_PRIVY_VERIFICATION_KEY?.trim().replace(/\\n/g, '\n');
-  let key: JWTVerifyGetKey;
-  if (pem) {
-    try {
-      const publicKey = await importSPKI(pem, 'ES256');
-      const { kty, crv } = await exportJWK(publicKey);
-      if (kty !== 'EC' || crv !== 'P-256') throw new Error('expected an ES256 verification key');
-      key = () => publicKey;
-    } catch {
-      throw new PrivyVerificationUnavailable('MIA could not load its configured Privy verification key. Ask the server administrator to check the public key.');
-    }
-  } else {
-    const remote = createRemoteJWKSet(new URL(`https://auth.privy.io/api/v1/apps/${encodeURIComponent(appId)}/jwks.json`), { timeoutDuration: 5000, cooldownDuration: 30_000 });
-    key = async (header, token) => {
-      try { return await remote(header, token); }
-      catch (error) {
-        if (error instanceof errors.JWKSNoMatchingKey || error instanceof errors.JWKSMultipleMatchingKeys) throw error;
-        throw new PrivyVerificationUnavailable('The Privy verification service is unavailable. Try signing in again shortly.');
-      }
-    };
-  }
-  keyCache = { appId, source: pem ? 'pem' : 'jwks', key };
-  return key;
-}
-
-/** Verifies a Privy access token and returns the Privy user id. */
-export async function verifyPrivyAccessToken(token: unknown): Promise<string> {
-  const appId = privyAppId();
-  if (!appId) throw new AuthError('Privy sign-in is not enabled on this server', 404);
-  if (typeof token !== 'string' || token.length < 20 || token.length > 4096) throw new AuthError('invalid Privy token');
-  const key = await verificationKey(appId);
-  try {
-    const { payload } = await jwtVerify(token, key, { issuer: ISSUER, audience: appId, algorithms: ['ES256'], requiredClaims: ['exp'], clockTolerance: 5 });
-    if (typeof payload.sub !== 'string' || !DID_RE.test(payload.sub)) throw new Error('bad subject');
-    return payload.sub;
-  } catch (error) {
-    if (error instanceof PrivyVerificationUnavailable) throw error;
-    throw new AuthError('invalid or expired Privy token'); // never echo verifier internals
-  }
-}
 
 /** The owner's Privy user id chosen by the server administrator (MIA_PRIVY_OWNER_ID). Invalid values are ignored. */
 export function privyOwnerFromEnv(): string | null {
   const v = process.env.MIA_PRIVY_OWNER_ID?.trim();
-  return v && DID_RE.test(v) ? v : null;
+  return v && isPrivyUserId(v) ? v : null;
 }
 export function privyOwnerConfigProblem(): string | null {
   const v = process.env.MIA_PRIVY_OWNER_ID?.trim();
-  if (v && !DID_RE.test(v)) return 'MIA_PRIVY_OWNER_ID is set but is not a Privy user id (did:privy:...); it is ignored';
+  if (v && !isPrivyUserId(v)) return 'MIA_PRIVY_OWNER_ID is set but is not a Privy user id (did:privy:...); it is ignored';
   const link = getLink(); const env = privyOwnerFromEnv();
   if (link && env && link.userId !== env) return 'MIA_PRIVY_OWNER_ID differs from the owner already bound in the database; the database binding wins. Re-bind with `npm run owner -- bind-privy <id> --replace` on the server';
   return null;
@@ -143,7 +78,7 @@ export const privyOwnerBound = () => !!getLink();
  * bootstrap, or an owner session with step-up). Every existing session ends when the identity changes.
  */
 export function bindOwner(userId: string, via: 'env-bootstrap' | 'server-cli' | 'owner-step-up') {
-  if (!DID_RE.test(userId)) throw new AuthError('not a Privy user id (did:privy:...)', 400);
+  if (!isPrivyUserId(userId)) throw new AuthError('not a Privy user id (did:privy:...)', 400);
   const previous = getLink();
   setSetting('privy_link', { userId, linkedAt: Date.now() } satisfies PrivyLink);
   if (previous && previous.userId !== userId) revokeAllSessions(); // a REPLACED identity loses every session

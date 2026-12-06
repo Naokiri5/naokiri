@@ -1,59 +1,106 @@
-import { all, get, run } from '../db/db.js';
+import { all, get, readSnapshot, run, tx } from '../db/db.js';
 import { uid } from '../core/util.js';
-import { market } from '../market/store.js';
-import { getSetting, setSetting } from '../core/settings.js';
+import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
+import { toUnits, fromUnits, checkedUnits } from './money.js';
+import { setSetting } from '../core/settings.js';
 
-export const PAPER_ACCOUNT = 'paper-bot';
+import { PAPER_ACCOUNT } from './accountIdentity.js';
+import { executablePortfolioMarks } from './executableMarks.js';
+import { FUNDING_ORDER, marksKey, projectedMarks, valueOpenPositions, type PerformanceMarks, type StressTerms } from './marksContract.js';
+export { PAPER_ACCOUNT } from './accountIdentity.js';
 export type LedgerKind = 'DEPOSIT' | 'WITHDRAW' | 'BUY' | 'SELL' | 'FEE';
+/** Single money write path. Dual-writes the REAL amount as passed and exact integer units; a bad amount throws (rolls back the caller's tx). */
 export function ledger(account: string, kind: LedgerKind, amount: number, ref?: string, note?: string, ts = Date.now()) {
-  run('INSERT INTO ledger_entries(id,account,ts,kind,amount,ref,note) VALUES (?,?,?,?,?,?,?)', uid('led'), account, ts, kind, amount, ref ?? null, note ?? null);
+  return appendLedgerEntry(uid('led'), account, kind, amount, ref, note, ts);
 }
-export const cashBalance = (account = PAPER_ACCOUNT) => get<{ s: number }>('SELECT COALESCE(SUM(amount),0) s FROM ledger_entries WHERE account=?', account)!.s;
-export const totalDeposits = (account = PAPER_ACCOUNT) => get<{ s: number }>("SELECT COALESCE(SUM(amount),0) s FROM ledger_entries WHERE account=? AND kind IN ('DEPOSIT','WITHDRAW')", account)!.s;
+/** Same canonical write path for an idempotent owner allocation. */
+export function appendLedgerEntry(id: string, account: string, kind: LedgerKind, amount: number, ref?: string, note?: string, ts = Date.now()) {
+  const units = toUnits(amount);
+  run('INSERT INTO ledger_entries(id,account,ts,kind,amount,amount_units,ref,note) VALUES (?,?,?,?,?,?,?,?)', id, account, ts, kind, amount, units, ref ?? null, note ?? null);
+}
+/** Exact SUM of units; fails closed on a row without units or an unsafe total. */
+function sumUnits(where: string, account: string): number {
+  const r = get<{ s: unknown; missing: unknown }>(`SELECT COALESCE(SUM(amount_units),0) s, COUNT(*)-COUNT(amount_units) missing FROM ledger_entries WHERE account=?${where}`, account)!;
+  if (checkedUnits(r.missing) !== 0) throw new Error('LEDGER_UNITS_MISSING: ledger rows without amount_units');
+  return checkedUnits(r.s);
+}
+export const cashBalanceUnits = (account = PAPER_ACCOUNT) => sumUnits('', account);
+export const cashBalance = (account = PAPER_ACCOUNT) => fromUnits(cashBalanceUnits(account));
+export const totalDeposits = (account = PAPER_ACCOUNT) => fromUnits(sumUnits(" AND kind IN ('DEPOSIT','WITHDRAW')", account));
 
 export interface PositionRow { id: string; account: string; instrument: string; market: string; direction: string; strategy: string; qty: number; entry_price: number; stop_price: number; initial_stop: number; targets: string; status: string; opened_at: number; closed_at: number | null; exit_price: number | null; realized_pnl: number; fees: number; max_hold_ms: number | null; decision_id: string | null; exit_reason: string | null; planned_risk: number; mfe: number; mae: number }
-export const openPositions = (account = PAPER_ACCOUNT) => all<PositionRow>("SELECT * FROM positions WHERE account=? AND status='OPEN' ORDER BY opened_at", account);
-
-export function markPrice(instrumentId: string) { return market.price(instrumentId)?.price ?? null; }
+export const openPositions = (account = PAPER_ACCOUNT) => all<PositionRow>("SELECT * FROM positions WHERE account=? AND status='OPEN' ORDER BY opened_at, id", account);
 
 export interface AccountState {
   account: string; cash: number; positionsValue: number; equity: number; unrealizedPnl: number; deposits: number;
   startOfDayEquity: number; startOfWeekEquity: number; highWaterMark: number; dailyPnlPct: number; weeklyPnlPct: number; drawdownPct: number;
-  consecutiveLosses: number; openRiskUsd: number; openRiskPct: number; openCount: number; marksMissing: string[]; realizedToday: number;
+  consecutiveLosses: number; openStressLossUsd?: number; openRiskUsd: number; openRiskPct: number; openCount: number; marksMissing: string[]; stopsCrossed: string[]; realizedToday: number;
 }
-const dayKey = (t: number) => new Date(t).toISOString().slice(0, 10);
-const weekKey = (t: number) => { const d = new Date(t); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); };
 
-export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now()): AccountState {
-  const cash = cashBalance(account); const pos = openPositions(account);
-  let value = 0, unreal = 0, openRisk = 0; const missing: string[] = [];
-  for (const p of pos) {
-    const m = markPrice(p.instrument);
-    if (m == null) { missing.push(p.instrument); value += p.qty * p.entry_price; continue; }
-    value += p.qty * m; unreal += p.qty * (m - p.entry_price);
-    openRisk += Math.max(0, p.qty * (Math.min(m, p.entry_price) - p.stop_price));
-  }
-  const equity = cash + value;
-  const deposits = totalDeposits(account);
-  // Deposit-invariant marks: track cumulative performance (equity − net deposits) so funding
-  // changes never look like profit/loss and never disable a breaker (Part 17.7).
-  const perf = equity - deposits;
-  const marks = getSetting<{ day: string; sodPerf: number; week: string; sowPerf: number; hwmPerf: number }>(`marks2:${account}`, { day: '', sodPerf: perf, week: '', sowPerf: perf, hwmPerf: perf });
-  let changed = false;
-  if (marks.day !== dayKey(nowTs)) { marks.day = dayKey(nowTs); marks.sodPerf = perf; changed = true; }
-  if (marks.week !== weekKey(nowTs)) { marks.week = weekKey(nowTs); marks.sowPerf = perf; changed = true; }
-  if (perf > marks.hwmPerf) { marks.hwmPerf = perf; changed = true; }
-  if (changed && !missing.length) setSetting(`marks2:${account}`, marks);
-  const sod = deposits + marks.sodPerf, sow = deposits + marks.sowPerf, hwm = deposits + marks.hwmPerf;
-  const closed = all<{ realized_pnl: number }>("SELECT realized_pnl FROM positions WHERE account=? AND status='CLOSED' ORDER BY closed_at DESC LIMIT 20", account);
-  let streak = 0; for (const c of closed) { if (c.realized_pnl < 0) streak++; else break; }
-  const dayStart = Date.parse(`${dayKey(nowTs)}T00:00:00Z`);
-  const realizedToday = get<{ s: number }>("SELECT COALESCE(SUM(realized_pnl),0) s FROM positions WHERE account=? AND status='CLOSED' AND closed_at>=?", account, dayStart)!.s;
-  return {
-    account, cash, positionsValue: value, equity, unrealizedPnl: unreal, deposits,
-    startOfDayEquity: sod, startOfWeekEquity: sow, highWaterMark: hwm,
-    dailyPnlPct: sod > 0 ? ((perf - marks.sodPerf) / sod) * 100 : 0, weeklyPnlPct: sow > 0 ? ((perf - marks.sowPerf) / sow) * 100 : 0,
-    drawdownPct: hwm > 0 ? ((marks.hwmPerf - perf) / hwm) * 100 : 0, consecutiveLosses: streak,
-    openRiskUsd: openRisk, openRiskPct: equity ? (openRisk / equity) * 100 : 0, openCount: pos.length, marksMissing: missing, realizedToday,
+
+function valuePortfolio(account: string, nowTs: number, stress?: StressTerms) {
+  const cash = cashBalance(account), deposits = totalDeposits(account), pos = openPositions(account);
+  return valueOpenPositions(cash, deposits, pos, executablePortfolioMarks(pos, nowTs), stress);
+}
+
+/**
+ * Running funded total after each DEPOSIT/WITHDRAW in time order (legacy checkpoint migration only). Rows sharing a
+ * timestamp apply withdrawals first: deterministic in both stores (PostgreSQL has no rowid) and the conservative
+ * (lowest) intermediate funding.
+ */
+function fundingHistory(account: string) {
+  let units = 0;
+  return all<{ amount_units: unknown }>(`SELECT amount_units FROM ledger_entries WHERE account=? AND kind IN ('DEPOSIT','WITHDRAW') ORDER BY ${FUNDING_ORDER}`, account)
+    .map(row => { units = checkedUnits(units + checkedUnits(row.amount_units)); return fromUnits(units); });
+}
+
+
+function readMarks(account: string): PerformanceMarks | null {
+  const stored = get<{ value: string }>('SELECT value FROM settings WHERE key=?', marksKey(account));
+  if (!stored) return null;
+  const marks: unknown = JSON.parse(stored.value);
+  if (!marks || typeof marks !== 'object') throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
+  return marks as PerformanceMarks;
+}
+
+/** Record complete PAPER valuations through the protective lane under the active engine lease. */
+export function checkpointPortfolioMarks(fence: LeaseFence, clock = Date.now) {
+  if (fence.name !== 'engine') throw new Error('PORTFOLIO_CHECKPOINT_REQUIRES_ENGINE_LEASE');
+  const candidate = () => {
+    const nowTs = clock();
+    const valuation = valuePortfolio(PAPER_ACCOUNT, nowTs);
+    if (valuation.marksMissing.length) return null;
+    const previous = readMarks(PAPER_ACCOUNT);
+    const marks = projectedMarks(previous, valuation.equity - valuation.deposits, valuation.deposits, nowTs, () => fundingHistory(PAPER_ACCOUNT));
+    return marks === previous ? null : marks;
   };
+  // Avoid taking the write lock on ordinary ticks that have nothing to persist. Recompute under the lock when needed.
+  if (!readSnapshot(candidate)) return;
+  tx(() => {
+    assertWriteFence(fence);
+    const marks = candidate();
+    if (marks) setSetting(marksKey(PAPER_ACCOUNT), marks);
+    assertWriteFence(fence);
+  });
+}
+
+/** Pure account projection, shared by status, analysis and the canonical entry gate. */
+export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now(), stress?: StressTerms): AccountState {
+  return readSnapshot(() => {
+    const { cash, deposits, equity, value, unreal, openRisk, openStressLoss, openCount, marksMissing, stopsCrossed } = valuePortfolio(account, nowTs, stress);
+    const perf = equity - deposits;
+    const marks = projectedMarks(readMarks(account), perf, deposits, nowTs, () => fundingHistory(account));
+    const sod = marks.sodEquity!, sow = marks.sowEquity!, hwm = marks.hwmEquity!;
+    const closed = all<{ realized_pnl: number }>("SELECT realized_pnl FROM positions WHERE account=? AND status='CLOSED' ORDER BY closed_at DESC LIMIT 20", account);
+    let streak = 0; for (const c of closed) { if (c.realized_pnl < 0) streak++; else break; }
+    const dayStart = Date.parse(`${marks.day}T00:00:00Z`);
+    const realizedToday = get<{ s: number }>("SELECT COALESCE(SUM(realized_pnl),0) s FROM positions WHERE account=? AND status='CLOSED' AND closed_at>=?", account, dayStart)!.s;
+    return {
+      account, cash, positionsValue: value, equity, unrealizedPnl: unreal, deposits,
+      startOfDayEquity: sod, startOfWeekEquity: sow, highWaterMark: hwm,
+      dailyPnlPct: sod > 0 ? ((perf - marks.sodPerf) / sod) * 100 : 0, weeklyPnlPct: sow > 0 ? ((perf - marks.sowPerf) / sow) * 100 : 0,
+      drawdownPct: hwm > 0 ? ((marks.hwmPerf - perf) / hwm) * 100 : 0, consecutiveLosses: streak,
+      openStressLossUsd: stress ? openStressLoss : undefined, openRiskUsd: openRisk, openRiskPct: equity ? (openRisk / equity) * 100 : 0, openCount, marksMissing, stopsCrossed, realizedToday,
+    };
+  });
 }

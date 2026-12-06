@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { PrivyProvider, useLogin, usePrivy } from '@privy-io/react-auth';
 import { api, ApiError } from '../api';
+import { WalletAccess } from './WalletAccess';
 import { requestPrivySignIn, takePrivySignIn, requirePrivyLogout, completePrivyLogout, privyLogoutPending } from './browserSession';
 
 export type PrivyPublicConfig = {
@@ -81,10 +82,7 @@ export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => vo
       setAttempt(value => value + 1);
     }
   };
-  return <main className="mia-wallet-login"><section className="mia-wallet-card" aria-labelledby="mia-wallet-heading">
-    <div className="mia-wallet-mark" aria-hidden="true">M</div>
-    <div className="mia-wallet-eyebrow">MIA · SECURE ACCESS</div>
-    <h1 id="mia-wallet-heading">Connect your wallet</h1>
+  return <WalletAccess title="Connect your wallet">
     <p>Sign in to the MIA command center using your Privy-connected wallet. No passphrase or seed phrase required.</p>
     <button className="primary mia-wallet-button" disabled={!ready || busy || loggingOut} onClick={start}>
       {!ready ? 'Loading Privy…' : busy ? 'Verifying with MIA…' : 'Connect wallet with Privy'}
@@ -96,7 +94,7 @@ export function WalletLogin({ appId, onDone }: { appId: string; onDone: () => vo
     {error && <div className="banner stale" role="alert">{error}</div>}
     <div className="mia-wallet-security"><span>Verified wallet login</span><span>Owner access protected</span><span>LIVE trading locked</span></div>
     <p className="hint">Wallets are for identity only. MIA will not sign transactions, transfer funds or export keys.</p>
-  </section></main>;
+  </WalletAccess>;
 }
 
 export function ConnectedWallets() {
