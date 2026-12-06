@@ -3,10 +3,7 @@ import { reportDigest } from './p0Evidence.js';
 
 export const PG16_SCHEMA = 'mia.pg16.rehearsal.v1';
 const shaPattern = /^[a-f0-9]{40}$/;
-/** Vitest counts both the dedicated test file and its single describe suite. */
-export const PG16_REQUIRED_SUITE_COUNT = 2;
-
-export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
+const distributedCases = [
   'fences competing migration rehearsals before DDL and releases the transaction lock on rollback',
   'serializes a Privy login against owner rebinding and revokes the old identity across connections',
   'serializes competing PAPER allocations across two independent connections',
@@ -19,8 +16,31 @@ export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'preserves one canonical client order identity under competing writes and unresolved reconciliation',
   'does not replay a consumed lane dispatch after a lost commit acknowledgement',
   'rolls back a killed exit writer and reconciles a committed partial exit across independent connections',
-].map(title => ({ file: 'server/test/postgres-distributed.test.ts',
-  fullName: `distributed PostgreSQL rehearsal (two independent connections) ${title}` }));
+];
+const laneCases = [
+  'runs protection before any entry lane and persists completed checkpoints',
+  'completes protection while the combined tick waits for books',
+  'settles a PAPER stop while the combined tick waits for books',
+  'rolls back an expired PAPER stop behind a financial row lock',
+  'recovers a timed-out PAPER stop in the same lease generation',
+  'refuses stale protection completion after takeover',
+  'quarantines an unconfirmed protection claim without execution',
+  'skips entry lanes, without scheduling them, when protection fails',
+  'runs each executor exactly once for a duplicate tick and for two concurrent ticks on two connections',
+  'records a throwing executor as FAILED without replay, and the next tick makes a new attempt',
+  'skips everything for a stale lease after takeover and never claims the old attempt',
+  'never skips protection for budget but skips entry and background when the budget is exhausted',
+  'does not replay a lane after a lost commit acknowledgement on its claim',
+];
+export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
+  ...distributedCases.map(title => ({ file: 'server/test/postgres-distributed.test.ts',
+    fullName: `distributed PostgreSQL rehearsal (two independent connections) ${title}` })),
+  ...laneCases.map(title => ({ file: 'server/test/postgres-lane-tick.test.ts',
+    fullName: `durable PostgreSQL lane tick (two independent connections) ${title}` })),
+];
+export const PG16_REQUIRED_TEST_FILES = [...new Set(PG16_REQUIRED_TESTS.map(test => test.file))];
+/** Vitest counts each dedicated test file and its single describe suite. */
+export const PG16_REQUIRED_SUITE_COUNT = PG16_REQUIRED_TEST_FILES.length * 2;
 
 export function verifyPg16Evidence(report: unknown) {
   const result = evaluateTestEvidence(report, PG16_REQUIRED_TESTS);
@@ -28,12 +48,12 @@ export function verifyPg16Evidence(report: unknown) {
   const data = report as Record<string, unknown>;
   if (data.numPendingTests !== 0 || data.numTodoTests !== 0 || data.numPendingTestSuites !== 0)
     return {ok:false as const, reason:'skipped/pending PostgreSQL assertions are not allowed'};
-  if (!Array.isArray(data.testResults) || data.testResults.length !== 1 || data.numTotalTests !== PG16_REQUIRED_TESTS.length ||
+  if (!Array.isArray(data.testResults) || data.testResults.length !== PG16_REQUIRED_TEST_FILES.length || data.numTotalTests !== PG16_REQUIRED_TESTS.length ||
       data.numTotalTestSuites !== PG16_REQUIRED_SUITE_COUNT || data.numPassedTestSuites !== PG16_REQUIRED_SUITE_COUNT)
     return {ok:false as const, reason:'unexpected or incomplete PostgreSQL test inventory'};
   // The shared evaluator allows an omitted suite status for general QA reports;
   // the dedicated rehearsal artifact must explicitly report a completed passing suite.
-  if (data.testResults[0]?.status !== 'passed' || !Number.isSafeInteger(data.startTime) || Number(data.startTime) <= 0)
+  if (data.testResults.some(suite => suite.status !== 'passed') || !Number.isSafeInteger(data.startTime) || Number(data.startTime) <= 0)
     return {ok:false as const, reason:'missing passing PostgreSQL suite status or run start'};
   return {ok:true as const, passed:PG16_REQUIRED_TESTS.length, scope:'isolated PostgreSQL 16 rehearsal; LIVE not certified'};
 }
