@@ -88,9 +88,10 @@ export class SynapseDispatcher {
     const parentDepth = ev.causationId ? this.depth.get(ev.causationId) ?? 0 : 0;
     const d = parentDepth + 1;
     if (d > this.o.maxCausationDepth) return reject('CAUSATION_DEPTH', ev.eventId);
-    const loopKey = `${ev.correlationId ?? ev.traceId}\u0000${ev.eventType}\u0000${ev.source}`;
-    const repeats = (this.repeats.get(loopKey) ?? 0) + 1;
-    if (ev.causationId && repeats > this.o.loopLimit) return reject('CAUSATION_LOOP', ev.eventId);
+    // Only caused events count toward the loop budget: independent root events may share a correlation id.
+    const loopKey = ev.causationId ? `${ev.correlationId ?? ev.traceId}\u0000${ev.eventType}\u0000${ev.source}` : null;
+    const repeats = loopKey ? (this.repeats.get(loopKey) ?? 0) + 1 : 0;
+    if (repeats > this.o.loopLimit) return reject('CAUSATION_LOOP', ev.eventId);
 
     // Capacity is checked BEFORE the sequence is consumed, so a QUEUE_FULL producer can retry the same event.
     let evicted: string | null = null;
@@ -120,7 +121,7 @@ export class SynapseDispatcher {
     this.queue.push({ event: ev, rank, seq: this.counter++, evictable: spec.durability === 'BEST_EFFORT' });
     this.remember(this.accepted, ev.eventId);
     this.depth.set(ev.eventId, d); this.trim(this.depth);
-    this.repeats.set(loopKey, repeats); this.trim(this.repeats);
+    if (loopKey) { this.repeats.set(loopKey, repeats); this.trim(this.repeats); }
     this.stats.published++;
     return { accepted: true, eventId: ev.eventId, sequence, evicted };
   }

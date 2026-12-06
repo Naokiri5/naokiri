@@ -154,6 +154,11 @@ describe('SYNAPSE dispatcher', () => {
     expect(d.publish(ticker({ eventId: 'c4', causationId: 'c3', correlationId: 'loop' }))).toMatchObject({ accepted: false, reason: 'CAUSATION_DEPTH' });
     expect(d.publish(ticker({ eventId: 'c5', causationId: 'c1', correlationId: 'loop' }))).toMatchObject({ accepted: false, reason: 'CAUSATION_LOOP' });
   });
+  it('does not charge independent root events sharing a correlation id to the loop budget', () => {
+    const d = make({ loopLimit: 2 });
+    for (let i = 0; i < 5; i++) expect(d.publish(ticker({ eventId: `root${i}`, correlationId: 'session' })).accepted).toBe(true);
+    expect(d.publish(ticker({ eventId: 'child', causationId: 'root4', correlationId: 'session' }))).toMatchObject({ accepted: true });
+  });
   it('drains P1 before P2, evicts only lower-priority best-effort events, and never evicts financial events', () => {
     const d = make({ capacity: 2 }); const order: string[] = [];
     d.subscribe('market:scanner', SIGNALS.MARKET_UPDATED, (e) => order.push(e.eventId));

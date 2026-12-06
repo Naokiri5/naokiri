@@ -131,3 +131,9 @@ owner to confirm still wanted: Telegram (#23/#24), Solana/Pump.fun (#46/#50/#52)
 Done: R-02, R-10, R-11, and the SYNAPSE V2 foundation (`SYNAPSE_V2.md`). Next: R-03 (ledger reconciliation inside
 backup verify), R-05 (authority-boundary, worker fault-injection and sizing tests), then R-06 item by item. G1–G6
 rehearsal work continues against the CI PostgreSQL 16 service until the Vercel Daemon host (G0) is provisioned.
+
+## Integration rehearsal (2026-12-06)
+
+Nine drafts (#140, #170, #168, #156, #159, #161, #169 with #157, #160, #162 with the Privy chain) merge into one
+tree that passes the full offline gate. The order and each resolution are in [INTEGRATION_ORDER.md](INTEGRATION_ORDER.md).
+#166 and #167 wait for the owner's choice of sign-in base.
