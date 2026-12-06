@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { analyzeChart, type ChartReport } from '../chart/analysis.js';
 import { analyzeDeepScenarios, type DeepScenarioAnalysis } from '../chart/scenarios.js';
+import { analyzeSmcStructure, type SmcStructureEvidence } from '../chart/smcStructure.js';
 import { buildDirectionForecast, type DirectionForecast } from '../ditas/directionForecast.js';
 import { FeatureEngine } from '../features/indicators.js';
 import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FastRouteObservation, type FastSwapObservation,
@@ -78,6 +79,8 @@ export interface DeepFuturesResearchResult {
   marketContext: FuturesMarketContext;
   chartEvidence: Record<'15m' | '1h' | '4h', ChartReport>;
   scenarioAnalysis: DeepScenarioAnalysis | null;
+  /** Closed-candle SMC research only; null in a status view once its source bar expires. */
+  smcEvidence: SmcStructureEvidence | null;
   directionForecasts: Partial<Record<'15m' | '1h' | '4h', DirectionForecast>>;
   plan: null | {
     planId: string;
@@ -121,6 +124,9 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
     market: 'CRYPTO_PERPETUAL_FUTURES' as const, symbol: snapshot.symbol,
     source: snapshot.source, asOf: snapshot.asOf, chartEvidence, marketContext,
     scenarioAnalysis: analyzeDeepScenarios(chartEvidence),
+    // Keep candle evidence on its original snapshot clock. L2 research is projected
+    // separately by dualRuntime; a later stream sample cannot certify this pattern.
+    smcEvidence: analyzeSmcStructure(id, snapshot.candles, snapshot.asOf),
     directionForecasts,
   };
   if (Object.values(chartEvidence).some((x) => x.status !== 'VALID'))
