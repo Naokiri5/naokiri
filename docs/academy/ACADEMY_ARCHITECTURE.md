@@ -46,7 +46,8 @@ as untrusted text.
   interval and bar count. The comparison loads one closed-candle dataset and uses the same chronological windows and
   execution assumptions for each registered strategy on that interval. One transaction saves the comparison and its
   linked trials. The Experiments list reopens the report and each candidate's detailed evidence. To check a repeat run,
-  submit the saved `expectDataHash` to the comparison endpoint. A different candle series returns HTTP 409.
+  submit the saved `expectDataHash` to the comparison endpoint. A different candle series returns HTTP 409. A rerun
+  that passes the hash check uses the current strategies and execution assumptions.
 - The 90-day paper experiment tracker reads the real paper positions.
 
 ## Data model (migration 3, append-only)

@@ -290,7 +290,9 @@ function ResearchLab() {
           ? <StrategyComparison dataset={open.dataset} results={open.results} openExperiment={openExperiment} />
           : <pre className="mono" style={{ whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' }}>{JSON.stringify(open.results, null, 2)}</pre>}
         <h4>Limitations</h4><ul>{open.limitations.map((limitation, i) => <li key={i}>{limitation}</li>)}</ul>
-        <h4>Reproduce</h4><pre className="mono" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(open.reproduce, null, 2)}</pre>
+        <h4>Rerun request</h4>
+        <p className="hint">A rerun checks the candle hash and uses the current research settings.</p>
+        <pre className="mono" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(open.reproduce, null, 2)}</pre>
       </> : <Empty>Saved experiment failed the integrity check.</Empty>}
     </Modal>}
   </div>;

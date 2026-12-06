@@ -81,8 +81,8 @@ describe('Academy strategy comparison', () => {
       expect(windows(trial)).toEqual(windows(trials[0]));
     }
 
-    const replay = await app.inject({ method: 'POST', url: endpoint, headers: headers(),
-      payload: { ...payload, expectDataHash: report.data_hash } });
+    expect(report.reproduce).toEqual({ ...payload, expectDataHash: report.data_hash });
+    const replay = await app.inject({ method: 'POST', url: endpoint, headers: headers(), payload: report.reproduce });
     expect(replay.statusCode, replay.body).toBe(409);
     expect(all('SELECT id FROM research_experiments')).toHaveLength(candidates.length + 1);
     expect(all('SELECT id, status FROM strategies ORDER BY id')).toEqual(strategyStatus);

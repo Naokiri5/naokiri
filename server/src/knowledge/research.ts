@@ -318,7 +318,7 @@ export function experimentDetail(id: string) {
   const e = get<any>('SELECT * FROM research_experiments WHERE id=?', id); if (!e) return null;
   const rec = { ...e, spec: P(e.spec), dataset: P(e.dataset), results: P(e.results), limitations: P(e.limitations) };
   const { hash, ...body } = e; const intact = sha(J({ id: body.id, created_at: body.created_at, kind: body.kind, concept_id: body.concept_id, hypothesis: body.hypothesis, spec: body.spec, dataset: body.dataset, data_hash: body.data_hash, results: body.results, verdict: body.verdict, limitations: body.limitations, code_version: body.code_version })) === hash;
-  const datasetInput = { symbol: rec.dataset.symbol, interval: rec.dataset.interval, bars: rec.dataset.bars, expectDataHash: e.data_hash };
+  const datasetInput = { symbol: rec.dataset.symbol, interval: rec.dataset.interval, bars: Math.max(500, rec.dataset.bars), expectDataHash: e.data_hash };
   const reproduce = e.kind === 'strategy_comparison' ? datasetInput : {
     ...datasetInput, kind: e.kind, seed: rec.spec.seed, strategyId: rec.spec.strategyId ?? undefined, conceptId: e.concept_id ?? undefined,
   };

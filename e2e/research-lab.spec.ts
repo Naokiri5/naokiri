@@ -22,6 +22,7 @@ test('Academy runs and reopens a saved strategy comparison', async ({ page }) =>
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Strategy comparison · TESTUSDT 1h' })).toBeVisible();
   await expect(dialog.getByText('integrity VERIFIED', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Rerun request', exact: true })).toBeVisible();
   await expect(dialog.getByText(/1,500 closed bars.*Stored history/)).toBeVisible();
   const results = dialog.getByRole('table', { name: 'Out-of-sample strategy results' });
   await expect(results.locator('tbody tr')).toHaveCount(3);
