@@ -84,15 +84,17 @@ test('V4 brand assets switch natively between Daylight black and Midnight white 
     manifest: '/brand/v4/manifest.webmanifest',
     ogImage: '/brand/v4/social.png',
   });
+  const brandImages = page.locator('img.mia-brand-v4');
+  const imagesLoaded = (variant: 'black' | 'white') => brandImages.evaluateAll((images, suffix) =>
+    images.length >= 4 && images.every((element) => {
+      const image = element as HTMLImageElement;
+      return image.complete && image.naturalWidth > 0 && image.getAttribute('src')?.includes(suffix);
+    }), `-${variant}.`);
+
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  const lightSrcs = await page.locator('img.mia-brand-v4').evaluateAll((imgs) =>
-    imgs.map((el) => ({ src: el.getAttribute('src'), loaded: (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0 })));
-  expect(lightSrcs.length).toBeGreaterThanOrEqual(4);
-  expect(lightSrcs.every((item) => item.loaded && item.src?.includes('-black.'))).toBe(true);
+  await expect.poll(() => imagesLoaded('black')).toBe(true);
 
   await page.getByRole('button', { name: 'Switch to dark theme' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const darkSrcs = await page.locator('img.mia-brand-v4').evaluateAll((imgs) =>
-    imgs.map((el) => ({ src: el.getAttribute('src'), loaded: (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0 })));
-  expect(darkSrcs.every((item) => item.loaded && item.src?.includes('-white.'))).toBe(true);
+  await expect.poll(() => imagesLoaded('white')).toBe(true);
 });

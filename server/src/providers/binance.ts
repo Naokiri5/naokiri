@@ -1,5 +1,5 @@
 import { fetchProvider, ProviderError, registerProvider, setRateLimit } from './http.js';
-import { INTERVAL_MS, type Candle, type Interval } from '../market/types.js';
+import { INTERVAL_MS, validCandleValues, type Candle, type Interval } from '../market/types.js';
 
 /** Binance public market-data mirror (data-api.binance.vision). Read-only, no key. */
 const BASE = 'https://data-api.binance.vision/api/v3';
@@ -32,13 +32,28 @@ export function quantityRules(filters: Array<Record<string, unknown>>) {
   return { stepSize, minQty, ...(maxQty === undefined ? {} : { maxQty }) };
 }
 
+// Binance's decimal wire fields can be numbers or decimal strings. In particular, null, false and ''
+// are missing/malformed, NOT zero volume or zero change. Keep malformed values as NaN for ingress rejection.
+const tickerDecimal = /^[+-]?\d+(?:\.\d+)?$/;
+const tickerInteger = /^\d+$/;
+function tickerNumber(value: unknown, integer = false): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' &&
+    (integer ? tickerInteger : tickerDecimal).test(value) ? Number(value) : NaN;
+  return Number.isFinite(parsed) && (!integer || Number.isSafeInteger(parsed)) ? parsed : NaN;
+}
+
 export async function tickers24h(): Promise<Ticker24[]> {
-  const raw: any[] = await fetchProvider('binance', `${BASE}/ticker/24hr`, { timeoutMs: 15_000 });
-  return raw.map((t) => ({
-    symbol: t.symbol, lastPrice: +t.lastPrice, priceChangePercent: +t.priceChangePercent, quoteVolume: +t.quoteVolume,
-    volume: +t.volume, highPrice: +t.highPrice, lowPrice: +t.lowPrice, openPrice: +t.openPrice, count: +t.count, closeTime: +t.closeTime,
-    bidPrice: +t.bidPrice, askPrice: +t.askPrice,
-  }));
+  const raw: unknown = await fetchProvider('binance', `${BASE}/ticker/24hr`, { timeoutMs: 15_000 });
+  if (!Array.isArray(raw)) throw new ProviderError('binance', 'invalid ticker response envelope');
+  return raw.map((value: unknown) => {
+    const t: Record<string, unknown> = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    return {
+      symbol: typeof t.symbol === 'string' ? t.symbol : '',
+      lastPrice: tickerNumber(t.lastPrice), priceChangePercent: tickerNumber(t.priceChangePercent), quoteVolume: tickerNumber(t.quoteVolume),
+      volume: tickerNumber(t.volume), highPrice: tickerNumber(t.highPrice), lowPrice: tickerNumber(t.lowPrice), openPrice: tickerNumber(t.openPrice),
+      count: tickerNumber(t.count, true), closeTime: tickerNumber(t.closeTime, true), bidPrice: tickerNumber(t.bidPrice), askPrice: tickerNumber(t.askPrice),
+    };
+  });
 }
 export async function exchangeInfo(): Promise<SymbolRules[]> {
   const raw = await fetchProvider('binance', `${BASE}/exchangeInfo?permissions=SPOT`, { timeoutMs: 20_000 });
@@ -51,14 +66,40 @@ export async function exchangeInfo(): Promise<SymbolRules[]> {
     };
   });
 }
-export async function klines(symbol: string, interval: string, limit = 300): Promise<Candle[]> {
-  const raw: any[] = await fetchProvider('binance', `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`);
-  return raw.map((k) => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5], qv: +k[7], n: +k[8], tbv: +k[9], closeTime: k[6] }));
+const UNSIGNED_DECIMAL = /^\d+(?:\.\d+)?$/;
+
+function binanceDecimal(value: unknown): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  if (typeof value !== 'string' || !UNSIGNED_DECIMAL.test(value)) return NaN;
+  const parsed = Number(value);
+  // Only an observed decimal zero may decode as zero, even for out-of-range values.
+  return Number.isFinite(parsed) && (parsed !== 0 || !/[1-9]/.test(value)) ? parsed : NaN;
+}
+
+function decodeKline(row: readonly unknown[]): Candle {
+  const [t, o, h, l, c, v, closeTime] = row;
+  return { t: typeof t === 'number' && Number.isSafeInteger(t) ? t : NaN,
+    o: binanceDecimal(o), h: binanceDecimal(h), l: binanceDecimal(l), c: binanceDecimal(c), v: binanceDecimal(v),
+    closeTime: typeof closeTime === 'number' && Number.isSafeInteger(closeTime) ? closeTime : NaN };
+}
+
+export async function klines(symbol: string, interval: string, limit = 300, endTime?: number): Promise<Candle[]> {
+  const end = endTime === undefined ? '' : `&endTime=${endTime}`;
+  const raw: unknown = await fetchProvider('binance',
+    `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}${end}`);
+  if (!Array.isArray(raw)) {
+    if (endTime !== undefined) throw new ProviderError('binance', 'invalid historical kline response envelope');
+    return [];
+  }
+  // Keep invalid rows in place so the fabric invalidates the batch before updating indicators.
+  return raw.map((value: unknown) => {
+    const row: readonly unknown[] = Array.isArray(value) ? value : [];
+    return { ...decodeKline(row), qv: binanceDecimal(row[7]), n: binanceDecimal(row[8]), tbv: binanceDecimal(row[9]) };
+  });
 }
 /** ts is stamped when the request STARTS (age is never understated by latency); lastUpdateId orders snapshots. */
 export interface Book { bids: [number, number][]; asks: [number, number][]; ts: number; lastUpdateId?: number }
 
-const DEPTH_DECIMAL = /^\d+(?:\.\d+)?$/;
 const MAX_DEPTH_LIMIT = 5_000;
 // Room for the snapshot envelope and two decimal strings per level, including JSON syntax.
 const DEPTH_ENVELOPE_BYTES = 1_024;
@@ -68,7 +109,7 @@ function parseDepthSide(rows: unknown, limit: number): Book['bids'] {
   const levels: Book['bids'] = [];
   for (const row of rows) {
     if (!Array.isArray(row) || row.length !== 2 ||
-        !row.every((value) => typeof value === 'string' && DEPTH_DECIMAL.test(value))) return [];
+        !row.every((value) => typeof value === 'string' && UNSIGNED_DECIMAL.test(value))) return [];
     const price = Number(row[0]), quantity = Number(row[1]);
     if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0) return [];
     levels.push([price, quantity]);
@@ -95,8 +136,31 @@ export async function depth(symbol: string, limit = 100): Promise<Book> {
 }
 export interface AggTrade { id: number; price: number; qty: number; ts: number; buyerIsMaker: boolean }
 export async function aggTrades(symbol: string, limit = 500): Promise<AggTrade[]> {
-  const raw: any[] = await fetchProvider('binance', `${BASE}/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=${limit}`);
-  return raw.map((a) => ({ id: a.a, price: +a.p, qty: +a.q, ts: a.T, buyerIsMaker: a.m }));
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+    throw new ProviderError('binance', 'invalid aggregate trade request limit');
+  }
+  const raw: unknown = await fetchProvider('binance', `${BASE}/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=${limit}`, {
+    maxJsonBytes: 1_024 + limit * 256, rejectRedirects: true,
+  });
+  if (!Array.isArray(raw) || raw.length > limit) {
+    throw new ProviderError('binance', 'invalid aggregate trade response envelope');
+  }
+  const trades = new Map<number, AggTrade | null>();
+  for (const row of raw) {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const { a: id, p, q, T: ts, m: buyerIsMaker } = row as Record<string, unknown>;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 ||
+        typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts <= 0 ||
+        typeof buyerIsMaker !== 'boolean' || typeof p !== 'string' || typeof q !== 'string') continue;
+    const price = binanceDecimal(p), qty = binanceDecimal(q);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0) continue;
+    const previous = trades.get(id);
+    if (previous === undefined) trades.set(id, { id, price, qty, ts, buyerIsMaker });
+    else if (previous && (previous.price !== price || previous.qty !== qty || previous.ts !== ts || previous.buyerIsMaker !== buyerIsMaker)) {
+      trades.set(id, null);
+    }
+  }
+  return [...trades.values()].filter((trade): trade is AggTrade => trade !== null).sort((a, b) => a.id - b.id);
 }
 
 /** Exact historical bar from the same public provider; never substitute a latest quote. */
@@ -110,11 +174,8 @@ export async function closedKlineAt(symbol: string, interval: Interval, targetAt
     `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&startTime=${start}&endTime=${targetAt-1}&limit=1`,
     { timeoutMs: 5_000 });
   if (!Array.isArray(raw) || raw.length !== 1 || !Array.isArray(raw[0])) return null;
-  const k = raw[0];
-  if (k[0] !== start || k[6] !== targetAt - 1 ||
-      ![1,2,3,4,5].every(i => typeof k[i] === 'string' && k[i].trim() !== '')) return null;
-  const [o,h,l,c,v] = [1,2,3,4,5].map(i => Number(k[i]));
-  if (![o,h,l,c,v].every(Number.isFinite) || Math.min(o,h,l,c) <= 0 || v < 0 ||
-      h < Math.max(o,c,l) || l > Math.min(o,c,h)) return null;
-  return { t:start, closeTime:targetAt-1, o,h,l,c,v };
+  const row: readonly unknown[] = raw[0];
+  if (![1, 2, 3, 4, 5].every(i => typeof row[i] === 'string')) return null;
+  const candle = decodeKline(row);
+  return candle.t === start && candle.closeTime === targetAt - 1 && validCandleValues(candle) ? candle : null;
 }

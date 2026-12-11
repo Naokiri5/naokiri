@@ -6,14 +6,20 @@ import { assessFastMemecoinResearch, reconstructDeepFuturesResearch } from '../c
 import { dualResearchStatus } from '../choice/dualRuntime.js';
 import { FUTURES_RESEARCH_SYMBOLS, fetchFuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
 import { catalogSummary } from '../fabric/catalog.js';
+import { signalTable, ENGINES, validateEngineGraph } from '../fabric/signals.js';
+import { sourceRegistry } from '../fabric/sourceRegistry.js';
 import { paperFillEvents } from '../exec/fillEvents.js';
 import { knowledgeRoutes } from '../knowledge/routes.js';
 import { analyzeChart } from '../chart/analysis.js';
 import { replayChart } from '../chart/replay.js';
+import { CHART_EMA_LIMIT, F02_EMA_VERSION } from '../features/indicators.js';
+import { INTERVAL_MS } from '../market/types.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { runtimeWorkspaceAccess } from '@mia/contracts/workspace-access';
 import * as auth from './auth.js';
 import * as privy from '../security/privy.js';
+import { readSessionCookie, sessionCookie } from '../security/authSession.js';
 import * as totp from '../security/totp.js';
 import { authMode, passphraseSignInAllowed, stepUpMethod, verifyStepUp } from '../security/stepUp.js';
 import { createVerifiedBackup } from '../ops/backup.js';
@@ -33,13 +39,18 @@ import { workerEffectiveness } from '../workers/effectiveness.js';
 import { workerReliability } from '../workers/reliability.js';
 import { activityFeed, overviewSnapshot } from '../dashboard/overview.js';
 import { QCI_POLICY, DOMAIN_WEIGHTS, OPPOSITION_DOMAIN_WEIGHTS } from '../qci/coordinator.js';
+import type { ConsensusRow } from '../qci/committedEvidence.js';
+import { readConsensusDetail } from '../qci/perception.js';
 import { providers } from '../providers/http.js';
+import { anthropicConfigured } from '../providers/anthropic.js';
+import { anthropicBudgetView } from '../providers/anthropicBudget.js';
+import { providerUsageSnapshot } from '../providers/usage.js';
 import { latencyReport, resetLatency } from '../core/latency.js';
 import { latencyTelemetrySnapshot, resetLoopDelay } from '../qhef/qhef.js';
 import { getControl, updateControl, displayMode } from '../core/mode.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY, policyHistory } from '../risk/policy.js';
 import { accountState, PAPER_ACCOUNT, openPositions } from '../portfolio/ledger.js';
-import { changePaperAllocation } from '../portfolio/allocation.js';
+import { changePaperAllocation, finalizePaperAllocation, readPaperAllocationReceipt } from '../portfolio/allocation.js';
 import { PaperAllocationRequest } from '../portfolio/allocationContract.js';
 import { correlation } from '../portfolio/correlation.js';
 import { calendar, reconcile } from '../portfolio/calendar.js';
@@ -60,12 +71,13 @@ import { configuredWatchdogKey, observeWatchdogHealth } from '../ops/watchdogHea
 import { authorizeWatchdogRequest, signWatchdogHealth, watchdogRequestCredentials, WATCHDOG_PATH } from '../ops/watchdogProtocol.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from '../ops/protectionHealth.js';
 import { commandStatus } from '../ops/commandStatus.js';
-import { SESSION_ENVIRONMENTS, SESSION_MINDS, paperSpotSessionPreflight, sessionPreflight } from '../ops/sessionPreflight.js';
+import { SESSION_ENVIRONMENTS, SESSION_MINDS, sessionPreflight } from '../ops/sessionPreflight.js';
+import { isObservedPaperSpotSession, paperSpotSessionView } from '../ops/paperSpotSessionView.js';
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
-import { all, get, P, tx } from '../db/db.js';
+import { all, get, isDbOpen, P, readSnapshot, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
 import { audit } from '../core/audit.js';
 import { config, inContainer } from '../config.js';
@@ -80,8 +92,8 @@ import { provider, ProviderError } from '../providers/http.js';
 import { limiter, RateLimitError } from '../core/ratelimit.js';
 import { sha256 } from '../core/util.js';
 
-const COOKIE = 'mia_session';
-const tokenOf = (req: FastifyRequest) => (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+const tokenOf = (req: FastifyRequest) => readSessionCookie(req.headers.cookie);
+const PAPER_SPOT_SESSION_PATH = '/api/session/paper-spot';
 const bad = (reply: FastifyReply, code: number, msg: string) => reply.code(code).send({ error: msg });
 /** Step-up shares the login brute-force limits (per client + global), so it can no longer be guessed freely. */
 const stepUp = (req: FastifyRequest, body: any) => verifyStepUp(
@@ -96,12 +108,15 @@ const passphraseOnly = () => {
 };
 const PW = z.string().min(1).max(1024);
 const SESSION_STEP_UP = z.object({ password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional() }).strict();
+const EXPECTED_VERSION = z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional();
+const PAPER_SESSION_VERSION_CHANGED = 'PAPER_SESSION_VERSION_CHANGED';
 /** Run Session: step-up proof plus the owner's mandate (authorized capital and duration). */
-const SESSION_RUN = z.object({
-  password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional(),
+const SESSION_RUN = SESSION_STEP_UP.extend({
   capitalCeiling: z.number().finite().positive().max(1e12),
   durationHours: z.number().int().min(MANDATE_LIMITS.minDurationHours).max(MANDATE_LIMITS.maxDurationHours),
-}).strict();
+  expectedSessionVersion: EXPECTED_VERSION,
+});
+const SESSION_CLOSE = z.strictObject({ expectedSessionVersion: EXPECTED_VERSION });
 const INTERVAL = z.enum(['15m', '1h', '4h']);
 /** Path ids and short query tokens: one string, bounded. Repeated query keys (arrays) are rejected as 400, never bound to SQL. */
 const ID = z.string().min(1).max(150);
@@ -109,6 +124,28 @@ const idOf = (req: FastifyRequest) => z.object({ id: ID }).parse(req.params).id;
 const TOKEN = z.string().trim().min(1).max(60);
 const MONTH = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM');
 const httpError = (code: number, msg: string) => Object.assign(new Error(msg), { statusCode: code });
+
+/** An observed version protects owner commands from applying to a replacement session.
+ * Backward-compatible callers can omit it. The check and mutation share the writer transaction. */
+function withPaperSessionVersion<T>(expected: number | null | undefined, mutate: () => T): T {
+  if (expected === undefined) return mutate();
+  return tx(() => {
+    const current = durableSessionStatus();
+    if ((current?.version ?? null) !== expected || (current && !isObservedPaperSpotSession(current, Date.now()))) {
+      throw Object.assign(httpError(409, 'The PAPER session changed. Refresh its status before requesting another action.'),
+        { code: PAPER_SESSION_VERSION_CHANGED });
+    }
+    return mutate();
+  });
+}
+
+function publishSessionChange(req: FastifyRequest) {
+  try {
+    bus.publish('bot', botStatusView());
+  } catch (err) {
+    req.log.warn({ err }, 'PAPER session committed but bot status could not be published');
+  }
+}
 /** Programming/infrastructure faults: these are server errors (500, logged), never "bad request". */
 const isServerFault = (e: any) => e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError
   || /^ERR_SQLITE|^SQLITE/.test(String(e?.code ?? '')) || /SQLITE_|database is locked/i.test(String(e?.message ?? ''));
@@ -137,6 +174,8 @@ export async function routes(app: FastifyInstance) {
     }
     if (err instanceof oms.OmsError) return reply.code(409).send({ error: err.message });
     if (err instanceof IncidentError) return reply.code(err.statusCode).send({ error: err.message });
+    if (err?.statusCode === 409 && err.code === PAPER_SESSION_VERSION_CHANGED)
+      return reply.code(409).send({ error: err.message, code: PAPER_SESSION_VERSION_CHANGED });
     if (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 500) return reply.code(err.statusCode).send({ error: String(err.message ?? err) });
     if (isServerFault(err) || (Number.isInteger(err?.statusCode) && err.statusCode >= 500)) {
       req.log.error({ err }, 'unhandled server error');
@@ -166,6 +205,8 @@ export async function routes(app: FastifyInstance) {
     // The exact GET machine endpoint checks its independent challenge proof before
     // any database read. Never extend this exemption to HEAD, POST or other routes.
     if (route === WATCHDOG_PATH && req.method === 'GET' && req.raw.url === WATCHDOG_PATH) return;
+    // Owner-session lookup itself reads SQLite. For this observation, do not reopen missing storage to authenticate.
+    if (route === PAPER_SPOT_SESSION_PATH && !isDbOpen()) return bad(reply, 503, 'PAPER session observation unavailable');
     if (!publicRoutes.has(route) && !auth.validSession(tokenOf(req)))
       return bad(reply, 401, 'authentication required');
     if (req.method !== 'GET' && !csrfExemptSignIn.has(route) && req.headers['x-mia-csrf'] !== '1')
@@ -179,27 +220,28 @@ export async function routes(app: FastifyInstance) {
     const { mind, environment } = z.object({ mind: z.enum(SESSION_MINDS), environment: z.enum(SESSION_ENVIRONMENTS) }).strict().parse(req.query);
     return sessionPreflight(botStatus, mind, environment);
   });
-  app.get('/api/session/paper-spot', async (_req, reply) => {
+  app.get(PAPER_SPOT_SESSION_PATH, async (_req, reply) => {
     reply.header('cache-control', 'no-store');
-    return paperSpotSessionPreflight(botStatus);
+    return paperSpotSessionView(botStatus);
   });
   app.get('/api/session/paper-soak', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
     return paperSoakTelemetry();
   });
   app.post('/api/session/paper-spot/run', async (req) => {
-    const { capitalCeiling, durationHours, ...proof } = SESSION_RUN.parse(req.body ?? {});
+    const { capitalCeiling, durationHours, expectedSessionVersion, ...proof } = SESSION_RUN.parse(req.body ?? {});
     stepUp(req, proof);
     const fence = activeEngineFence();
     if (!fence) throw httpError(409, 'The active engine must authorize a paper session.');
-    const session = authorizePaperSpotSession(botStatus, fence, { capitalCeiling, durationHours, authorizedBy: `owner:${stepUpMethod()}` });
-    bus.publish('bot', botStatusView());
+    const session = withPaperSessionVersion(expectedSessionVersion, () =>
+      authorizePaperSpotSession(botStatus, fence, { capitalCeiling, durationHours, authorizedBy: `owner:${stepUpMethod()}` }));
+    publishSessionChange(req);
     return { state: session.state };
   });
   app.post('/api/session/paper-spot/close', async (req) => {
-    z.object({}).strict().parse(req.body ?? {});
-    const session = requestPaperSpotClose();
-    bus.publish('bot', botStatusView());
+    const { expectedSessionVersion } = SESSION_CLOSE.parse(req.body ?? {});
+    const session = withPaperSessionVersion(expectedSessionVersion, requestPaperSpotClose);
+    publishSessionChange(req);
     return { state: session?.state ?? 'CLOSED' };
   });
   // ── protection incidents (persistent; owner acknowledgement) ──
@@ -225,11 +267,19 @@ export async function routes(app: FastifyInstance) {
     return reply.code(health.ready ? 200 : 503).send(await signWatchdogHealth(key, health));
   });
   app.get('/api/health', async () => ({ ok: true, version: '4.1.0', schema: SCHEMA_VERSION, setup: auth.isSetup(), offline: config.offline }));
-  app.get('/api/auth/state', async (req) => ({
-    mode: authMode(), setup: auth.isSetup(), authenticated: auth.validSession(tokenOf(req)),
-    privy: privy.privyPublicConfig(),
-    ...(auth.validSession(tokenOf(req)) ? { stepUp: stepUpMethod() } : {}),
-  }));
+  app.get('/api/auth/state', async (req, reply) => {
+    reply.header('cache-control', 'no-store, max-age=0');
+    return readSnapshot(() => {
+      const mode = authMode();
+      const sessionExpiresAt = auth.activeSessionExpiry(tokenOf(req));
+      const authenticated = sessionExpiresAt !== null;
+      const walletOwnerId = authenticated && mode === 'privy' ? privy.getLink()?.userId : undefined;
+      return { mode, setup: auth.isSetup(), authenticated, privy: privy.privyPublicConfig(),
+        ...(sessionExpiresAt === null ? {} : { workspaceAccess: runtimeWorkspaceAccess, stepUp: stepUpMethod(),
+          sessionTtlMs: Math.max(0, sessionExpiresAt - Date.now()) }),
+        ...(walletOwnerId ? { walletOwnerId } : {}) };
+    });
+  });
   app.post('/api/auth/setup', async (req, reply) => {
     // First-run setup is only accepted from this machine: on a 0.0.0.0 bind any visitor could otherwise claim ownership.
     // Containers/Codespaces reach MIA through a port forwarder (never loopback), so they are allowed too.
@@ -246,13 +296,12 @@ export async function routes(app: FastifyInstance) {
   // "connected" flag, or a browser-supplied owner role.
   app.post('/api/auth/privy/login', async (req, reply) => {
     if (authMode() !== 'privy') throw httpError(403, 'wallet login is disabled in offline recovery mode');
-    const { accessToken } = z.object({ accessToken: z.string().min(20).max(4096) }).strict().parse(req.body);
+    const { accessToken } = privy.privySignInBody.parse(req.body);
     const token = await privy.loginWithPrivy(accessToken, req.ip, { backup: () => { createVerifiedBackup(); } });
     return issue(reply, token);
   });
   app.get('/api/auth/privy/config', async () => privy.privyPublicConfig());
-  const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${config.secureCookie ? '; Secure' : ''}`;
-  app.post('/api/auth/logout', async (req, reply) => { auth.logout(tokenOf(req)); reply.header('set-cookie', `${COOKIE}=; ${cookieFlags}; Max-Age=0`); return { ok: true }; });
+  app.post('/api/auth/logout', async (req, reply) => { auth.logout(tokenOf(req)); reply.header('set-cookie', sessionCookie(undefined, config.secureCookie)); return { ok: true }; });
   app.post('/api/settings/password', async (req) => {
     passphraseOnly();
     const b = z.object({ current: PW, next: PW }).parse(req.body);
@@ -275,7 +324,7 @@ export async function routes(app: FastifyInstance) {
     const { otp } = z.object({ otp: z.string().regex(/^\d{6}$/) }).strict().parse(req.body);
     return totp.confirmEnrollment(otp, 'session:' + sha256(tokenOf(req) ?? ''));
   });
-  function issue(reply: FastifyReply, token: string) { reply.header('set-cookie', `${COOKIE}=${token}; ${cookieFlags}; Max-Age=43200`); return { ok: true }; }
+  function issue(reply: FastifyReply, token: string) { reply.header('set-cookie', sessionCookie(token, config.secureCookie)); return { ok: true }; }
 
   // ── live stream (SSE) ──
   const maxStreamFrameBytes = 64 * 1024;
@@ -336,7 +385,12 @@ export async function routes(app: FastifyInstance) {
     let replayedThrough = 0;
     const unsubscribe = telemetry.subscribe((e) => { if (e.sequence > replayedThrough) send(e); });
     const keepAlive = setInterval(() => write(': ka\n\n'), 20_000);
-    const expiry = setTimeout(() => close(true), Math.max(0, expiresAt - Date.now()));
+    // Timers can fire a millisecond before the wall clock reaches the deadline; never close early.
+    const expireAtDeadline = (): NodeJS.Timeout => setTimeout(() => {
+      if (Date.now() >= expiresAt) close(true);
+      else expiry = expireAtDeadline();
+    }, Math.max(1, expiresAt - Date.now()));
+    let expiry = expireAtDeadline();
     reply.raw.once('close', () => close(true));
     reply.raw.once('error', () => close(true));
     // The hello frame carries an SSE id: so a reconnecting browser resends it
@@ -384,8 +438,27 @@ export async function routes(app: FastifyInstance) {
       if (!market.deep.get(i.id)?.engines['1h'].last) { const reason = 'Market data provider did not return candles for this symbol — try again shortly.'; return reply.code(503).send({ unavailable: true, reason, error: reason }); }
     }
     const d = market.deep.get(i.id);
+    const engine = d?.engines[iv];
     const f = d ? { '15m': d.engines['15m'].last, '1h': d.engines['1h'].last, '4h': d.engines['4h'].last } : {};
-    return { chartIntelligence: analyzeChart(i.id, iv, d?.engines[iv].candles ?? [], Date.now()), instrument: i, ticker: market.tickers.get(i.id) ?? null, candles: d ? [...d.engines[iv].candles.slice(-300), ...(d.forming[iv] ? [{ ...d.forming[iv], forming: true }] : [])] : [], features: d?.engines[iv].last ?? null,
+    const observedAt = Date.now();
+    const points = engine?.chartEmaObservations() ?? [];
+    const integrityIssues = [...(d?.integrityIssues?.[iv] ?? [])];
+    const prefixReceipt = engine?.chartEmaInputsAvailableThrough();
+    if ((prefixReceipt != null && prefixReceipt > observedAt)
+        || points.some(point => point.knownAt !== null
+          && (point.knownAt < point.t + INTERVAL_MS[iv] || point.knownAt > observedAt))) {
+      integrityIssues.push('candle receipt clock failed validation');
+    }
+    const chartIntelligence = analyzeChart(i.id, iv, engine?.candles ?? [], observedAt, {
+      observations: points, integrityIssues, atrSlope: engine?.chartAtrSlope(iv, observedAt),
+    });
+    const chartBlocked = integrityIssues.length > 0
+      || (points.length > 0 && chartIntelligence.issues.some(issue => issue !== 'stale candle history'));
+    const state = chartBlocked ? 'INTEGRITY_BLOCKED' : points.length === 0 ? 'UNAVAILABLE'
+      : chartIntelligence.issues.includes('stale candle history') ? 'STALE' : 'AVAILABLE';
+    const emaSeries = { schemaVersion: 'mia.chart-ema.v1', instrumentId: i.id, interval: iv, state, observedAt,
+      formulaId: 'F02', formulaVersion: F02_EMA_VERSION, points: chartBlocked ? [] : points };
+    return { chartIntelligence, emaSeries, instrument: i, ticker: market.tickers.get(i.id) ?? null, candles: d ? [...d.engines[iv].candles.slice(-CHART_EMA_LIMIT), ...(d.forming[iv] ? [{ ...d.forming[iv], forming: true }] : [])] : [], features: engine?.last ?? null,
       book: d?.book ? { bids: d.book.bids.slice(0, 20), asks: d.book.asks.slice(0, 20), ts: d.book.ts } : null, impact: bookImpact(d?.book ?? null, 'buy', 10_000), cross: d?.cross ?? {},
       quality: assessQuality(i.id), safety: assessCexAsset(i.id), regime: classifyRegime(d?.engines['1h'].last ?? null), indicators: readIndicators(f), prints: recentPrints(500).filter((p) => p.instrumentId === i.id).slice(0, 30) };
   });
@@ -403,6 +476,11 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/scanner', async () => ({ board: [...board.values()].sort((a, b) => b.quoteVolume - a.quoteVolume), decisions: recentDecisions().map(slim), rejections: rejections.slice(-150).reverse(), waitingCapacity: waitingCandidates(), lastScanAt: market.lastScanAt, strategies: STRATEGIES.map((s) => ({ id: s.id, name: s.name, version: s.version, interval: s.interval, regimes: s.suitableRegimes, description: s.description })) }));
   // Authenticated research and replay views.
   app.get('/api/fabric/catalog', async () => catalogSummary());
+  app.get('/api/fabric/synapse', async () => ({
+    schemaVersion: 'synapse.v2' as const,
+    signals: signalTable(), engines: ENGINES, graphErrors: validateEngineGraph(), sources: sourceRegistry(),
+    dispatcher: 'NOT_WIRED: producers still publish on the in-process bus; the SYNAPSE dispatcher is tested but not yet attached',
+  }));
   app.get('/api/fabric/events', async (req) => {
     const query = z.object({
       after: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
@@ -424,7 +502,7 @@ export async function routes(app: FastifyInstance) {
     try {
       if (config.offline) throw new Error('FUTURES_RESEARCH_OFFLINE');
       const snapshot = await fetchFuturesResearchSnapshot(symbol);
-      return reconstructDeepFuturesResearch(snapshot);
+      return reconstructDeepFuturesResearch(snapshot, Date.now());
     } catch (error: unknown) {
       return {
         version: 'mia-dual-research-v1' as const, lane: 'DEEP_FUTURES' as const,
@@ -462,7 +540,19 @@ export async function routes(app: FastifyInstance) {
     const projection = sequenceForDecision(idOf(req));
     return projection ?? bad(reply, 404, 'not found');
   });
-  app.get('/api/decisions/:id', async (req, reply) => { const r = get<any>('SELECT report, consensus_id FROM decisions WHERE id=?', idOf(req)); if (!r) return bad(reply, 404, 'not found'); const c = get<any>('SELECT record FROM consensus_records WHERE id=?', r.consensus_id); return { report: P(r.report), consensus: c ? P(c.record) : null }; });
+  app.get('/api/decisions/:id', async (req, reply) => {
+    const row = get<{ report: string } & (ConsensusRow | { id: null })>(
+      `SELECT d.report, c.* FROM decisions d
+       LEFT JOIN consensus_records c ON c.id=d.consensus_id AND c.candidate_id=d.candidate_id AND c.instrument=d.instrument
+       WHERE d.id=?`, idOf(req),
+    );
+    if (!row) return bad(reply, 404, 'not found');
+    const report = P<{ consensus?: { id?: unknown } | null } | null>(row.report);
+    // Reanalysis can record multiple rounds for the same candidate. Require the original report's link.
+    const consensus = row.id !== null && report?.consensus?.id === row.id
+      ? readConsensusDetail(row) : null;
+    return { report, consensus };
+  });
   app.post('/api/analyze', async (req) => { const { symbol, strategyId } = z.object({ symbol: z.string().min(1).max(20), strategyId: z.string().max(60).optional() }).parse(req.body); const i = market.bySymbol(symbol); if (!i) throw httpError(404, 'unknown symbol'); limit(req, 'analyze', 'analysis'); return analyzeInstrument(i.id, strategyId); });
 
   // ── AI intelligence (workers / QCI) ──
@@ -477,7 +567,11 @@ export async function routes(app: FastifyInstance) {
       domains: DOMAINS.map((d) => ({ domain: d, weight: DOMAIN_WEIGHTS[d], oppositionWeight: OPPOSITION_DOMAIN_WEIGHTS[d], required: REQUIRED_DOMAINS.includes(d), workers: WORKERS.filter((w) => w.domain === d).length })), policy: QCI_POLICY, pool: POOL, consensus: recs,
       note: 'Workers are deterministic, versioned evaluators running in a bounded pool — not LLM agents. Confidence is NOT_CALIBRATED until walk-forward calibration is performed.' };
   });
-  app.get('/api/consensus/:id', async (req, reply) => { const r = get<any>('SELECT record FROM consensus_records WHERE id=?', idOf(req)); return r ? P(r.record) : bad(reply, 404, 'not found'); });
+  app.get('/api/consensus/:id', async (req, reply) => {
+    const row = get<ConsensusRow>('SELECT * FROM consensus_records WHERE id=?', idOf(req));
+    if (!row) return bad(reply, 404, 'not found');
+    return readConsensusDetail(row) ?? bad(reply, 500, 'consensus record unavailable');
+  });
   // Evidence integrity: entries pause while closed-trade evidence is broken; acknowledging re-enables risk, so step-up.
   app.get('/api/evidence-integrity', async () => evaluateEvidenceIntegrity());
   app.post('/api/evidence-integrity/acknowledge', async (req) => {
@@ -563,6 +657,17 @@ export async function routes(app: FastifyInstance) {
     const allocationReceipt = changePaperAllocation(b);
     return { ...accountState(), allocationReceipt };
   });
+  const allocationReceiptPath = z.object({ requestId: PaperAllocationRequest.shape.requestId }).strict();
+  app.get('/api/bot/allocation/:requestId', async (req, reply) => {
+    const { requestId } = allocationReceiptPath.parse(req.params);
+    reply.header('cache-control', 'no-store');
+    return readPaperAllocationReceipt(requestId);
+  });
+  app.post('/api/bot/allocation/:requestId/finalize', async (req) => {
+    const { requestId } = allocationReceiptPath.parse(req.params);
+    z.strictObject({}).parse(req.body ?? {});
+    return finalizePaperAllocation(requestId);
+  });
   app.get('/api/portfolio', async () => {
     const acct = accountState(); const pos = oms.listPositions();
     const curve = all<any>("SELECT closed_at t, realized_pnl p FROM positions WHERE status='CLOSED' ORDER BY closed_at"); let eq = acct.deposits; const equityCurve = curve.map((c) => ({ t: c.t, equity: (eq += c.p) }));
@@ -620,7 +725,13 @@ export async function routes(app: FastifyInstance) {
   app.post('/api/wallet/freeze', async (req) => { const b = z.object({ on: z.boolean(), password: PW.optional() }).parse(req.body); if (!b.on) stepUp(req, b); wallet.setWithdrawalFreeze('owner', b.on); return { frozen: b.on }; });
 
   // ── connections / notifications / settings / QA ──
-  app.get('/api/connections', async () => ({ providers: providers(), latency: latencyReport() }));
+  app.get('/api/connections', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const sources = providers();
+    return { providers: sources, latency: latencyReport(), usage: {
+      ...providerUsageSnapshot(sources.map(source => source.id)), anthropicDailyBudget: anthropicBudgetView(),
+    } };
+  });
 
   // ── Phase 1 workspaces ──
   app.get('/api/qhef', async () => qhefReport());
@@ -662,7 +773,8 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/notifications', async () => listNotifications(300));
   app.post('/api/notifications/read', async (req) => { const { id } = z.object({ id: z.string().min(1).max(64).optional() }).parse(req.body ?? {}); markRead(id); return { ok: true }; });
   app.post('/api/notifications/test', async () => ({ id: notify('INFO', 'Test notification', 'Delivery check from Settings', 'settings') }));
-  app.get('/api/settings', async () => ({ notifyPrefs: getSetting('notifyPrefs', { telegramMinSeverity: 'WARNING', quietHoursUtc: null }), calendarTzOffsetMin: getSetting('calendarTzOffsetMin', 0), joe: { model: config.joeModel, llm: !!config.anthropicApiKey, tools: JOE_TOOL_NAMES }, telegram: { configured: !!config.telegramBotToken } }));
+  const joeModelAvailable = () => anthropicConfigured() && anthropicBudgetView().state === 'AVAILABLE';
+  app.get('/api/settings', async () => ({ notifyPrefs: getSetting('notifyPrefs', { telegramMinSeverity: 'WARNING', quietHoursUtc: null }), calendarTzOffsetMin: getSetting('calendarTzOffsetMin', 0), joe: { model: config.joeModel, llm: joeModelAvailable(), tools: JOE_TOOL_NAMES }, telegram: { configured: !!config.telegramBotToken } }));
   app.post('/api/settings/notify', async (req) => { const b = z.object({ telegramMinSeverity: z.enum(['INFO', 'WARNING', 'CRITICAL']), quietHoursUtc: z.tuple([z.number().int().min(0).max(23), z.number().int().min(0).max(23)]).nullable() }).parse(req.body); setSetting('notifyPrefs', b); return { ok: true }; });
   /** Read-only parity witness. Uses existing mode, policy and G01–G14 sources; NEVER authorizes a trade. */
   app.get('/api/trading/parity', async () => {
@@ -689,7 +801,7 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/audit', async () => recentAudit(200));
 
   // ── Trader Joe ──
-  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: !!config.anthropicApiKey, model: config.joeModel }));
+  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: joeModelAvailable(), model: config.joeModel }));
   app.post('/api/joe', async (req) => { const { message } = z.object({ message: z.string().min(1).max(4000) }).parse(req.body); limit(req, 'joe', 'Trader Joe'); return askJoe(message); });
 }
 const slim = (r: any) => ({ id: r.id, asset: r.asset, instrumentId: r.instrumentId, strategy: r.strategy, regime: r.regime, decision: r.decision, finalDecision: r.finalDecision, score: r.opportunity.score, consensus: r.consensus, createdAt: r.createdAt, entryCondition: r.entryCondition, invalidation: r.invalidation, stopLoss: r.stopLoss, takeProfit: r.takeProfit, risk: r.risk ? { decision: r.risk.decision, reasonCodes: r.risk.reasonCodes } : null, missing: r.missingInformation });

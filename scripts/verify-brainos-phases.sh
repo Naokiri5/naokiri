@@ -61,8 +61,10 @@ step promotion-shell-syntax bash -n scripts/promote-live-bounded.sh
 step feature-ingest-latency node --import tsx scripts/benchmark-feature-ingest.mjs
 (
   cd server
+  # Keep the real QCI commit deadline in the evidence gate. Run shuffled files
+  # serially so unrelated fixtures cannot contend for the same CI CPU budget.
   for seed in 13701 13702 13703; do
-    step "p0-$seed" node ../node_modules/vitest/vitest.mjs run \
+    step "p0-$seed" node ../node_modules/vitest/vitest.mjs run --no-file-parallelism \
       --sequence.shuffle --sequence.seed="$seed" \
       --reporter=default --reporter=json --outputFile.json="$WORK/logs/p0-$seed.json" \
       --reporter=junit --outputFile.junit="$WORK/logs/p0-$seed.xml" \

@@ -1,5 +1,6 @@
 import { WORKERS } from '../../workers/registry.js';
 import type { BrainAgentContract, BrainSkillContract, ComputationalLane, ReadinessStatus } from './contracts.js';
+import { MATH50_CATALOG } from './formulaCatalog.js';
 
 /**
  * One internal skill manifest: never a second implementation of market/risk/OMS.
@@ -101,6 +102,7 @@ export function brainRegistryOverview() {
     skills: BRAIN_SKILLS.length, indicatorSpecialistsAreSeparate: true,
     readySkillDefinitions: BRAIN_SKILLS.filter(s=>s.status==='READY').length,
     blockedSkillDefinitions: BRAIN_SKILLS.filter(s=>s.status==='BLOCKED').length,
+    formulaCatalog: MATH50_CATALOG,
     tradingAuthority: false as const,
     note: 'Roles wrap the canonical worker registry. Skills describe canonical modules; source/evidence readiness is evaluated per request.',
   };

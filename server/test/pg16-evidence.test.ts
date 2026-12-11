@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../src/config.js';
-import { PG16_REQUIRED_SUITE_COUNT, PG16_REQUIRED_TESTS, PG16_SCHEMA, makePg16Manifest, verifyPg16Evidence, verifyPg16Manifest } from '../src/qa/pg16Evidence.js';
+import { PG16_REQUIRED_SUITE_COUNT, PG16_REQUIRED_TEST_FILES, PG16_REQUIRED_TESTS, PG16_SCHEMA, makePg16Manifest, verifyPg16Evidence, verifyPg16Manifest } from '../src/qa/pg16Evidence.js';
 
 const REVISION = 'a'.repeat(40);
 
@@ -12,8 +12,8 @@ const sample = () => ({
   startTime: 1_800_000_000_000, success:true, numTotalTests:PG16_REQUIRED_TESTS.length,
   numPassedTests:PG16_REQUIRED_TESTS.length, numFailedTests:0, numPendingTests:0, numTodoTests:0,
   numTotalTestSuites:PG16_REQUIRED_SUITE_COUNT, numPassedTestSuites:PG16_REQUIRED_SUITE_COUNT, numFailedTestSuites:0, numPendingTestSuites:0,
-  testResults:[{name:'server/test/postgres-distributed.test.ts',status:'passed', assertionResults:
-    PG16_REQUIRED_TESTS.map(ref=>({fullName:ref.fullName,status:'passed'}))}],
+  testResults: PG16_REQUIRED_TEST_FILES.map(file => ({ name: file, status: 'passed', assertionResults:
+    PG16_REQUIRED_TESTS.filter(ref => ref.file === file).map(ref => ({ fullName: ref.fullName, status: 'passed' })) })),
 });
 describe('dedicated PostgreSQL 16 test evidence', () => {
   it('requires every real PostgreSQL assertion and rejects zero-test or skipped-run success', () => {
@@ -29,17 +29,21 @@ describe('dedicated PostgreSQL 16 test evidence', () => {
     extra.numTotalTests++; extra.numPassedTests++;
     expect(verifyPg16Evidence(extra).ok).toBe(false);
     // A prior rehearsal report, even with consistent totals and a new digest,
-    // cannot satisfy the TITAN exit-writer fault regression.
-    const prior = sample();
-    const title = 'rolls back a killed exit writer and reconciles a committed partial exit across independent connections';
-    const index = prior.testResults[0].assertionResults.findIndex(assertion => assertion.fullName.endsWith(' ' + title));
-    expect(index).toBeGreaterThanOrEqual(0);
-    prior.testResults[0].assertionResults.splice(index, 1);
-    prior.numTotalTests--; prior.numPassedTests--;
-    const raw = Buffer.from(JSON.stringify(prior));
-    expect(verifyPg16Manifest(REVISION, makePg16Manifest(REVISION, raw), raw)).toMatchObject({
-      ok: false, reason: expect.stringContaining(title + ': assertion missing'),
-    });
+    // cannot satisfy the TITAN fault or QUANTUM 12-writer race regressions.
+    for (const title of [
+      'rolls back a killed exit writer and reconciles a committed partial exit across independent connections',
+      'settles one partial exit under twelve competing real PostgreSQL writers',
+    ]) {
+      const prior = sample();
+      const index = prior.testResults[0].assertionResults.findIndex(assertion => assertion.fullName.endsWith(' ' + title));
+      expect(index).toBeGreaterThanOrEqual(0);
+      prior.testResults[0].assertionResults.splice(index, 1);
+      prior.numTotalTests--; prior.numPassedTests--;
+      const raw = Buffer.from(JSON.stringify(prior));
+      expect(verifyPg16Manifest(REVISION, makePg16Manifest(REVISION, raw), raw)).toMatchObject({
+        ok: false, reason: expect.stringContaining(title + ': assertion missing'),
+      });
+    }
   });
 
   it('requires passing suites and exact assertion identities even when report counters match', () => {
@@ -52,12 +56,27 @@ describe('dedicated PostgreSQL 16 test evidence', () => {
     const missingStart = sample();
     missingStart.startTime = 0;
     expect(verifyPg16Evidence(missingStart).ok).toBe(false);
-    for (const suiteCount of [1, 3, 100]) {
+    for (const suiteCount of [PG16_REQUIRED_TEST_FILES.length, PG16_REQUIRED_SUITE_COUNT - 1, 100]) {
       const invalid = sample();
       // Matching totals cannot disguise an impossible suite inventory.
       invalid.numTotalTestSuites = invalid.numPassedTestSuites = suiteCount;
       expect(verifyPg16Evidence(invalid)).toMatchObject({ok:false, reason:expect.stringContaining('inventory')});
     }
+  });
+
+  it('requires the isolated protection transport suite even when settlement checks pass', () => {
+    const report = sample();
+    const omitted = report.testResults.pop()!;
+    report.numTotalTests -= omitted.assertionResults.length;
+    report.numPassedTests -= omitted.assertionResults.length;
+    report.numTotalTestSuites -= 2;
+    report.numPassedTestSuites -= 2;
+    expect(verifyPg16Evidence(report)).toMatchObject({
+      ok: false, reason: expect.stringContaining('completes protection while the combined tick waits for books: assertion missing'),
+    });
+    const wrongStatus = sample();
+    Object.assign(wrongStatus.testResults[1], { status: undefined });
+    expect(verifyPg16Evidence(wrongStatus).ok).toBe(false);
   });
 
   it('binds PostgreSQL rehearsal evidence to the exact revision and raw bytes without certifying LIVE', () => {

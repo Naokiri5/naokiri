@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
+import { decisionRecordPath } from '../nav';
+import { observationCount, readControlObservation, readDitasPaperPerformance } from '../dashboardObservations';
 import { Action, Badge, Card, Empty, ErrorLine, Modal, Page, Stat, Tabs } from '../ui';
 import { StepUp } from './Trading';
 
 const tabs = ['Overview', 'Decision ledger', 'Decision Twin', 'Strategy passports', 'Calibration', 'Execution quality', 'Intelligence evaluation', 'Foundation coverage'];
-const count = (v: unknown) => Array.isArray(v) ? v.length : typeof v === 'number' ? v : 0;
+type EventDetail = { event?: { kind?: string; decisionId?: string | null; payload?: { report?: { id?: unknown } | null } } };
 function forecastCohortLabel(key: string) {
   try {
     const [target, instrument, model, horizon, deadband, lead] = JSON.parse(key);
@@ -23,42 +25,54 @@ export function Ditas() {
   const { data, error, loading, reload } = useApi(`/api/ditas${cohort ? `?cohort=${encodeURIComponent(cohort)}` : ''}`, { topics: ['scan', 'decision', 'order', 'position', 'mode'], every: 30_000 });
   const [tab, setTab] = useState(tabs[0]);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [detail, setDetail] = useState<{ title: string; value: unknown } | null>(null);
+  const [detail, setDetail] = useState<{ title: string; value: unknown; decisionPath?: string } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const inspectEvent = async (id: string) => {
     setOpening(id); setDetailError(null);
-    try { setDetail({ title: 'Decision evidence and market snapshot', value: await api(`/api/ditas/events/${encodeURIComponent(id)}`) }); }
+    try {
+      const value = await api<EventDetail>(`/api/ditas/events/${encodeURIComponent(id)}`);
+      const event = value?.event;
+      const decisionPath = event?.kind === 'DECISION' && event.decisionId === event.payload?.report?.id
+        ? decisionRecordPath(event.decisionId) : undefined;
+      setDetail({ title: 'Decision evidence and market snapshot', value, decisionPath });
+    }
     catch (e: any) { setDetailError(e.message); }
     finally { setOpening(null); }
   };
-  const counts = data?.counts;
+  const counts = error ? null : data?.counts;
+  const actual = error ? null : readDitasPaperPerformance(data?.actual);
+  const controls = error ? null : readControlObservation(data?.controls);
+  const controlStatus = !controls ? 'Controls unavailable' : controls.emergency ? 'EMERGENCY'
+    : controls.pausedNewOrders ? 'PAUSED' : 'Pause and emergency off';
+  const forecastCount = observationCount(counts?.forecasts);
   const reportedCalibration = data?.calibration;
   const pendingCalibration = (reportedCalibration?.cohort ?? '') !== cohort;
-  const calibration = pendingCalibration ? undefined : reportedCalibration;
+  const calibration = error || pendingCalibration ? undefined : reportedCalibration;
   const direction = calibration?.sourceVerified?.direction;
-  const calibrationStatus = pendingCalibration ? (error && !loading ? 'UNAVAILABLE' : 'LOADING') : calibration?.status ?? 'UNCALIBRATED';
+  const calibrationStatus = error ? 'UNAVAILABLE' : pendingCalibration || (!data && loading) ? 'LOADING' : calibration?.status ?? 'UNAVAILABLE';
   return <Page title="DITAS · Decision intelligence" sub="Inspect the evidence behind decisions, strategy health and hypothetical alternatives. Every result is tied to stored records."
-    right={<><Badge v={data?.controls?.mode ?? 'OBSERVE'} /><Link className="pill" to="/risk">Risk & emergency controls</Link><button className="sm" onClick={() => { reload(); setRefreshKey((k) => k + 1); }} disabled={loading}>Refresh</button></>}>
+    right={<><Badge v={controls?.mode ?? 'Mode unavailable'} /><Link className="pill" to="/risk">Risk & emergency controls</Link><button className="sm" onClick={() => { reload(); setRefreshKey((k) => k + 1); }} disabled={loading}>Refresh</button></>}>
     <ErrorLine e={error} /><ErrorLine e={detailError} />
     <div className="banner info">Research and paper trading. Decision Twin results are hypothetical simulations; rule strength and specialist agreement are not calibrated win probabilities. Live execution remains locked.</div>
     <div className="grid g4" style={{ marginBottom: 14 }}>
-      <Stat k="Decision events" v={counts?.events ?? '—'} s="Append-only decision history" />
-      <Stat k="Market snapshots" v={counts?.snapshots ?? '—'} s="Evidence available at the decision time" />
-      <Stat k="Decision Twin runs" v={counts?.twins ?? '—'} s="Hypothetical; separate from paper fills" />
-      <Stat k="Forecast outcomes" v={counts?.outcomes ?? '—'} s={`${counts?.forecasts ?? 0} probability forecasts recorded`} />
+      <Stat k="Decision events" v={observationCount(counts?.events) ?? '—'} s="Append-only decision history" />
+      <Stat k="Market snapshots" v={observationCount(counts?.snapshots) ?? '—'} s="Evidence available at the decision time" />
+      <Stat k="Decision Twin runs" v={observationCount(counts?.twins) ?? '—'} s="Hypothetical; separate from paper fills" />
+      <Stat k="Forecast outcomes" v={observationCount(counts?.outcomes) ?? '—'} s={forecastCount === null ? 'Forecast count unavailable' : `${forecastCount} probability forecasts recorded`} />
     </div>
     <Tabs tabs={tabs} value={tab} onChange={setTab} />
     {!data && !error && <Empty>Loading DITAS records…</Empty>}
     {data && tab === 'Overview' && <div className="col" style={{ gap: 14 }}>
       <div className="grid g2">
-        <Card title="Actual portfolio · PAPER" right={<Badge v="PAPER" tone="b-violet" />}>
-          <div className="kv"><span>Recorded orders</span><span>{count(data.actual?.orders)}</span><span>Recorded fills</span><span>{count(data.actual?.fills)}</span><span>Closed positions</span><span>{count(data.actual?.closedPositions)}</span><span>Realized PnL</span><span>{fmt.usd(data.actual?.realizedPnl)}</span><span>Fees</span><span>{fmt.usd(data.actual?.fees)}</span></div>
+        <Card title="Actual portfolio · PAPER" right={actual && <Badge v="PAPER" tone="b-violet" />}>
+          {actual ? <div className="kv"><span>Recorded orders</span><span>{actual.orders}</span><span>Recorded fills</span><span>{actual.fills}</span><span>Closed positions</span><span>{actual.closedPositions}</span><span>Realized PnL</span><span>{fmt.usd(actual.realizedPnl)}</span><span>Fees</span><span>{fmt.usd(actual.fees)}</span></div>
+            : <Empty>Paper performance unavailable.</Empty>}
           <p className="hint">Paper execution records from the existing OMS and portfolio ledger. Simulated Decision Twin returns are excluded.</p>
           <Link to="/history">Inspect orders and fills</Link>
         </Card>
         <Card title="Calibration & operating state">
-          <div className="col"><div className="row"><Badge v={calibrationStatus} tone="b-warn" /><Badge v={data.controls?.emergency ? 'EMERGENCY' : data.controls?.pausedNewOrders ? 'PAUSED' : 'MONITORING'} /></div>
+          <div className="col"><div className="row"><Badge v={calibrationStatus} tone="b-warn" /><Badge v={controlStatus} /></div>
             <div className="hint">{calibration?.note ?? 'Probability forecasts require observed outcomes and sufficient samples. Evidence scores are not converted into probabilities.'}</div>
             <div className="row"><Link to="/risk">Risk Center</Link><Link to="/intelligence">Agent evidence</Link><Link to="/qhef">Performance</Link><Link to="/qa">Release gates</Link></div></div>
         </Card>
@@ -94,7 +108,12 @@ export function Ditas() {
         </label>
         <div className="hint">Calibration evaluates stored probability forecasts against outcomes. It does not turn chart confidence, opportunity scores or votes into win probabilities.</div>
         {direction && <>
-          <div className="kv"><span>Venue-verified direction outcomes</span><span>{direction.sample}</span><span>Three-way Brier score</span><span>{fmt.num(direction.brierScore, 4)}</span><span>Three-way log loss</span><span>{fmt.num(direction.logLoss, 4)}</span></div>
+          <div className="kv">
+            <span>Venue-verified direction outcomes</span><span>{direction.sample}</span>
+            <span>Three-way Brier score (0–2)</span><span>{fmt.num(direction.brierScore, 4)}</span>
+            <span>Normalized three-way Brier score (0–1)</span><span>{fmt.num(direction.normalizedBrierScore, 4)}</span>
+            <span>Three-way log loss</span><span>{fmt.num(direction.logLoss, 4)}</span>
+          </div>
           <div className="hint">The reliability bins below evaluate the bullish outcome against all other outcomes.</div>
         </>}
         <div className="kv"><span>Matched outcomes</span><span>{calibration?.sample ?? calibration?.sampleSize ?? 0}</span><span>Brier score</span><span>{fmt.num(calibration?.brierScore, 4)}</span><span>Log loss</span><span>{fmt.num(calibration?.logLoss, 4)}</span><span>Expected calibration error</span><span>{fmt.num(calibration?.ece, 4)}</span></div>
@@ -109,7 +128,10 @@ export function Ditas() {
     {data && tab === 'Foundation coverage' && <Card title="Implementation coverage" flush><div className="tablewrap"><table><thead><tr><th>Foundation</th><th>Status</th><th>Scope and limitations</th></tr></thead><tbody>
       {(data.coverage ?? []).map((c: any) => <tr key={c.foundation}><td>{c.foundation}</td><td><Badge v={c.status} /></td><td>{c.detail}</td></tr>)}
     </tbody></table></div><div style={{ padding: 14 }} className="hint">A passing test suite does not certify live trading, calibrated forecasts or strategy profitability. See the release gates for outstanding evidence.</div></Card>}
-    {detail && <Modal title={detail.title} onClose={() => setDetail(null)}><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '65vh', overflowY: 'auto', fontSize: 12 }}>{JSON.stringify(detail.value, null, 2)}</pre></Modal>}
+    {detail && <Modal title={detail.title} onClose={() => setDetail(null)}>
+      {detail.decisionPath && <p><Link to={detail.decisionPath}>Open decision record</Link></p>}
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '65vh', overflowY: 'auto', fontSize: 12 }}>{JSON.stringify(detail.value, null, 2)}</pre>
+    </Modal>}
   </Page>;
 }
 

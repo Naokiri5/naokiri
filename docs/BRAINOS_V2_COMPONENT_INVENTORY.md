@@ -106,7 +106,7 @@ Classes: **V** verified · **U** implemented but untested · **P** partial · **
 | 60 | Latency Telemetry | `core/latency.ts` (12 importers), `qhef/qhef.ts`, `/qhef` | V | Per-stage percentiles; V2 benchmark script. |
 | 61 | Fault Recovery | `ops/lease.ts`, `ops/shutdown.ts`, `exec/recovery.ts`, crashpoint tests | V | SIGKILL takeover and SIGTERM drain tests. |
 | 62 | Persistent Audit Ledger | `core/audit.ts` (hash chain, 22 importers) | V | `ops/leaseWitness.ts` is test-only (D). |
-| 63 | Independent Runtime Manager | `bot/bot.ts` + Railway (`Dockerfile`, `railway.json` in PR #138) | B | Not deployed or verified. |
+| 63 | Independent Runtime Manager | `bot/bot.ts` lane scheduler; no approved continuous host yet (ADR-INFRA-001) | B | Not deployed or verified. Host decision is gap G0 in `docs/brainos/DRAFT_RECOVERY_REGISTRY.md`. |
 | 64 | Release Certification | `qa/gates.ts` (G01–G14), `exec/demoLiveParity.ts` (D) | V | LIVE is locked; gates fail closed. |
 
 **Totals.** V 30 · P 23 · disconnected modules 6 (`deepCycle`, `demoLiveParity`, `dpbm`, `coldLane`, `leaseWitness`,
@@ -126,7 +126,7 @@ validated `fabric` envelope.
 | W6 | `core/bus.ts` | In-process pub/sub | Untyped; no schema, dedupe or version | Validate trading-relevant topics with `fabric/contracts.ts` at publish (no second bus) | — | Medium | Contract tests | Invalid events rejected | P2 |
 | W7 | `lab/exits.ts` | Exit capsule | No liquidity-collapse or momentum-exhaustion exits; no priority order | Extend the capsule with the roadmap's exit priority; protection lane only | W1 for FAST | High | Exit priority and partial-fill persistence | No duplicate close; exits allowed while entries are halted | P1 |
 | W8 | futures | — | No margin, liquidation or reduce-only model | New `portfolio/futuresMargin.ts` owned by the portfolio domain; never reuse spot sizing | Contract specs | High | Margin invariants | Entry denied when the liquidation buffer is breached | P1 for DEEP |
-| W9 | runtime | — | Railway not verified | Merge PR #138's Railway foundation; staging soak | Owner | High | Restart and volume tests | 7–14 day unattended PAPER run | P0 for autonomy |
+| W9 | runtime | — | No approved continuous host (Vercel API is 503 by design) | Owner picks an ADR-INFRA-001 host (G0), then G1–G9 in the recovery registry; PR #138 is not merged | Owner | High | Restart and recovery tests | 7–14 day unattended PAPER run | P0 for autonomy |
 | W10 | `portfolio/calendar.reconcile` | Ledger reconciliation, called inside the OMS entry transaction (`ops/paperSpotEntry.ts`), by approvals and by every readiness poll | **Fixed (migration 8).** The per-position join rescanned every ledger entry (no index on `ledger_entries.ref` or `orders.position_id`): 8 ms at 100 closed trades, 30 ms at 200, 117 ms at 400 (quadratic; ~70 s extrapolated at 10,000), all while holding the write lock that protective exits need | Two indexes, index-only migration 8: 400 trades 3.2 ms, 1,000 8 ms, 10,000 89 ms, 50,000 470 ms (linear). Follow-up: reconcile incrementally per closed position so the entry path does no full-ledger work | — | High | `reconcile-scaling.test.ts` (fails at ratio 15.5 without the indexes) | Entry-path reconciliation O(1) per trade | P0 done; follow-up P1 |
 | W11 | `risk/gate.ts` sizing + `exec/oms.ts` cap | Position notional cap | **Fixed:** the gate now sizes the cap at the worst permitted entry (top ask + `maxSlippageBps`), so fills within the slippage policy fit; the OMS cap check remains a backstop (`oms.test.ts`, `session-simulation.test.ts`). Previously: when the 25% cap sizes a position (tight stops), the gate sizes it at the top ask but the OMS enforces the cap at the executed price, so any fill worse than the top ask is refused (`POSITION_NOTIONAL_LIMIT`). The historical simulator refused 9 of 15 synthetic `trend_pullback` signals for this reason | Size the cap against the worst permitted entry in the gate | Trading-risk review | Medium | Simulator + gate parity tests | Capped setups fill when slippage is within policy | P1 |
 | W12 | `ops/tradingMandate.ts` | Capital ceiling = open cost + realized loss | No limit on unrealized session loss, no pre-trade loss headroom, no latched breach / REFLEX suspension, no stale-quote fail-closed. An earlier separate `brainos_session_boundaries` design (PR branch `naokiri/jolly-wozniak-8q7ial`, commits `60f9f7a`, `4f5a70f`) did these but duplicated the mandate and collided on migration 7; it was withdrawn | Add an optional `max_session_loss` to the mandate (new migration) and reuse its liquidation-value, headroom and latch rules | — | High | Port the withdrawn tests to the mandate | One capital authority; loss limit enforced in the OMS and by the protection lane | P1 |
@@ -158,8 +158,8 @@ QHEF and DITAS links behind an owner-only "Operations" section. Low risk, fronte
 
 ## 5. Prioritized backlog
 
-1. **P0** — Merge #139 into #137 once its CI passes. Reconcile #137 with #138, keeping the #138 landing page and Railway files.
-2. **P0** — W9 Railway staging plus a 7–14 day unattended PAPER run on the spot lane, the only executable lane.
+1. **P0** — Merge #139 into #137 once its CI passes. #137 is now contained in #140. Do not merge #138's Railway files (ADR-INFRA-001); re-cut its landing page on #140 if wanted.
+2. **P0** — W9: close gaps G0–G9 under ADR-INFRA-001, then a 7–14 day unattended PAPER run on the spot lane, the only executable lane.
 3. **P0 (FAST)** — W1 Solana trade feed → `TradeBarBuilder` → `volumeSpike` evidence into FLIN (needs owner credentials).
 4. **P1** — W2 token safety, W3 net EV, W7 exit priority, W8 futures margin.
 5. **P2** — W4/W5/W6 disconnected-module decisions and validated bus topics; Autopilot P&L and exposure tiles.

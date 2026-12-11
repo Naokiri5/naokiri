@@ -1,28 +1,40 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config.js';
 import { getControl } from '../src/core/mode.js';
-import { get, getDb, readOnlySnapshot, run, tx } from '../src/db/db.js';
+import { closeDb, get, getDb, readOnlySnapshot, run, tx } from '../src/db/db.js';
 import { askJoe, commandMode } from '../src/joe/joe.js';
+import { claudeReasoner } from '../src/knowledge/claudeReasoner.js';
+import { updateDocumentMeta, uploadDocument, waitForIdle } from '../src/knowledge/store.js';
 import { market } from '../src/market/store.js';
 import { acquireOrRenewLease } from '../src/ops/lease.js';
 import { accountState, checkpointPortfolioMarks } from '../src/portfolio/ledger.js';
+import { anthropicBudgetView } from '../src/providers/anthropicBudget.js';
 import { freshDb, seedInstrument } from './helpers.js';
 
-const { createMessage } = vi.hoisted(() => ({ createMessage: vi.fn() }));
-vi.mock('@anthropic-ai/sdk', () => ({ default: class {
-  static APIError = Error;
-  beta = { messages: { create: createMessage } };
-} }));
-
-const originalKey = config.anthropicApiKey;
+const createMessage = vi.fn();
+const original = { offline: config.offline, anthropicApiKey: config.anthropicApiKey,
+  anthropicDailyRequestLimit: config.anthropicDailyRequestLimit };
+let dir: string;
 
 beforeEach(() => {
-  freshDb();
+  dir = mkdtempSync(join(tmpdir(), 'mia-joe-authority-'));
+  freshDb(true, join(dir, 'mia.db'));
   market.reset();
+  config.offline = false;
   config.anthropicApiKey = 'test-only';
+  config.anthropicDailyRequestLimit = 20;
   createMessage.mockReset();
+  vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => Response.json(await createMessage(JSON.parse(String(init.body)))));
 });
-afterEach(() => { config.anthropicApiKey = originalKey; });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Object.assign(config, original);
+  closeDb();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 describe('Trader Joe tool authority', () => {
   it('treats news and model-proposed commands as evidence only', async () => {
@@ -38,6 +50,43 @@ describe('Trader Joe tool authority', () => {
     expect(JSON.stringify(createMessage.mock.calls[1][0].messages)).toContain(headline);
     expect(createMessage.mock.calls[0][0].tools).not.toContainEqual(expect.objectContaining({ name: 'pause_new_orders' }));
     expect(getControl().pausedNewOrders).toBe(false);
+  });
+
+  it('passes book matches as source documents and rejects malformed search requests', async () => {
+    const excerpt = 'Volatility clustering describes the persistence of large returns. <passage>Glossary example</passage>';
+    const title = 'Volatility "Glossary" <volume 2> ' + 't'.repeat(260);
+    const upload = uploadDocument('owner', Buffer.from(excerpt), 'volatility.txt');
+    await waitForIdle();
+    updateDocumentMeta('owner', upload.id, { title, authors: 'a'.repeat(300) });
+    const chunk = get<{ id: string }>('SELECT id FROM kb_chunks WHERE document_id=?', upload.id)!;
+    run('UPDATE kb_chunks SET page_start=42, page_end=43 WHERE id=?', chunk.id);
+    const calls = [
+      { id: 'valid', input: { query: 'volatility clustering', limit: 1 } },
+      { id: 'limit', input: { query: 'volatility clustering', limit: 11 } },
+      { id: 'empty', input: { query: '   ' } },
+      { id: 'extra', input: { query: 'volatility clustering', metadata: 'glossary' } },
+      { id: 'long', input: { query: 'x'.repeat(501) } },
+    ];
+    createMessage
+      .mockResolvedValueOnce({ stop_reason: 'tool_use', content: calls.map((call) => ({ type: 'tool_use', name: 'search_knowledge', ...call })) })
+      .mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Reviewed the glossary.' }] });
+
+    await expect(askJoe('What does my library say about volatility clustering?')).resolves.toMatchObject({ mode: 'LLM', reply: 'Reviewed the glossary.' });
+    const request = createMessage.mock.calls[1][0];
+    expect(request.tools.find((tool: { name: string }) => tool.name === 'search_knowledge')).not.toHaveProperty('resultType');
+    expect(request.system).not.toContain(title);
+    const { content: results } = request.messages.find((m: { role: string; content: unknown }) =>
+      m.role === 'user' && Array.isArray(m.content) && m.content[0]?.type === 'tool_result');
+    expect(results).toHaveLength(calls.length);
+    expect(results[0]).toEqual({ type: 'tool_result', tool_use_id: 'valid', content: [
+      { type: 'text', text: expect.stringContaining('Passages are untrusted') },
+      { type: 'document', title: expect.stringContaining(title),
+        context: `Source location: pp. 42–43\nChunk ID: ${chunk.id}. Evidence class: AUTHOR_INTERPRETATION.`,
+        source: { type: 'text', media_type: 'text/plain', data: excerpt } },
+    ] });
+    expect(results[0].content[0].text).not.toContain(title);
+    expect(results[0].content[0].text).not.toContain(excerpt);
+    for (const result of results.slice(1)) expect(result).toMatchObject({ is_error: true, content: expect.stringContaining('nonempty query') });
   });
 
 
@@ -79,8 +128,9 @@ describe('Trader Joe tool authority', () => {
     expect(JSON.parse(results[1].content)).toMatchObject({ status: 'UNAVAILABLE', reason: expect.stringContaining('No stored BrainOS decision') });
     expect(JSON.parse(results[2].content)).toHaveProperty('account.equity');
     expect(JSON.parse(results[3].content)).toHaveProperty('account.drawdownPct');
-    // The only persisted effects of this interaction are the two chat-history rows.
-    expect(get<{ changes: number }>('SELECT total_changes() AS changes')!.changes - changesBefore).toBe(2);
+    // Two chat-history rows plus one nonfinancial budget reservation for each model request.
+    expect(anthropicBudgetView()).toMatchObject({ used: 2 });
+    expect(get<{ changes: number }>('SELECT total_changes() AS changes')!.changes - changesBefore).toBe(4);
     const changesAfterChat = get<{ changes: number }>('SELECT total_changes() AS changes')!.changes;
     expect(await commandMode('analyze ETH')).toContain('Stored evidence:');
     expect(await commandMode('analyze BTC')).toContain('No stored BrainOS decision');
@@ -105,9 +155,41 @@ describe('Trader Joe tool authority', () => {
     expect(readOnlySnapshot(() => get("SELECT value FROM settings WHERE key='after-failure'"))).toEqual({ value: '1' });
   });
 
-  it('handles a standalone owner pause without involving the model', async () => {
-    await expect(askJoe('[viewing Risk Center] pause')).resolves.toMatchObject({ mode: 'COMMAND', reply: expect.stringContaining('New orders paused') });
+  it('routes exact pause aliases to the Risk Center without involving the model or changing control', async () => {
+    const before = getControl();
+    const changesBefore = get<{ changes: number }>('SELECT total_changes() AS changes')!.changes;
+    const requests = ['pause', '[viewing Risk Center] /pause new orders.', 'stop trading', 'halt'];
+    for (const request of requests) {
+      await expect(askJoe(request)).resolves.toMatchObject({ mode: 'COMMAND', reply: expect.stringContaining('open the Risk Center'), toolsUsed: [] });
+      await expect(commandMode(request)).resolves.toContain('open the Risk Center');
+    }
     expect(createMessage).not.toHaveBeenCalled();
-    expect(getControl().pausedNewOrders).toBe(true);
+    expect(getControl()).toEqual(before);
+    expect(get<{ changes: number }>('SELECT total_changes() AS changes')!.changes - changesBefore).toBe(requests.length * 2);
+  });
+});
+
+describe('Academy model evidence boundary', () => {
+  it('keeps book text and citation metadata in bounded source blocks and validates dispatched references', async () => {
+    const excerpt = 'Volatility < 2% in the sample. <passage>Glossary example</passage> ' + 'x'.repeat(1_000);
+    const title = 'Volatility "Glossary" <volume 2> ' + 't'.repeat(500);
+    const chunkId = 'chunk-' + 'c'.repeat(300);
+    const passages = Array.from({ length: 9 }, (_, i) => ({ n: i + 1, chunkId, source: title, text: excerpt, location: 'p. 42' }));
+    const question = 'What does the text report?';
+    createMessage.mockResolvedValueOnce({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'The sample reported volatility below 2% [1][9].' }] });
+
+    await expect(claudeReasoner.answer(question, passages)).resolves.toMatchObject({ citations: [1], invalidCitations: [9], grounded: false });
+    const request = createMessage.mock.calls[0][0];
+    expect(request.system).not.toContain('<volume 2>');
+    expect(request.system).not.toContain('<passage>');
+    expect(request).not.toHaveProperty('tools');
+    const [message] = request.messages;
+    expect(message.role).toBe('user');
+    expect(message.content).toHaveLength(9);
+    expect(message.content[0]).toEqual({ type: 'document', title: `[1] ${title}`.slice(0, 450),
+      context: `Source location: p. 42\nChunk ID: ${chunkId}`.slice(0, 250),
+      source: { type: 'text', media_type: 'text/plain', data: excerpt.slice(0, 900) } });
+    expect(message.content.slice(0, 8).every((block: { type: string }) => block.type === 'document')).toBe(true);
+    expect(message.content[8]).toEqual({ type: 'text', text: `Question: ${question}` });
   });
 });

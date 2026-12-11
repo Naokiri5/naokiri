@@ -9,14 +9,18 @@ import { StepUp } from './Trading';
 import { Icon, type IconName } from '../brand';
 import { useMiaTheme } from '../theme';
 
-export function Wallet() {
-  const { data, error, reload } = useApi('/api/wallet');
+export function Wallet({ walletOwnerId, identityOnly = false }: { walletOwnerId?: string; identityOnly?: boolean }) {
+  const { data, error, reload } = useApi(identityOnly ? null : '/api/wallet');
   const [form, setForm] = useState({ label: '', network: 'ethereum', address: '' }); const [check, setCheck] = useState<any>(null);
   const [wd, setWd] = useState({ network: 'ethereum', asset: 'ETH', amount: '', addressId: '' }); const [pw, setPw] = useState(''); const [preview, setPreview] = useState<any>(null);
   const net = data?.networks.find((n: any) => n.id === wd.network);
+  if (identityOnly) return <Page title="Wallet" sub="Wallets linked to your verified Privy account.">
+    {walletOwnerId ? <ConnectedWallets ownerId={walletOwnerId} /> : <Card title="Linked wallets"><p className="muted">Linked accounts appear on the canonical MIA domain.</p></Card>}
+    <p className="hint">Wallet signing and withdrawals are locked.</p>
+  </Page>;
   return <Page title="Wallet & Withdrawals" sub={data?.custody}>
     <ErrorLine e={error} />
-    {authInfo.mode === 'privy' && <><ConnectedWallets /><div style={{height:14}} /></>}
+    {authInfo.mode === 'privy' && <><ConnectedWallets ownerId={walletOwnerId} /><div style={{height:14}} /></>}
     <div className="banner stale">Withdrawals are BLOCKED BY RELEASE GATE: no isolated signing service exists in this build. The flow below validates and previews only, and records an audit entry. The trading bot and Trader Joe have no access to this workflow.</div>
     <div className="grid g2">
       <Card title="Verified address book"><div className="col">
@@ -48,12 +52,85 @@ export function Wallet() {
   </Page>;
 }
 
+type ConnectionsUsage = {
+  scope: 'PROCESS';
+  since: number;
+  providers: {
+    id: string;
+    dispatchedRequests: number;
+    reportedInputTokens: number | null;
+    reportedOutputTokens: number | null;
+    tokenReportedResponses: number;
+  }[];
+  anthropicDailyBudget: {
+    scope: 'SHARED_SQLITE_DATABASE';
+    state: 'UNCONFIGURED' | 'AVAILABLE' | 'EXHAUSTED' | 'UNAVAILABLE';
+    limit: number | null;
+    used: number | null;
+    resetsAt: number | null;
+  };
+};
+
+const budgetLabels: Record<ConnectionsUsage['anthropicDailyBudget']['state'], string> = {
+  UNCONFIGURED: 'No daily cap configured',
+  AVAILABLE: 'Available',
+  EXHAUSTED: 'Exhausted',
+  UNAVAILABLE: 'Unavailable',
+};
+
+function UsageTime({ at }: { at: number | null }) {
+  if (at === null) return 'Unknown';
+  const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return 'Unknown';
+  return <time dateTime={date.toISOString()}>{fmt.time(at)}</time>;
+}
+
+function ProviderUsage({ usage, awaitingResponse }: { usage?: ConnectionsUsage; awaitingResponse: boolean }) {
+  const budget = usage?.anthropicDailyBudget;
+  return <Card title="API usage">
+    {usage?.scope === 'PROCESS' ? <div className="col">
+      <p className="hint">Dispatches cover this server process since <UsageTime at={usage.since} />.
+        Token counts come from model responses that report them. Provider account quotas and billing are unknown.</p>
+      <h3>Anthropic daily request cap</h3>
+      <p className="hint">This MIA budget is shared by processes using the same SQLite database.</p>
+      {budget?.scope === 'SHARED_SQLITE_DATABASE' ? <dl className="kv" aria-label="Anthropic daily request cap" style={{ margin: 0 }}>
+        <dt>Status</dt><dd style={{ margin: 0 }}><Badge v={budgetLabels[budget.state]} tone={budget.state === 'EXHAUSTED' ? 'b-warn' : undefined} /></dd>
+        <dt>Daily cap</dt><dd className="mono" style={{ margin: 0 }}>{fmt.num(budget.limit, 0)}</dd>
+        <dt>Requests reserved</dt><dd className="mono" style={{ margin: 0 }}>{fmt.num(budget.used, 0)}</dd>
+        <dt>Reset time (local)</dt><dd style={{ margin: 0 }}><UsageTime at={budget.resetsAt} /></dd>
+      </dl> : <p className="hint">Daily cap status is unavailable.</p>}
+      {usage.providers.length ? <div className="tablewrap" role="region" aria-label="Provider usage for this server process" tabIndex={0}>
+        <table aria-label="Provider requests and reported tokens">
+          <thead><tr>
+            <th scope="col">Provider ID</th>
+            <th scope="col" className="num">Requests dispatched</th>
+            <th scope="col" className="num">Reported input tokens</th>
+            <th scope="col" className="num">Reported output tokens</th>
+            <th scope="col" className="num">Responses reporting tokens</th>
+          </tr></thead>
+          <tbody>{usage.providers.map(provider => <tr key={provider.id}>
+            <th scope="row" className="mono" style={{ position: 'static' }}>{provider.id}</th>
+            <td className="num">{fmt.num(provider.dispatchedRequests, 0)}</td>
+            <td className="num">{provider.reportedInputTokens === null ? 'Unknown' : fmt.num(provider.reportedInputTokens, 0)}</td>
+            <td className="num">{provider.reportedOutputTokens === null ? 'Unknown' : fmt.num(provider.reportedOutputTokens, 0)}</td>
+            <td className="num">{fmt.num(provider.tokenReportedResponses, 0)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <Empty>No provider usage rows available.</Empty>}
+    </div> : <Empty>{awaitingResponse ? 'Loading API usage…' : 'Current API usage is unavailable.'}</Empty>}
+  </Card>;
+}
+
 export function Connections() {
-  const { data, error } = useApi('/api/connections', { topics: ['health'], every: 15_000 });
+  const { data, error } = useApi<{ providers: any[]; latency: any[]; usage?: ConnectionsUsage }>('/api/connections', {
+    topics: ['health'], every: 15_000, nonOverlapping: true,
+  });
   return <Page title="Connections Hub" sub="Every integration with its real status, license terms and latency. Nothing marked PENDING returns data — it is not simulated.">
     <ErrorLine e={error} />
-    <Card flush><div className="tablewrap"><table><thead><tr><th>Provider</th><th>Class</th><th>Markets</th><th>Freshness</th><th>Status</th><th className="num">Latency</th><th className="num">OK / err</th><th>License / notes</th></tr></thead>
-      <tbody>{(data?.providers ?? []).map((p: any) => <tr key={p.id}><td><b>{p.name}</b><div className="faint mono" style={{ fontSize: 11 }}>{p.id}</div></td><td>{p.sourceClass}</td><td>{p.markets.join(', ')}</td><td>{p.realtime.replace('_', ' ').toLowerCase()}</td><td><Badge v={p.status} />{p.lastOkAt && <div className="hint">ok {fmt.ago(p.lastOkAt)}</div>}{p.lastError && <div className="hint warn" title={p.lastError}>{p.lastError.slice(0, 40)}</div>}</td><td className="num">{p.lastLatencyMs ?? '—'}ms</td><td className="num">{p.okCount}/{p.errorCount}</td><td className="hint" style={{ maxWidth: 380 }}>{p.license}{p.note && <div>{p.note}</div>}</td></tr>)}</tbody></table></div></Card>
+    <Card flush><div className="tablewrap"><table><thead><tr><th>Provider</th><th>Class</th><th>Markets</th><th>Cadence</th><th>Status</th><th className="num">Latency</th><th className="num">OK / err</th><th>License / notes</th></tr></thead>
+      <tbody>{(data?.providers ?? []).map((p: any) => <tr key={p.id}><td><b>{p.name}</b><div className="faint mono" style={{ fontSize: 11 }}>{p.id}</div></td><td>{p.sourceClass}</td><td>{p.markets.join(', ')}</td><td>{p.realtime.replace('_', ' ').toLowerCase()}</td><td><Badge v={p.status} />{p.lastOkAt && <div className="hint">last response {fmt.ago(p.lastOkAt)}</div>}{p.lastError && <div className="hint warn" title={p.lastError}>{p.lastError.slice(0, 40)}</div>}</td><td className="num">{p.lastLatencyMs ?? '—'}ms</td><td className="num">{p.okCount}/{p.errorCount}</td><td className="hint" style={{ maxWidth: 380 }}>{p.license}{p.note && <div>{p.note}</div>}</td></tr>)}</tbody></table></div></Card>
+    <div style={{ height: 14 }} />
+    <ProviderUsage usage={error === null ? data?.usage : undefined} awaitingResponse={!data && error === null} />
     <div style={{ height: 14 }} />
     <Card title="Hot-path latency (Part 29.5 / 33.18)" flush><table><thead><tr><th>Stage</th><th className="num">Samples</th><th className="num">p50 ms</th><th className="num">p95 ms</th><th className="num">p99 ms</th><th className="num">max</th></tr></thead><tbody>{(data?.latency ?? []).map((l: any) => <tr key={l.stage}><td className="mono">{l.stage}</td><td className="num">{l.samples}</td><td className="num">{l.p50}</td><td className="num">{l.p95}</td><td className="num">{l.p99}</td><td className="num">{l.max}</td></tr>)}</tbody></table>{!data?.latency.length && <Empty>No samples yet.</Empty>}</Card>
     <div style={{ height: 14 }} />
@@ -85,8 +162,10 @@ export function QA() {
   </Page>;
 }
 
-const settingsSections: { title: string; detail: string; to: string; icon: IconName }[] = [
-  { title: 'General', detail: 'Theme, timezone, and display', to: '#appearance', icon: 'sun' },
+type SettingsSection = { title: string; detail: string; to: string; icon: IconName };
+const appearanceSection: SettingsSection = { title: 'General', detail: 'Theme and display', to: '#appearance', icon: 'sun' };
+const settingsSections: SettingsSection[] = [
+  { ...appearanceSection, detail: 'Theme, timezone, and display' },
   { title: 'Trading', detail: 'Paper capital and execution permissions', to: '/autopilot', icon: 'compass' },
   { title: 'Risk', detail: 'Limits, incidents, and protection', to: '/risk', icon: 'shield' },
   { title: 'Intelligence', detail: 'Assistant model and tools', to: '#assistant-settings', icon: 'spark' },
@@ -95,6 +174,12 @@ const settingsSections: { title: string; detail: string; to: string; icon: IconN
   { title: 'Memory and evidence', detail: 'Recorded decisions and outcomes', to: '/ditas', icon: 'chart' },
   { title: 'System', detail: 'Diagnostics and release gates', to: '/qa', icon: 'settings' },
 ];
+const identitySettingsSections: SettingsSection[] = [
+  appearanceSection,
+  { title: 'Wallet', detail: 'Linked Privy wallets', to: '/wallet', icon: 'pie' },
+  { title: 'Security Center', detail: 'Owner session and permissions', to: '/security', icon: 'shield' },
+  { title: 'Guardian', detail: 'Identity gateway and release evidence', to: '#settings-guardian', icon: 'network' },
+];
 
 const settingsIndex = [
   { id: 'settings-workspace', label: 'Workspace' }, { id: 'appearance', label: 'Appearance' },
@@ -102,35 +187,88 @@ const settingsIndex = [
   { id: 'settings-timezone', label: 'Timezone' }, { id: 'assistant-settings', label: 'Trader Joe' },
   { id: 'settings-guardian', label: 'Guardian' },
 ] as const;
+const identitySettingsIndex = settingsIndex.filter(section =>
+  ['settings-workspace', 'appearance', 'settings-security', 'settings-guardian'].includes(section.id));
 
-function GuardianEvidence() {
-  const { data, error, loading, reload } = useApi<{ gates: { id: string; status: string }[] }>('/api/qa');
-  const gates = !error && Array.isArray(data?.gates) ? data.gates : [];
+type IdentityHealth = {
+  status: 'ok';
+  checkedAt: string;
+  checks: { database: 'ok'; ownerDid: true };
+  walletSigning: 'LOCKED';
+  liveExecution: 'LOCKED';
+};
+
+function isIdentityHealth(value: unknown): value is IdentityHealth {
+  if (!value || typeof value !== 'object') return false;
+  const report = value as Partial<IdentityHealth>;
+  return report.status === 'ok' && report.checks?.database === 'ok' && report.checks.ownerDid === true &&
+    report.walletSigning === 'LOCKED' && report.liveExecution === 'LOCKED' &&
+    typeof report.checkedAt === 'string' && Number.isFinite(Date.parse(report.checkedAt));
+}
+
+type SecuritySummary = { pass: number; warn: number; fail: number };
+
+function GuardianEvidence({ identityOnly }: { identityOnly: boolean }) {
+  const identityHealth = useApi<unknown>(identityOnly ? '/api/auth/health' : null, { nonOverlapping: true });
+  const security = useApi<{ summary: SecuritySummary }>(identityOnly ? null : '/api/security', { nonOverlapping: true });
+  const release = useApi<{ gates: { id: string; status: string }[] }>(identityOnly ? null : '/api/qa', { nonOverlapping: true });
+  const health = !identityHealth.error && isIdentityHealth(identityHealth.data) ? identityHealth.data : null;
+  const summary = !security.error ? security.data?.summary : null;
+  const securityCounts = summary && [summary.pass, summary.warn, summary.fail].every(count => Number.isSafeInteger(count) && count >= 0) ? summary : null;
+  const gates = !release.error && Array.isArray(release.data?.gates) && release.data.gates.every(gate => typeof gate?.status === 'string')
+    ? release.data.gates : [];
   const passing = gates.filter(gate => gate.status === 'PASS').length;
+  const loading = identityOnly ? identityHealth.loading : security.loading || release.loading;
+  const refresh = () => identityOnly ? identityHealth.reload() : Promise.all([security.reload(), release.reload()]);
+
   return <Card id="settings-guardian" title="Guardian · Release evidence">
+    {identityOnly ? <>
+      <h3>Identity gateway</h3>
+      {health ? <>
+        <div className="kv">
+          <span>Session store</span><strong>Reachable</strong>
+          <span>Owner binding configuration</span><strong>Configured</strong>
+          <span>Wallet signing</span><strong>Locked</strong>
+          <span>LIVE execution</span><strong>Locked</strong>
+        </div>
+        <p className="hint">Checked <time dateTime={health.checkedAt}>{fmt.time(health.checkedAt)}</time></p>
+      </> : <p className="muted" role="status">{identityHealth.loading ? 'Checking identity gateway…' : 'Identity gateway telemetry unavailable.'}</p>}
+    </> : <>
+      <h3>Runtime security checks</h3>
+      {securityCounts ? <div className="row" aria-label="Security check counts">
+        <Badge v={`${securityCounts.pass} passing`} tone="b-good" />
+        <Badge v={`${securityCounts.warn} warnings`} tone={securityCounts.warn ? 'b-warn' : 'b-neutral'} />
+        <Badge v={`${securityCounts.fail} failing`} tone={securityCounts.fail ? 'b-bad' : 'b-neutral'} />
+      </div> : <p className="muted" role="status">{security.loading ? 'Checking runtime security…' : 'Runtime security telemetry unavailable.'}</p>}
+    </>}
     {gates.length ? <div className="mia-guardian-progress">
       <div className="row between"><strong>{passing} of {gates.length} gates passed</strong><Badge v={passing === gates.length ? 'Evidence recorded' : 'Unresolved gates'} tone="b-neutral" /></div>
       <progress value={passing} max={gates.length} aria-label="Release gates passed" />
-    </div> : <p className="muted">{error ? 'Release evidence unavailable.' : 'Waiting for release evidence.'}</p>}
+    </div> : <p className="muted">{release.loading ? 'Waiting for release evidence.' : 'Release evidence unavailable.'}</p>}
     <p className="hint">Evidence only. This progress does not authorize live execution or change security settings.</p>
-    <div className="row"><Link to="/qa">Review release gates and audit log</Link><button type="button" className="sm" disabled={loading} onClick={() => void reload()}>Refresh evidence</button></div>
+    <div className="row">
+      <Link to="/security">Security Center</Link>
+      {!identityOnly && <Link to="/qa">Review release gates and audit log</Link>}
+      <button type="button" className="sm" disabled={loading} onClick={() => void refresh()}>Refresh evidence</button>
+    </div>
   </Card>;
 }
 
-export function Settings() {
-  const { data, error, reload } = useApi('/api/settings');
+export function Settings({ identityOnly = false }: { identityOnly?: boolean }) {
+  const { data, error, reload } = useApi(identityOnly ? null : '/api/settings');
   const [pw, setPw] = useState({ current: '', next: '' }); const [tz, setTz] = useState<number | null>(null); const [prefs, setPrefs] = useState<any>(null);
   const [search, setSearch] = useState('');
   const [theme, toggleTheme] = useMiaTheme();
   const { preferences, update, deviceReducedMotion, persisted } = useWorkspacePreferences();
   const p = prefs ?? data?.notifyPrefs;
-  const filtered = settingsSections.filter(({ title, detail }) => (title + ' ' + detail).toLowerCase().includes(search.trim().toLowerCase()));
-  const settingsLink = ({ title, detail, icon }: (typeof settingsSections)[number]) => <>
+  const filtered = (identityOnly ? identitySettingsSections : settingsSections)
+    .filter(({ title, detail }) => (title + ' ' + detail).toLowerCase().includes(search.trim().toLowerCase()));
+  const settingsLink = ({ title, detail, icon }: SettingsSection) => <>
     <span className="mia-settings-icon"><Icon name={icon} size={20} /></span><span><strong>{title}</strong><small>{detail}</small></span><Icon name="chevron" size={16} />
   </>;
   return <Page title="Settings" sub="Manage workspace preferences, connections, and operating permissions.">
     <ErrorLine e={error} />
-    <SectionIndex sections={settingsIndex} label="Settings sections" />
+    <SectionIndex sections={identityOnly ? identitySettingsIndex : settingsIndex} label="Settings sections" />
     <Card id="settings-workspace" className="mia-dashboard-section" title="Workspace settings">
       <label className="mia-settings-search">Find settings<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by name or capability" /></label>
       <div className="mia-settings-grid">
@@ -156,20 +294,22 @@ export function Settings() {
         <p className="hint">{persisted ? 'Display preferences are saved on this browser only.' : 'Display preferences are active but browser storage is unavailable.'}</p>
       </Card></div>
       <Card id="settings-security" title="Security"><div className="col">
-        {authInfo.mode === 'passphrase' ? <>
+        {identityOnly ? <Link to="/security">Owner session and sign-in methods</Link> : authInfo.mode === 'passphrase' ? <>
           <input type="password" placeholder="Current passphrase" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} autoComplete="current-password" />
           <input type="password" placeholder="New passphrase (≥10 chars)" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
           <Action className="primary" label="Change passphrase (signs out all sessions)" run={async () => { await api('/api/settings/password', { body: pw }); window.location.reload(); }} />
         </> : <TwoFactorSetup />}
         <div className="hint">MIA never requests seed phrases or private keys. Secrets and recovery credentials stay on the server. Wallet login does not authorize LIVE trading.</div></div></Card>
+      {!identityOnly && <>
       <Card id="settings-notifications" title="Notifications"><div className="col">{p && <>
         <label className="row">Telegram minimum severity <select value={p.telegramMinSeverity} onChange={(e) => setPrefs({ ...p, telegramMinSeverity: e.target.value })}><option>INFO</option><option>WARNING</option><option>CRITICAL</option></select></label>
         <label className="row">Quiet hours (UTC, critical always delivered) <input type="number" min={0} max={23} style={{ width: 60 }} value={p.quietHoursUtc?.[0] ?? ''} onChange={(e) => setPrefs({ ...p, quietHoursUtc: e.target.value === '' ? null : [Number(e.target.value), p.quietHoursUtc?.[1] ?? 7] })} />–<input type="number" min={0} max={23} style={{ width: 60 }} value={p.quietHoursUtc?.[1] ?? ''} onChange={(e) => setPrefs({ ...p, quietHoursUtc: [p.quietHoursUtc?.[0] ?? 22, Number(e.target.value)] })} /></label>
         <div className="row"><Action className="primary" label="Save" run={async () => { await api('/api/settings/notify', { body: p }); reload(); }} /><Action label="Send test notification" run={() => api('/api/notifications/test', { body: {} })} /></div>
         <div className="hint">Telegram: {data?.telegram.configured ? 'configured' : 'not configured (set TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID on the server)'}</div></>}</div></Card>
       <Card id="settings-timezone" title="Profit calendar timezone"><div className="row"><select value={tz ?? data?.calendarTzOffsetMin ?? 0} onChange={(e) => setTz(Number(e.target.value))} aria-label="Timezone offset">{Array.from({ length: 27 }, (_, i) => (i - 12) * 60).map((m) => <option key={m} value={m}>UTC{m >= 0 ? '+' : ''}{m / 60}</option>)}</select><Action label="Save" run={async () => { await api('/api/calendar/tz', { body: { offsetMin: tz ?? 0 } }); reload(); }} /></div><div className="hint">Defines the day boundary for daily PnL attribution.</div></Card>
-      <div id="assistant-settings" tabIndex={-1}><Card title="Trader Joe"><div className="kv"><span>Mode</span><span>{data ? data.joe.llm ? `Claude API (${data.joe.model})` : 'Command mode' : 'Awaiting settings'}</span><span>Tools</span><span className="hint">{data?.joe.tools.join(', ')}</span><span>Authority</span><span className="hint">Read stored evidence; explicit owner pause only</span></div></Card></div>
-      <GuardianEvidence />
+      <div id="assistant-settings" tabIndex={-1}><Card title="Trader Joe"><div className="kv"><span>Mode</span><span>{data ? data.joe.llm ? `Claude API (${data.joe.model})` : 'Command mode' : 'Awaiting settings'}</span><span>Tools</span><span className="hint">{data?.joe.tools.join(', ')}</span><span>Authority</span><span className="hint">Read stored evidence and explain BrainOS decisions</span></div></Card></div>
+      </>}
+      <GuardianEvidence identityOnly={identityOnly} />
     </div>
   </Page>;
 }

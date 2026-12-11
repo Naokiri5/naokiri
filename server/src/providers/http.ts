@@ -1,6 +1,7 @@
 import { bus } from '../core/bus.js';
 import { record } from '../core/latency.js';
 import { config } from '../config.js';
+import { recordProviderDispatch } from './usage.js';
 
 export type ProviderStatus = 'LIVE' | 'DEGRADED' | 'DOWN' | 'PENDING_CREDENTIALS' | 'DISABLED' | 'IDLE';
 
@@ -25,6 +26,8 @@ export interface ProviderInfo {
 }
 
 const registry = new Map<string, ProviderInfo>();
+// Offline fixtures may use registered cached observations, but explicitly disabled adapters may not.
+const explicitlyDisabled = new Set<string>();
 type Circuit = { generation: number; failures: number; openUntil: number | null; probing: boolean };
 const circuits = new Map<string, Circuit>();
 
@@ -32,6 +35,8 @@ export function registerProvider(p: Omit<ProviderInfo, 'status' | 'lastOkAt' | '
   const info: ProviderInfo = { status: 'IDLE', lastOkAt: null, lastErrorAt: null, lastError: null, okCount: 0, errorCount: 0, lastLatencyMs: null, ...p };
   if (config.offline && info.status === 'IDLE') info.status = 'DISABLED';
   registry.set(p.id, info);
+  if (p.status === 'DISABLED') explicitlyDisabled.add(p.id);
+  else explicitlyDisabled.delete(p.id);
   circuits.set(p.id, { generation: 0, failures: 0, openUntil: null, probing: false });
   return info;
 }
@@ -53,10 +58,14 @@ class Bucket {
   }
 }
 const buckets = new Map<string, Bucket>();
+const rateLimits = new Map<string, number>();
 export function setRateLimit(id: string, perMin: number) {
   if (!Number.isFinite(perMin) || perMin < 1) throw new Error('INVALID_PROVIDER_RATE_LIMIT');
   buckets.set(id, new Bucket(perMin));
+  rateLimits.set(id, perMin);
 }
+/** Configured client-side request budget (requests per minute), or null when none is set. */
+export const providerRateLimit = (id: string) => rateLimits.get(id) ?? null;
 
 export class ProviderError extends Error { constructor(public providerId: string, msg: string, public status?: number) { super(`${providerId}: ${msg}`); } }
 
@@ -87,6 +96,26 @@ export function providerCircuitState(id: string): ProviderCircuitState {
   const until = circuits.get(id)?.openUntil;
   if (until == null) return 'CLOSED';
   return performance.now() < until ? 'OPEN' : 'HALF_OPEN';
+}
+
+function configuredProviderDenial(id: string): string | null {
+  const info = registry.get(id);
+  if (!info) return 'unregistered provider';
+  if (explicitlyDisabled.has(id)) return 'disabled';
+  if (info.status === 'PENDING_CREDENTIALS') return 'credentials unavailable';
+  return null;
+}
+
+/** Cached observations may corroborate an entry only while their registered source is eligible.
+ * An open-circuit probe is allowed after its cooldown, but cached evidence remains
+ * ineligible until that probe recovers. Rate-limit cooldown is independently time-bounded.
+ */
+export function providerEvidenceDenial(id: string): string | null {
+  const configured = configuredProviderDenial(id);
+  if (configured) return configured;
+  if ((cooldowns.get(id)?.until ?? -Infinity) > performance.now()) return 'rate-limit cooldown active';
+  const circuit = providerCircuitState(id);
+  return circuit === 'CLOSED' ? null : `circuit is ${circuit}`;
 }
 
 function enforceCircuit(id: string) {
@@ -186,12 +215,16 @@ export async function fetchProvider(id: string, url: string, opts: {
   // Checked before rate limiting or health accounting: a refused destination is a code defect, not a provider outage.
   const denial = providerDestinationDenial(id, url);
   if (denial) throw new ProviderError(id, denial);
+  const configuredDenial = configuredProviderDenial(id);
+  if (configuredDenial) throw new ProviderError(id, configuredDenial);
   enforceCooldown(id);
   enforceCircuit(id);
   await buckets.get(id)?.take();
   // Another caller may have opened the failure circuit or received a 429 while this one waited for a token.
   enforceCooldown(id);
   if (registry.get(id) !== info) throw new ProviderError(id, 'obsolete provider registration');
+  const afterWaitDenial = configuredProviderDenial(id);
+  if (afterWaitDenial) throw new ProviderError(id, afterWaitDenial);
   const attempt = beginCircuitAttempt(id);
   const t0 = performance.now();
   const ctl = new AbortController();
@@ -200,6 +233,7 @@ export async function fetchProvider(id: string, url: string, opts: {
   let resourceMiss = false;
   let body: unknown;
   const request = async (to: string | URL, init: RequestInit) => {
+    recordProviderDispatch(id);
     try { return await fetch(to, init); }
     catch {
       transportFailure = true;

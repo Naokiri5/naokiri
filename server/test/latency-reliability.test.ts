@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/index.js';
 import { closeDb, openDb } from '../src/db/db.js';
-import { record, latencyReport } from '../src/core/latency.js';
+import { record, latencyReport, resetLatency } from '../src/core/latency.js';
+import { BUDGETS } from '../src/qhef/qhef.js';
 import { getControl } from '../src/core/mode.js';
 
 describe('owner latency and reliability cockpit contract', () => {
@@ -54,5 +55,53 @@ describe('owner latency and reliability cockpit contract', () => {
     expect(after.stages.find((s: { stage: string }) => s.stage === 'oms.submit')).toMatchObject({ count: 0, status: 'NO_DATA' });
     expect(getControl()).toEqual(prior);
     expect((await app.inject({ url: '/api/qhef', headers: { cookie } })).statusCode).toBe(200);
+  });
+
+  it('exposes stale and future observations as unverified through both owner APIs', async () => {
+    resetLatency();
+    const at = Date.now();
+    record('decision.engine', 20, at - 60_001);
+    record('qci.consensus', 20, at + 60_000);
+    const telemetry = (await app.inject({ url: '/api/telemetry/latency', headers: { cookie } })).json();
+    const report = (await app.inject({ url: '/api/qhef', headers: { cookie } })).json();
+    expect(telemetry.slaOverallPass).toBeNull();
+    for (const rows of [telemetry.stages, report.budgets]) {
+      expect(rows.find((row: { stage: string }) => row.stage === 'decision.engine')).toMatchObject({
+        observationState: 'STALE', status: 'STALE', observedAtEpochMs: at - 60_001,
+        currentSamples: 0, retainedSamples: 1,
+      });
+      expect(rows.find((row: { stage: string }) => row.stage === 'qci.consensus')).toMatchObject({
+        observationState: 'FUTURE', status: 'FUTURE', observedAtEpochMs: at + 60_000,
+        currentSamples: 0, retainedSamples: 1,
+      });
+    }
+    expect(telemetry.stages.find((row: { stage: string }) => row.stage === 'decision.engine').p95Ms).toBeNull();
+    expect(report.budgets.find((row: { stage: string }) => row.stage === 'decision.engine').p95).toBeNull();
+  });
+
+  it('keeps the current cohort distinct from retained history and reset cannot produce a passing SLA', async () => {
+    resetLatency();
+    const at = Date.now();
+    for (let index = 0; index < 1999; index++) record('decision.engine', 1, at - 60_001);
+    record('decision.engine', 145, at);
+    const first = (await app.inject({ url: '/api/telemetry/latency', headers: { cookie } })).json();
+    const second = (await app.inject({ url: '/api/telemetry/latency', headers: { cookie } })).json();
+    for (const snapshot of [first, second]) {
+      expect(snapshot.slaOverallPass).toBe(false);
+      expect(snapshot.stages.find((row: { stage: string }) => row.stage === 'decision.engine')).toMatchObject({
+        observationState: 'CURRENT', status: 'OVER_BUDGET', observedAtEpochMs: at,
+        retainedSamples: 2000, currentSamples: 1, count: 1, p95Ms: 145,
+      });
+    }
+    resetLatency();
+    for (const budget of BUDGETS) record(budget.stage, budget.budgetMs! / 2);
+    expect((await app.inject({ url: '/api/telemetry/latency', headers: { cookie } })).json().slaOverallPass).toBe(true);
+    const control = getControl();
+    expect((await app.inject({ method: 'POST', url: '/api/telemetry/latency/reset', headers: headers(), payload: {} })).statusCode).toBe(200);
+    const reset = (await app.inject({ url: '/api/telemetry/latency', headers: { cookie } })).json();
+    expect(reset.slaOverallPass).toBeNull();
+    expect(reset.stages.every((row: { observationState: string; currentSamples: number }) =>
+      row.observationState === 'NO_DATA' && row.currentSamples === 0)).toBe(true);
+    expect(getControl()).toEqual(control);
   });
 });

@@ -2,7 +2,8 @@ import type { FeatureSnapshot } from '../features/indicators.js';
 import { isNum } from '../features/indicators.js';
 
 /** Part 11.4 / 32.3 adaptive regime classification. Deterministic, explainable. */
-export type Regime = 'TREND_UP' | 'TREND_DOWN' | 'RANGE' | 'HIGH_VOLATILITY' | 'COMPRESSION' | 'UNKNOWN';
+export const REGIMES = ['TREND_UP', 'TREND_DOWN', 'RANGE', 'HIGH_VOLATILITY', 'COMPRESSION', 'UNKNOWN'] as const;
+export type Regime = typeof REGIMES[number];
 export interface RegimeResult { regime: Regime; confidence: 'NOT_CALIBRATED'; reasons: string[] }
 
 export function classifyRegime(f: FeatureSnapshot | null): RegimeResult {

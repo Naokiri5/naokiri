@@ -11,7 +11,11 @@ export interface Segment { id: SegmentId; label: string; value: string; tone: To
 export interface ShellDto {
   mode: 'OBSERVE' | 'PAPER' | 'APPROVAL' | 'BOUNDED_LIVE'; display: string;
   control: { emergency: boolean; pausedNewOrders: boolean };
-  bot: { running: boolean; cycles: number; lastScanAt: number; lastTickerAt: number; lastError: string | null; lastMonitorAt?: number; monitorFailing?: boolean };
+  bot: {
+    running: boolean; cycles: number; lastScanAt: number; lastTickerAt: number; lastError: string | null;
+    lastMonitorAt?: number; monitorFailing?: boolean;
+    lanes?: Partial<Record<'scan' | 'protection', { completedAt: number }>>;
+  };
   account: { equity: number; dailyPnlPct: number; weeklyPnlPct: number; drawdownPct: number; openRiskPct: number; openCount: number; deposits: number; consecutiveLosses: number; marksMissing: number };
   policyAccepted: boolean;
   riskLimits: { dailyLossPct: number; weeklyLossPct: number; drawdownWarnPct: number; drawdownHaltPct: number; maxOpenRiskPct: number; maxConsecutiveLosses: number } | null;
@@ -119,7 +123,7 @@ export function deriveStatus({ shell: raw, requestedAt, error, streamConnected, 
   else if (!dataFresh) risk(nums, 'unknown', 'Marks are based on stale or missing market data, so open risk and drawdown cannot be confirmed.');
   else if (a.consecutiveLosses >= lim.maxConsecutiveLosses) risk(`LOSS STREAK · ${a.consecutiveLosses}`, 'warn', `${a.consecutiveLosses} consecutive losses (limit ${lim.maxConsecutiveLosses}): the risk gate applies a cooldown, then requires review.`);
   else if (c.pausedNewOrders || a.drawdownPct >= lim.drawdownWarnPct || a.openRiskPct >= lim.maxOpenRiskPct)
-    risk(nums, 'warn', c.pausedNewOrders ? 'New orders paused by the owner or Trader Joe.' : `Near a limit: drawdown warn ${lim.drawdownWarnPct}%, max open risk ${lim.maxOpenRiskPct}%.`);
+    risk(nums, 'warn', c.pausedNewOrders ? 'New orders are paused.' : `Near a limit: drawdown warn ${lim.drawdownWarnPct}%, max open risk ${lim.maxOpenRiskPct}%.`);
   else risk(nums, 'ok', `Account-wide limits not reached (max open risk ${lim.maxOpenRiskPct}%, drawdown halt ${lim.drawdownHaltPct}%). Each new entry is still checked by the risk gate.`);
 
   if (stale) segs.push({ id: 'link', label: 'Link', value: `LOST · ${confirmed}`, tone: 'bad', detail: `No status response for ${confirmed}${error ? ` (${error})` : ''}. Click to retry.`, to: null });

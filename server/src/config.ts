@@ -92,6 +92,13 @@ const intEnv = (name: string, fallback: number, min: number, max: number) => {
   return n;
 };
 
+function anthropicRequestLimit(raw: string | undefined): number | null {
+  const value = raw?.trim();
+  if (!value) return 0;
+  const limit = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(limit) ? limit : null;
+}
+
 export const config = {
   port: intEnv('MIA_PORT', 8787, 1, 65535),
   host: env.MIA_HOST ?? (inContainer() ? '0.0.0.0' : '127.0.0.1'),
@@ -105,6 +112,7 @@ export const config = {
   /** Engine lease TTL override for offline tests only (0 = default: three ticker intervals, min 45 s); ignored when online. */
   engineLeaseTtlMs: intEnv('MIA_ENGINE_LEASE_TTL_MS', 0, 1_000, 3_600_000),
   anthropicApiKey: env.ANTHROPIC_API_KEY ?? '',
+  anthropicDailyRequestLimit: anthropicRequestLimit(env.MIA_ANTHROPIC_DAILY_REQUEST_LIMIT),
   joeModel: env.MIA_JOE_MODEL ?? 'claude-opus-5-5',
   telegramBotToken: env.TELEGRAM_BOT_TOKEN ?? '',
   telegramChatId: env.TELEGRAM_CHAT_ID ?? '',
@@ -123,12 +131,14 @@ export const config = {
  * source). Unknown MIA_* names are reported at startup, so a typo such as MIA_BACKUP_KEYY is not silently ignored.
  */
 export const MIA_ENV_VARS = [
-  'MIA_ALLOW_REMOTE_SETUP', 'MIA_AUTH_MODE', 'MIA_BACKUP_DIR', 'MIA_BACKUP_INTERVAL_H', 'MIA_BACKUP_KEEP', 'MIA_BACKUP_KEY',
+  'MIA_ALLOW_REMOTE_SETUP', 'MIA_ANTHROPIC_DAILY_REQUEST_LIMIT', 'MIA_AUTH_MODE', 'MIA_BACKUP_DIR', 'MIA_BACKUP_INTERVAL_H', 'MIA_BACKUP_KEEP', 'MIA_BACKUP_KEY',
   'MIA_CHOICE_SHADOW', 'MIA_CONSENSUS_DETAIL_HOURS', 'MIA_DATA_DIR', 'MIA_DEEP_TIER', 'MIA_DUAL_RESEARCH',
   'MIA_ENGINE_LEASE_TTL_MS', 'MIA_EVIDENCE_KEY', 'MIA_GIT_SHA', 'MIA_HOST', 'MIA_JOE_MODEL', 'MIA_KB_EMBEDDINGS',
-  'MIA_KB_MAX_UPLOAD_MB', 'MIA_LIVE_TESTS', 'MIA_LOG', 'MIA_MAX_EXEC_BOOK_AGE_MS', 'MIA_OFFLINE', 'MIA_PAPER_SOAK_REVISION', 'MIA_PORT', 'MIA_POSTGRES_MIGRATION_URL',
-  'MIA_PRIVY_APP_ID', 'MIA_PRIVY_EMBEDDED_WALLETS', 'MIA_PRIVY_OWNER_ID', 'MIA_PRIVY_VERIFICATION_KEY',
-  'MIA_PUBLIC_ORIGIN', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_TICKER_INTERVAL_MS', 'MIA_WATCHDOG_KEY', 'MIA_WEB_DIST',
+  'MIA_KB_MAX_UPLOAD_MB', 'MIA_LIVE_TESTS', 'MIA_LOG', 'MIA_MAX_EXEC_BOOK_AGE_MS', 'MIA_MFA_ADMIN_DATABASE_URL', 'MIA_OFFLINE', 'MIA_PAPER_SOAK_REVISION', 'MIA_PORT', 'MIA_POSTGRES_MIGRATION_URL',
+  'MIA_PRIVY_APP_ID', 'MIA_PRIVY_EMBEDDED_WALLETS', 'MIA_PRIVY_OWNER_ID', 'MIA_PRIVY_VERIFICATION_KEY', 'MIA_PRIVY_LOGIN_METHODS',
+  'MIA_PUBLIC_ORIGIN', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_TICKER_INTERVAL_MS', 'MIA_WALLET_DATABASE_URL', 'MIA_WALLET_PREVIEW',
+  'MIA_WALLET_PREVIEW_DATABASE_URL', 'MIA_WALLET_PREVIEW_MFA', 'MIA_WALLET_PRODUCTION', 'MIA_WALLET_PRODUCTION_MFA',
+  'MIA_WATCHDOG_KEY', 'MIA_WEB_DIST',
 ] as const;
 /** MIA_* names present in the environment that the server does not read (likely typos). Names only, never values. */
 export function unknownMiaEnv(source: Record<string, string | undefined> = env): string[] {

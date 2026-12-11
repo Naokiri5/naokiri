@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { useState } from 'react';
+import { api, useApi } from '../api';
+import { qhefBudgetSummary, qhefObservedSlaPass, qhefStageView, type QhefStageStatus } from '../qhefObservation';
 import { Badge, Card, ErrorLine, Meter, Stat } from '../ui';
 
 type Stage = {
@@ -12,7 +13,7 @@ type Stage = {
   p50Ms: number | null;
   p95Ms: number | null;
   p99Ms: number | null;
-  status: 'WITHIN_BUDGET' | 'OVER_BUDGET' | 'NO_DATA';
+  status: QhefStageStatus;
 };
 type Book = {
   symbol: string;
@@ -25,7 +26,7 @@ type Book = {
 };
 type LatencySnapshot = {
   schemaVersion: 1;
-  timestampEpochMs: number;
+  timestampEpochMs: number | null;
   slaOverallPass: boolean | null;
   stages: Stage[];
   eventLoop: {
@@ -34,7 +35,8 @@ type LatencySnapshot = {
     eldP99Ms: number;
     eldMaxMs: number;
     eluActiveRatio: number | null;
-    overloaded: boolean;
+    overloaded: boolean | null;
+    samples: number;
     samplingMs: number;
   };
   books: Book[];
@@ -57,50 +59,46 @@ const tone = (status: Stage['status']) =>
  * QHEF-owned MIA latency cockpit. One measured data source; no parallel latency monitor,
  * order book, authentication system, or new trading authority.
  */
-export function LatencyReliabilityCockpit() {
+export function LatencyReliabilityCockpit({ monotonicNow, onResetChange }: {
+  monotonicNow: number;
+  onResetChange: (pending: boolean, at: number) => void;
+}) {
   const [intervalMs, setIntervalMs] = useState(1000);
-  const [refreshId, setRefreshId] = useState(0);
-  const [snapshot, setSnapshot] = useState<LatencySnapshot | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, requestedAt, reload, setData } = useApi<LatencySnapshot>('/api/telemetry/latency', {
+    every: intervalMs, nonOverlapping: true,
+  });
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    let controller: AbortController | null = null;
-    const poll = () => {
-      controller?.abort(); // single-flight: a slow response can never overwrite a newer one
-      const current = new AbortController();
-      controller = current;
-      void api<LatencySnapshot>('/api/telemetry/latency', { signal: current.signal })
-        .then((data) => { if (active && !current.signal.aborted) { setSnapshot(data); setError(null); } })
-        .catch((cause: unknown) => {
-          if (active && !current.signal.aborted)
-            setError(cause instanceof Error ? cause.message : 'Telemetry request failed');
-        });
-    };
-    poll();
-    const timer = intervalMs > 0 ? window.setInterval(poll, intervalMs) : null;
-    return () => { active = false; controller?.abort(); if (timer !== null) window.clearInterval(timer); };
-  }, [intervalMs, refreshId]);
+  const [invalidatedAfter, setInvalidatedAfter] = useState<number | null>(null);
+  const snapshot = !error && !resetting && (invalidatedAfter === null || (requestedAt !== null && requestedAt > invalidatedAfter)) ? data : null;
+  const stages = (Array.isArray(snapshot?.stages) ? snapshot.stages : []).map(stage => ({ stage,
+    view: qhefStageView(stage, { serverAt: snapshot?.timestampEpochMs, requestedAt,
+      monotonicNow: Math.max(monotonicNow, performance.now()), invalidatedAfter }),
+  }));
+  const summary = qhefBudgetSummary(stages.map(({ view }) => view));
+  const observedPass = qhefObservedSlaPass(summary.pass, snapshot?.slaOverallPass);
 
   const reset = async () => {
-    setResetting(true); setResetError(null);
+    setResetting(true); setResetError(null); setData(null);
+    onResetChange(true, performance.now());
     try {
       // Existing same-origin owner session and x-mia-csrf; never store tokens in browser storage.
       await api<{ reset: true }>('/api/telemetry/latency/reset', { method: 'POST', body: {} });
-      setSnapshot(null);
-      setRefreshId((n) => n + 1);
     } catch (cause) {
       setResetError(cause instanceof Error ? cause.message : 'Reset failed');
     } finally {
+      // A request sent before reset settled cannot restore its old healthy view.
+      const resetAt = performance.now();
+      setInvalidatedAfter(resetAt);
       setResetting(false);
+      onResetChange(false, resetAt);
+      void reload();
     }
   };
 
   const loop = snapshot?.eventLoop;
-  const label = !snapshot ? 'NO DATA' : snapshot.slaOverallPass === null ? 'INCOMPLETE SLA DATA'
-    : snapshot.slaOverallPass && !error ? 'OBSERVED SLA PASS' : 'OBSERVED SLA DEGRADED';
+  const label = error ? 'TELEMETRY UNAVAILABLE' : !snapshot ? 'NO DATA' : observedPass === null ? 'INCOMPLETE SLA DATA'
+    : observedPass ? 'OBSERVED SLA PASS' : 'OBSERVED SLA DEGRADED';
   return <section aria-label="Latency and Reliability Cockpit">
     <Card title="Latency & Reliability Cockpit" right={<>
       <label className="row" style={{ gap: 6 }}>Polling
@@ -112,30 +110,30 @@ export function LatencyReliabilityCockpit() {
     </>}>
       <div className="col">
         <div className="row between">
-          <Badge v={label} tone={!snapshot || snapshot.slaOverallPass == null ? 'b-neutral' : snapshot.slaOverallPass && !error ? 'b-good' : 'b-bad'} />
-          <span className="hint">{intervalMs === 0 ? 'Updates paused' : `Polling every ${intervalMs} ms`} · {snapshot ? `sampled ${new Date(snapshot.timestampEpochMs).toLocaleTimeString()}` : 'awaiting sample'}</span>
+          <Badge v={label} tone={error ? 'b-bad' : observedPass === null ? 'b-neutral' : observedPass ? 'b-good' : 'b-bad'} />
+          <span className="hint">{intervalMs === 0 ? 'Updates paused' : `Polling every ${intervalMs} ms`} · {snapshot?.timestampEpochMs ? `report ${new Date(snapshot.timestampEpochMs).toLocaleTimeString()}` : 'awaiting sample'}</span>
         </div>
         <ErrorLine e={error} /><ErrorLine e={resetError} />
         <div className="grid g3">
-          <Stat k="Event-loop delay p99" v={loop ? fmtMs(loop.eldP99Ms) : '—'} s={loop ? `p50 ${fmtMs(loop.eldP50Ms)} · p95 ${fmtMs(loop.eldP95Ms)}` : 'Awaiting a sample'} tone={loop?.overloaded ? 'warn' : undefined} />
-          <Stat k="Event-loop utilization" v={loop?.eluActiveRatio == null ? '—' : `${(loop.eluActiveRatio * 100).toFixed(1)}%`} s="Delta since the previous QHEF observation (not CPU usage)" tone={loop?.overloaded ? 'warn' : undefined} />
+          <Stat k="Recorded event-loop delay p99" v={loop?.samples ? fmtMs(loop.eldP99Ms) : '—'} s={loop?.samples ? `p50 ${fmtMs(loop.eldP50Ms)} · p95 ${fmtMs(loop.eldP95Ms)}` : 'Awaiting a sample'} tone={loop?.overloaded ? 'warn' : undefined} />
+          <Stat k="Recorded event-loop utilization" v={loop?.eluActiveRatio == null ? '—' : `${(loop.eluActiveRatio * 100).toFixed(1)}%`} s="Diagnostic at last refresh; not an entry-health verdict or CPU usage" tone={loop?.overloaded ? 'warn' : undefined} />
           <Stat k="Market depth transport" v={snapshot?.transport.mode ?? '—'} s="Independent REST snapshots; not a synchronized WebSocket order book" />
         </div>
-        {loop && <div className="grid g2">
+        {!!loop?.samples && <div className="grid g2">
           <Meter label="ELD p99 engineering threshold" value={loop.eldP99Ms} limit={25} unit=" ms" dp={1} />
           {loop.eluActiveRatio != null && <Meter label="ELU threshold" value={loop.eluActiveRatio * 100} limit={85} unit="%" dp={1} />}
         </div>}
         <div className="tablewrap">
-          <table><thead><tr><th>Measured stage</th><th>Lane</th><th className="num">Samples</th><th className="num">p50</th><th className="num">p95</th><th className="num">p99</th><th>Budget</th><th>Status</th></tr></thead>
-          <tbody>{(snapshot?.stages ?? []).map((s) => <tr key={s.stage} title={s.description}>
-            <td className="mono">{s.stage}</td><td>{s.lane}</td><td className="num">{s.count}</td><td className="num">{fmtMs(s.p50Ms)}</td>
-            <td className="num">{fmtMs(s.p95Ms)}</td><td className="num">{fmtMs(s.p99Ms)}</td>
+          <table><thead><tr><th>Measured stage</th><th>Lane</th><th className="num">Current samples</th><th className="num">Last sample age</th><th className="num">p50</th><th className="num">p95</th><th className="num">p99</th><th>Budget</th><th>Status</th></tr></thead>
+          <tbody>{stages.map(({ stage: s, view }) => <tr key={s.stage} title={s.description}>
+            <td className="mono">{s.stage}</td><td>{s.lane}</td><td className="num" title={view.retainedSamples === null ? 'Retained history unavailable' : `${view.retainedSamples} observations retained in the server ring`}>{view.currentSamples}</td><td className="num">{fmtMs(view.ageMs)}</td><td className="num">{fmtMs(view.p50Ms)}</td>
+            <td className="num">{fmtMs(view.p95Ms)}</td><td className="num">{fmtMs(view.p99Ms)}</td>
             <td>{s.metric} ≤ {s.budgetMs == null ? '—' : fmtMs(s.budgetMs)}</td>
-            <td><Badge v={s.status} tone={tone(s.status)} /></td>
+            <td><Badge v={view.status} tone={tone(view.status)} /></td>
           </tr>)}</tbody></table>
-          {!snapshot && <div className="hint" role="status">Loading measured QHEF stages…</div>}
+          {!snapshot && <div className="hint" role="status">{error ? 'Current telemetry is unavailable.' : 'Loading measured QHEF stages…'}</div>}
         </div>
-        <div className="hint">The table reports existing measured stages. Proposed microsecond FAST/exit stages are not represented as passing until correctly instrumented.</div>
+        <div className="hint">Percentiles and counts use the same current observation window. A paused or delayed report expires when its first contributing sample expires. Event-loop values are recorded diagnostics.</div>
       </div>
     </Card>
     <div className="grid g2" style={{ marginTop: 14 }}>

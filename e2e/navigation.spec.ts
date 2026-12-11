@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { runtimeWorkspaceAccess } from '@mia/contracts/workspace-access';
 
 /** MIA 6.0 four-section navigation. Real pages and existing authority stay unchanged. */
 const PW = 'e2e owner passphrase';
@@ -28,6 +29,9 @@ async function login(p: Page) {
   await p.locator('form button').first().click();
   // The login form has its own h1; wait for the authenticated Main navigation so a pending or failed login cannot pass.
   await expect(p.getByRole('navigation', { name: 'Main' })).toBeVisible();
+  const auth = await p.request.get('/api/auth/state');
+  expect(auth.ok()).toBe(true);
+  expect(await auth.json()).toMatchObject({ mode: 'passphrase', authenticated: true, workspaceAccess: runtimeWorkspaceAccess });
 }
 test.beforeAll(async ({ browser }) => {
   page = await browser.newPage();

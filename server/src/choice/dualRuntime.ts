@@ -1,11 +1,16 @@
 import { config } from '../config.js';
+import { bus } from '../core/bus.js';
 import { sampleFuturesMarketTruth, type FuturesTruthObservation } from '../providers/binanceFuturesMarketTruth.js';
 import { market } from '../market/store.js';
 import { projectOrderFlowEvidence, type OrderFlowEvidence } from '../market/orderFlowEvidence.js';
 import { isDbOpen } from '../db/db.js';
+import type { DirectionForecast } from '../ditas/directionForecast.js';
+import { captureObservedDirectionInput, type DirectionInputLineage } from '../ditas/directionInput.js';
+import { INTERVAL_MS } from '../market/types.js';
 import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
   type FastRouteObservation, type FastSwapObservation, type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
-import { fetchFuturesResearchSnapshot, futuresResearchInstrumentId, FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
+import { currentFuturesPremiumEvidence, fetchFuturesResearchSnapshot, futuresResearchInstrumentId,
+  FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
 import { fetchFinalizedMintObservations, MAX_FAST_MINTS_PER_PASS, type MintObservation } from '../providers/solanaRpc.js';
 import { FAST_ROUTE_QUOTE_MAX_AGE_MS, fetchFastRoundTripQuote } from '../providers/raydiumQuote.js';
 import { fetchFinalizedPumpSwapSample } from '../providers/solanaPumpSwaps.js';
@@ -54,23 +59,34 @@ function deepReading(symbol: FuturesResearchSymbol | null): DeepReading {
 
 function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol, now: number) {
   const reading = deepReading(symbol);
-  const { result, successAt } = reading;
-  const stale = !result || !successAt || now < successAt || now < result.asOf
-    || now - result.asOf > DEEP_RESEARCH_MAX_AGE_MS
-    || (result.plan !== null && now >= result.plan.expiresAt);
+  const { result: cached, successAt } = reading;
+  const stale = !cached || !successAt || now < successAt || now < cached.asOf
+    || now - cached.asOf > DEEP_RESEARCH_MAX_AGE_MS
+    || (cached.plan !== null && now >= cached.plan.expiresAt);
   const sample = reading.marketTruth;
   // A previous stream sample is never a current book, including after a restart
   // or on a read while the next research pass is running.
   const marketTruth = sample?.status === 'OBSERVED' && (now < sample.observedAt || now >= sample.expiresAt)
     ? { ...sample, status: 'STALE' as const, reason: 'SAMPLE_EXPIRED', evidence: null } : sample;
   const orderFlow = symbol === null ? null : projectOrderFlowEvidence(symbol, sample, now);
-  if (!result) return { ...reading, symbol, stale, marketTruth, orderFlow };
+  if (!cached) return { ...reading, symbol, stale, marketTruth, orderFlow };
+  // SMC evidence is tied to the closed 15m bar, not the polling clock or
+  // the longer DEEP runtime freshness window. Do not re-time it on reads.
+  const smc = cached.smcEvidence;
+  const smcEvidence = !stale && Number.isSafeInteger(now) && smc &&
+    (smc.expiresAt === null ? smc.status === 'INVALID' : now < smc.expiresAt) ? smc : null;
+  const result = { ...cached, smcEvidence };
   const freshContext = <T extends { localAt: number }>(item: T | null) =>
     item && item.localAt <= now && now - item.localAt <= FUTURES_CONTEXT_MAX_AGE_MS ? item : null;
   const directionForecasts = Object.fromEntries(Object.entries(result.directionForecasts)
-    .filter(([, forecast]) => !stale && forecast.targetAt > now));
-  return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, marketContext: {
+    .filter(([, forecast]) => !stale && forecast.asOf <= now && forecast.targetAt > now));
+  // A forecast whose first path bar has closed is no longer prospective; show it as withdrawn rather than current.
+  const adaptiveEvidence = Object.fromEntries(Object.entries(result.adaptiveEvidence ?? {}).map(([interval, evidence]) => [interval, {
+    ...evidence, firstTouch: !stale && evidence.firstTouch && now < evidence.firstTouch.referenceAt + INTERVAL_MS[evidence.firstTouch.timeframe]
+      ? evidence.firstTouch : null }]));
+  return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, adaptiveEvidence, marketContext: {
     funding: freshContext(result.marketContext.funding), openInterest: freshContext(result.marketContext.openInterest),
+    ...(symbol === null ? {} : currentFuturesPremiumEvidence(result.marketContext, symbol, now)),
   } } };
 }
 
@@ -83,6 +99,10 @@ export interface DualResearchRuntimeStatus {
   fast: { checkedAt: number; stale: boolean; result: FastResearchResult | null; launchIntake: FlinIntakeResult | null };
   deep: DeepReading & { symbol: FuturesResearchSymbol | null; stale: boolean; orderFlow: OrderFlowEvidence | null };
   deepInstruments: (DeepReading & { instrumentId: string; symbol: FuturesResearchSymbol; stale: boolean; orderFlow: OrderFlowEvidence | null })[];
+}
+
+interface DualResearchPass extends DualResearchRuntimeStatus {
+  directionForecastCaptures: { forecast: DirectionForecast; inputLineage: DirectionInputLineage }[];
 }
 
 /** A snapshot is always explicitly labeled stale; old plans must never be treated as fresh. */
@@ -157,16 +177,19 @@ function collectFastObservations(prepared: FlinPreparation, mints: ReadonlyMap<s
  */
 export async function runDualResearchPass(
   reader: FuturesReader = fetchFuturesResearchSnapshot,
-  now = Date.now(),
+  requestedAt?: number,
   stillCurrent: () => boolean = () => true,
   mintReader = fetchFinalizedMintObservations,
   fastReaders: FastReaders = {},
   truthReader?: typeof sampleFuturesMarketTruth,
-): Promise<DualResearchRuntimeStatus> {
-  if (!Number.isSafeInteger(now) || now <= 0) throw new Error('INVALID_DUAL_RESEARCH_TIME');
-  if (running || process.env.MIA_DUAL_RESEARCH === '0' || !stillCurrent()) return dualResearchStatus(now);
+): Promise<DualResearchPass> {
   const startedAt = Date.now();
-  const observedNow = () => now + Math.max(0, Date.now() - startedAt);
+  const now = requestedAt ?? startedAt;
+  if (!Number.isSafeInteger(now) || now <= 0) throw new Error('INVALID_DUAL_RESEARCH_TIME');
+  let directionForecastCaptures: DualResearchPass['directionForecastCaptures'] = [];
+  if (running || process.env.MIA_DUAL_RESEARCH === '0' || !stillCurrent())
+    return { ...dualResearchStatus(now), directionForecastCaptures };
+  const observedNow = requestedAt === undefined ? Date.now : () => now + Math.max(0, Date.now() - startedAt);
   running = true;
   try {
     try {
@@ -238,6 +261,7 @@ export async function runDualResearchPass(
         Number.isSafeInteger(sample.observedAt) && sample.startedAt >= now &&
         sample.observedAt >= sample.startedAt && sample.observedAt <= finishedAt &&
         Number.isSafeInteger(sample.expiresAt) ? sample : null;
+      let changed = false;
       try {
         if (!rest.ok) throw rest.error;
         const snapshot = rest.value;
@@ -245,9 +269,16 @@ export async function runDualResearchPass(
           // Reject a response from the wrong instrument or an impossible future snapshot.
           if (snapshot.symbol !== symbol || snapshot.asOf > now || snapshot.asOf <= 0)
             throw new Error('FUTURES_SNAPSHOT_IDENTITY_MISMATCH');
-          const result = reconstructDeepFuturesResearch(snapshot);
+          // Freeze the locally visible prefix before fitting. The chart cutoff still selects only previously closed bars.
+          const capturedAt = observedNow();
+          const result = reconstructDeepFuturesResearch(snapshot, capturedAt);
+          directionForecastCaptures = Object.values(result.directionForecasts).flatMap(forecast => {
+            const inputLineage = captureObservedDirectionInput(forecast, snapshot.candles[forecast.horizon], snapshot.asOf);
+            return inputLineage ? [{ forecast, inputLineage }] : [];
+          });
           deepReadings.set(symbol, { result, attemptAt: now, successAt: now, error: null, consecutiveFailures: 0, marketTruth });
           latestDeepSymbol = symbol;
+          changed = true;
         }
       } catch (error: unknown) {
         // A failed refresh invalidates only this instrument's current evidence.
@@ -257,13 +288,22 @@ export async function runDualResearchPass(
             consecutiveFailures: previous.consecutiveFailures + 1,
           });
           latestDeepSymbol = symbol;
+          changed = true;
         }
+      }
+      // S51 has a maximum three-second lifetime. Notify the existing health-topic
+      // subscribers after the fenced state update, independently of the periodic
+      // dashboard poll. This is an invalidation, not an observation or authority;
+      // the authenticated read path still computes freshness at request time.
+      if (changed && stillCurrent()) {
+        try { bus.publish('health', { type: 'deep-research-refresh', instrumentId: futuresResearchInstrumentId(symbol), at: observedNow() }); }
+        catch { console.error('DEEP research telemetry publication failed'); }
       }
     }
   } finally {
     running = false;
   }
-  return dualResearchStatus(observedNow());
+  return { ...dualResearchStatus(observedNow()), directionForecastCaptures };
 }
 
 /** Test isolation only; not an API endpoint or a trading control. */

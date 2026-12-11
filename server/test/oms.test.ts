@@ -30,6 +30,8 @@ import { acquireOrRenewLease, type LeaseFence } from '../src/ops/lease.js';
 import { readiness } from '../src/ops/readiness.js';
 import { config } from '../src/config.js';
 import { evaluateRisk } from '../src/risk/gate.js';
+import { ingestCandleBatch } from '../src/market/fabric.js';
+import { sourceSequences } from '../src/fabric/sequence.js';
 
 function report(id: string, last: number, over: Partial<DecisionReport> = {}): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
@@ -98,6 +100,56 @@ describe('Paper OMS lifecycle (Parts 17/20/26/27)', () => {
     expect(queueFixtureApproval({ ...analysis, decision: 'APPROVED_FOR_USER_CONFIRMATION' })).toBeNull();
     expect(listOrders()).toHaveLength(0);
     expect(openPositions()).toHaveLength(0);
+  });
+  it('refuses a finalized-candle conflict discovered at the entry transaction boundary', () => {
+    const state = market.deep.get(id)!;
+    const retained = { ...state.engines['1h'].candles.at(-1)! };
+    const entry = report(id, last);
+    const before = evaluateRisk({ instrumentId: id, strategyId: entry.strategy.id,
+      strategyVersion: entry.strategy.version, side: 'buy', entryPrice: last,
+      stopPrice: entry.stopLoss, idempotencyKey: 'candle-overlap-fixture', traceId: entry.traceId });
+    expect(before.decision, before.reasonCodes.join('; ')).toBe('ALLOW');
+    setCrashHook(point => {
+      if (point === 'entry.preTx') ingestCandleBatch(state, '1h', [{ ...retained, v: retained.v + 1 }], Date.now());
+    });
+    try {
+      const denied = submitFixtureEntry(entry, 'bot');
+      expect(denied.ok).toBe(false);
+      expect(denied.reason).toContain('conflicting closed candle');
+    } finally { setCrashHook(null); }
+    expect(state.engines['1h'].candles.at(-1)).toEqual(retained);
+    expect(openPositions()).toHaveLength(0);
+    expect(accountState().cash).toBe(10_000);
+    expect(paperFillEvents(0, 10).events).toHaveLength(0);
+    expect(reconcile().ok).toBe(true);
+  });
+  it('keeps protective exits executable during a candle conflict without filling stale depth', () => {
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
+    const [position] = openPositions();
+    const state = market.deep.get(id)!;
+    const retained = state.engines['1h'].candles.at(-1)!;
+    ingestCandleBatch(state, '1h', [{ ...retained, v: retained.v + 1 }], Date.now());
+    const denied = evaluateRisk({ instrumentId: id, strategyId: position.strategy,
+      side: 'buy', entryPrice: last, stopPrice: last * 0.97,
+      idempotencyKey: 'conflicted-next-entry', traceId: 'conflicted-next-entry' });
+    expect(denied.decision).toBe('DENY');
+    expect(denied.reasonCodes.join('; ')).toContain('conflicting closed candle');
+
+    setBook(id, last * 0.96, Date.now() - QUALITY_LIMITS.maxExecBookAgeMs - 1);
+    monitorPositions();
+    expect(openPositions()).toHaveLength(1);
+    expect(paperFillEvents(0, 10).events).toHaveLength(1);
+
+    setBook(id, last * 0.96);
+    monitorPositions(); monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    expect(paperFillEvents(0, 10).events).toMatchObject([
+      { payload: { side: 'BUY', positionId: position.id } },
+      { payload: { side: 'SELL', positionId: position.id, closed: true } },
+    ]);
+    expect(reconcile().ok).toBe(true);
+    expect(verifyAuditChain().ok).toBe(true);
+    expect(getControl().mode).toBe('PAPER');
   });
   it('preserves the combined portfolio cash floor after fees and recalculates headroom for the next entry', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, minUnallocatedReservePct: 94, minSettlementReservePct: 5 });
@@ -728,6 +780,46 @@ describe('Order-book freshness and fill accounting', () => {
     market.deep.get(id)!.book!.ts = Date.now() - 180_001;
     expect(executeExit(pos.id, pos.qty, 'STALE_BOOK')).toBeNull();
     expect(openPositions()).toHaveLength(1);
+  });
+  // Recovered from PR #110: a fresh ticker through the stop must not stand in for executable depth.
+  it('keeps the position when the ticker breaches the stop but the book is stale, then exits on a fresh book', () => {
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
+    const position = openPositions()[0];
+    market.deep.get(id)!.book!.ts = Date.now() - 10 * 60_000;
+    setTicker(last * 0.96);
+    monitorPositions();
+    expect(openPositions().map((p) => p.id)).toEqual([position.id]);
+    expect(reconcile().ok).toBe(true);
+
+    setBook(id, last * 0.96);
+    monitorPositions();
+    expect(openPositions()).toHaveLength(0);
+    expect(reconcile().ok).toBe(true);
+  });
+  // SYNAPSE V2: a source gap that opens after the decision blocks the entry at execution, never the protection path.
+  it('refuses an approved entry at execution when the venue stream gap opened after the decision', () => {
+    const venue = market.instruments.get(id)!.venue; const stream = { providerId: venue, streamId: market.instruments.get(id)!.symbol };
+    try {
+      sourceSequences.observe(stream, '10'); sourceSequences.observe(stream, '14');
+      const result = submitFixtureEntry(report(id, last), 'bot');
+      expect(result).toMatchObject({ ok: false });
+      expect(result.reason).toMatch(/^LAST_MOMENT_RISK_DENY: .*SOURCE_SEQUENCE_GAP/);
+      expect(openPositions()).toHaveLength(0);
+      expect(all('SELECT id FROM fills')).toHaveLength(0);
+      expect(accountState().cash).toBe(10_000);
+    } finally { sourceSequences.reset(); }
+  });
+  it('still fires the protective stop while the venue stream has an open gap', () => {
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
+    const venue = market.instruments.get(id)!.venue; const stream = { providerId: venue, streamId: market.instruments.get(id)!.symbol };
+    try {
+      sourceSequences.observe(stream, '1'); sourceSequences.observe(stream, '9');
+      expect(sourceSequences.openGaps(venue)).toHaveLength(1);
+      setBook(id, last * 0.96); setTicker(last * 0.96);
+      monitorPositions();
+      expect(openPositions()).toHaveLength(0);
+      expect(reconcile().ok).toBe(true);
+    } finally { sourceSequences.reset(); }
   });
   it.each([
     ['monitor.preTx', 'EXIT_STOP'],

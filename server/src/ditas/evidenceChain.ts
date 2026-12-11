@@ -9,10 +9,13 @@
 import { all, get, P } from '../db/db.js';
 import { PAPER_ACCOUNT, type PositionRow } from '../portfolio/ledger.js';
 import type { DecisionReport } from '../decision/engine.js';
+import { decisionEvidenceDenial } from '../decision/commitment.js';
+import { readCapturedStrategyRegimePolicy, readVerifiedWorkerContextSnapshot } from './memoryEvidence.js';
 import { reflectOnTrade, type Reflection } from './reflect.js';
 import { tradeOutcome, type TradeOutcome } from './tradeOutcomes.js';
 
 const FILL_EVENT = 'fill.recorded.v1';
+type DecisionEventReference = { id: string; snapshot_id: string | null };
 
 interface FillEvent { eventId: string; traceId?: string; payload: { orderId: string; positionId: string; decisionId: string | null; side: string; sessionEvidence?: { sessionId: string; sessionVersion: number; fencingEpoch: number } } }
 
@@ -33,7 +36,26 @@ export interface EvidenceChain {
   reflection: Reflection | null;
 }
 
-export function reconstructTradeChain(positionId: string): EvidenceChain | null {
+function originalStrategyEvidence(report: DecisionReport | null, event: DecisionEventReference | undefined,
+  outcome: TradeOutcome, position: PositionRow) {
+  const snapshotId = report?.consensus?.memorySnapshotId;
+  const contextHash = report?.consensus?.contextHash;
+  if (!report || !event || !snapshotId || !contextHash || snapshotId !== event.snapshot_id ||
+      snapshotId !== outcome.payload.snapshotId || event.id !== outcome.decisionEventId ||
+      report.id !== position.decision_id || report.id !== outcome.decisionId || report.id !== outcome.payload.decision?.id ||
+      report.instrumentId !== position.instrument || report.instrumentId !== outcome.instrument ||
+      report.strategy?.id !== outcome.strategy || report.strategy.version !== outcome.strategyVersion ||
+      report.regime !== outcome.payload.decision?.regime) return null;
+  const decisionAt = Date.parse(report.createdAt);
+  if (!Number.isSafeInteger(decisionAt) || decisionAt > outcome.openedAt || decisionEvidenceDenial(report, outcome.openedAt)) return null;
+  const snapshot = readVerifiedWorkerContextSnapshot(snapshotId, report.instrumentId, contextHash);
+  return snapshot ? readCapturedStrategyRegimePolicy(snapshot, {
+    candidateId: report.candidateId, traceId: report.traceId, instrumentId: report.instrumentId,
+    strategyId: report.strategy.id, strategyVersion: report.strategy.version, regime: report.regime, decisionAt,
+  }) : null;
+}
+
+export function reconstructTradeChain(positionId: string, options: { includeReflection?: boolean } = {}): EvidenceChain | null {
   const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT);
   if (!p) return null;
   const gaps: string[] = [];
@@ -51,7 +73,7 @@ export function reconstructTradeChain(positionId: string): EvidenceChain | null 
   let report: DecisionReport | null = null; try { report = decisionRow ? P<DecisionReport>(decisionRow.report) : null; } catch { report = null; }
   if (!p.decision_id) gaps.push('POSITION_HAS_NO_DECISION');
   else if (!report) gaps.push('DECISION_RECORD_MISSING');
-  const ditas = p.decision_id ? get<{ id: string; snapshot_id: string | null }>("SELECT id, snapshot_id FROM ditas_events WHERE decision_id=? AND kind='DECISION' ORDER BY seq LIMIT 1", p.decision_id) : undefined;
+  const ditas = p.decision_id ? get<DecisionEventReference>("SELECT id, snapshot_id FROM ditas_events WHERE decision_id=? AND kind='DECISION' ORDER BY seq LIMIT 1", p.decision_id) : undefined;
   if (!ditas) gaps.push('DITAS_DECISION_EVENT_MISSING');
 
   // Orders and fills: one filled entry, every fill belongs to one of this position's orders, one fill event per fill.
@@ -92,7 +114,8 @@ export function reconstructTradeChain(positionId: string): EvidenceChain | null 
     ledger,
     position: { status: p.status, qty: p.qty, entryPrice: p.entry_price, exitPrice: p.exit_price, realizedPnl: p.realized_pnl, exitReason: p.exit_reason },
     settledOutcome: outcome ? { positionId, settlement: outcome.settlement, netPnl: outcome.netPnl, netR: outcome.netR, hash: outcome.hash, hashVerified } : null,
-    reflection: outcome && outcome.settlement === 'VERIFIED' && hashVerified
-      ? reflectOnTrade({ strategy: outcome.strategy, netPnl: outcome.netPnl, netR: outcome.netR, payload: outcome.payload, firstTargetR }) : null,
+    reflection: options.includeReflection !== false && outcome && outcome.settlement === 'VERIFIED' && hashVerified
+      ? reflectOnTrade({ strategy: outcome.strategy, netPnl: outcome.netPnl, netR: outcome.netR, payload: outcome.payload, firstTargetR,
+        strategyEvidence: originalStrategyEvidence(report, ditas, outcome, p) }) : null,
   };
 }

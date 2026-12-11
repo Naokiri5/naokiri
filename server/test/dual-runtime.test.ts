@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { FuturesMarketTruthWindow } from '../src/providers/binanceFuturesMarketTruth.js';
+import { telemetry } from '../src/core/telemetry.js';
 import { market } from '../src/market/store.js';
 import type { DexPair } from '../src/providers/dexscreener.js';
 import {
@@ -73,6 +74,49 @@ describe('running dual-intelligence background research', () => {
     expect(reader).toHaveBeenCalledTimes(1);
   });
 
+  it('automatically projects scoped SMC research on the fenced DEEP pass and drops it at source-bar expiry', async () => {
+    const reader = vi.fn(async (symbol: FuturesResearchSymbol, cutoff = NOW) => snapshot(symbol, cutoff));
+    const state = await runDualResearchPass(reader, NOW);
+    const evidence = state.deep.result?.smcEvidence;
+    const expiry = Math.floor((NOW - 2000) / INTERVAL_MS['15m']) * INTERVAL_MS['15m'] + INTERVAL_MS['15m'];
+    expect(evidence).toMatchObject({
+      version: 'smc-structure-v1', instrument: 'futures:binance-usdm:BTCUSDT',
+      asOf: NOW - 2000, expiresAt: expiry, tradingAuthority: false, stance: 'ABSTAIN',
+    });
+    expect(state.deepInstruments[0].result?.smcEvidence).toEqual(evidence);
+    expect(state.deepInstruments[1].result).toBeNull();
+    expect(reader).toHaveBeenCalledExactlyOnceWith('BTCUSDT', NOW - 2000);
+
+    // The evidence expires at the next 15m close, even if the parent
+    // runtime window of 20 minutes would otherwise still be fresh.
+    expect(dualResearchStatus(expiry - 1).deep.result?.smcEvidence).toEqual(evidence);
+    expect(dualResearchStatus(expiry).deep.result?.smcEvidence).toBeNull();
+    expect(dualResearchStatus(NOW - 1).deep.result?.smcEvidence).toBeNull();
+    expect(reader).toHaveBeenCalledTimes(1); // status reads never fetch market data
+
+    // A separate instrument receives its own generation, not an earlier result.
+    const rotated = await runDualResearchPass(reader, NOW + 5 * 60_000);
+    expect(rotated.deep.result?.smcEvidence).toMatchObject({
+      instrument: 'futures:binance-usdm:ETHUSDT', asOf: NOW + 5 * 60_000 - 2000,
+      tradingAuthority: false,
+    });
+    expect(rotated.deepInstruments[0].result?.smcEvidence).toEqual(evidence);
+  });
+
+  it('describes invalid SMC candles as abstention without turning invalid data into a DEEP plan', async () => {
+    const state = await runDualResearchPass(async (symbol, cutoff = NOW) => {
+      const data = snapshot(symbol, cutoff);
+      return { ...data, candles: { ...data.candles, '4h': [] } };
+    }, NOW);
+    expect(state.deep.result).toMatchObject({
+      state: 'NO_TRADE', plan: null, tradingAuthority: false,
+      reason: 'INVALID_OR_INSUFFICIENT_CLOSED_CANDLES',
+      smcEvidence: { status: 'INVALID', tradingAuthority: false, expiresAt: null,
+        stance: 'ABSTAIN', range: null, sweep: null, displacement: null },
+    });
+    expect(dualResearchStatus(NOW - 1).deep.result?.smcEvidence).toBeNull();
+  });
+
   it('publishes a fenced stream observation separately from the closed-candle hypothesis and expires it', async () => {
     const at = NOW - 10_000;
     const truth = new FuturesMarketTruthWindow('BTCUSDT', at);
@@ -103,6 +147,8 @@ describe('running dual-intelligence background research', () => {
     expect(dualResearchStatus(NOW).asOf).toBe(NOW);
     expect(state.deep.result?.asOf).toBe(NOW - 2000);
     expect(state.deep.result?.tradingAuthority).toBe(false);
+    expect(state.deep.result?.smcEvidence).toMatchObject({ asOf: NOW - 2000, tradingAuthority: false });
+    expect(dualResearchStatus(NOW + 3000).deep.result?.smcEvidence).toEqual(state.deep.result?.smcEvidence);
     expect(dualResearchStatus(NOW + 3_000).deep.marketTruth).toMatchObject({ status: 'STALE', evidence: null });
     expect(dualResearchStatus(NOW + 3_000).deep.orderFlow).toMatchObject({ status: 'STALE', features: null });
   });
@@ -252,6 +298,31 @@ describe('running dual-intelligence background research', () => {
     expect(FUTURES_RESEARCH_SYMBOLS).toContain(next.deep.symbol);
   });
 
+  it('invalidates the existing health stream once, after each committed DEEP refresh, without carrying trading evidence', async () => {
+    const poll = 5 * 60_000;
+    const received: { payload: unknown; symbol: FuturesResearchSymbol | null; error: string | null }[] = [];
+    const stop = telemetry.subscribe(event => {
+      if (event.topic !== 'health' || typeof event.payload !== 'object' || event.payload === null ||
+          !('type' in event.payload) || event.payload.type !== 'deep-research-refresh') return;
+      const { deep } = dualResearchStatus(NOW);
+      received.push({ payload: event.payload, symbol: deep.symbol, error: deep.error });
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    try {
+      await runDualResearchPass(async symbol => snapshot(symbol), NOW);
+      expect(received).toEqual([{ payload: { type: 'deep-research-refresh', instrumentId: 'futures:binance-usdm:BTCUSDT', at: NOW },
+        symbol: 'BTCUSDT', error: null }]);
+      await runDualResearchPass(async symbol => snapshot(symbol), NOW + 60_000);
+      expect(received).toHaveLength(1);
+      vi.setSystemTime(NOW + poll);
+      await runDualResearchPass(async () => { throw new Error('PROVIDER_DOWN'); }, NOW + poll);
+      expect(received[1]).toEqual({ payload: { type: 'deep-research-refresh', instrumentId: 'futures:binance-usdm:ETHUSDT', at: NOW + poll },
+        symbol: 'ETHUSDT', error: 'PROVIDER_DOWN' });
+      expect(received).toHaveLength(2);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
   it('retains one result per contract and isolates a failed refresh from the other instruments', async () => {
     const poll = 5 * 60_000;
     const reader = vi.fn(async (symbol: FuturesResearchSymbol, cutoff = NOW) => snapshot(symbol, cutoff));
@@ -327,17 +398,25 @@ describe('running dual-intelligence background research', () => {
     let release!: (value: Snapshot) => void;
     let stillLeader = true;
     const reader = vi.fn((_symbol: FuturesResearchSymbol) => new Promise<Snapshot>((resolve) => { release = resolve; }));
-    const pending = runDualResearchPass(reader, at, () => stillLeader);
-    expect(reader).toHaveBeenCalledWith('ETHUSDT', at - 2000);
-    stillLeader = false;
-    release(snapshot('ETHUSDT', at - 2000));
-
-    const status = await pending;
-    expect(status.backgroundRunning).toBe(false);
-    expect(status.deep).toMatchObject({ symbol: 'BTCUSDT', successAt: NOW, stale: false });
-    expect(status.deepInstruments.find(({ symbol }) => symbol === 'ETHUSDT')).toMatchObject({
-      attemptAt: 0, successAt: 0, stale: true, result: null,
+    const updates = vi.fn();
+    const unsubscribe = telemetry.subscribe(event => {
+      if (event.topic === 'health' && typeof event.payload === 'object' && event.payload !== null &&
+          'type' in event.payload && event.payload.type === 'deep-research-refresh') updates(event.payload);
     });
+    try {
+      const pending = runDualResearchPass(reader, at, () => stillLeader);
+      expect(reader).toHaveBeenCalledWith('ETHUSDT', at - 2000);
+      stillLeader = false;
+      release(snapshot('ETHUSDT', at - 2000));
+
+      const status = await pending;
+      expect(status.backgroundRunning).toBe(false);
+      expect(status.deep).toMatchObject({ symbol: 'BTCUSDT', successAt: NOW, stale: false });
+      expect(status.deepInstruments.find(({ symbol }) => symbol === 'ETHUSDT')).toMatchObject({
+        attemptAt: 0, successAt: 0, stale: true, result: null,
+      });
+      expect(updates).not.toHaveBeenCalled();
+    } finally { unsubscribe(); }
   });
 });
 
@@ -345,8 +424,11 @@ describe('authenticated background research status', () => {
   it('is protected, observable and cannot alter orders, fills or the financial ledger', async () => {
     freshDb(false);
     const app = await buildApp();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
-      expect((await app.inject({ url: '/api/choice/dual/status' })).statusCode).toBe(401);
+      const anonymous = await app.inject({ url: '/api/choice/dual/status' });
+      expect(anonymous.statusCode).toBe(401);
+      expect(anonymous.headers['cache-control']).toBe('no-store');
       const setup = await app.inject({
         method: 'POST', url: '/api/auth/setup',
         payload: { password: 'dual runtime status owner' },
@@ -357,10 +439,13 @@ describe('authenticated background research status', () => {
       await runDualResearchPass(reader, NOW);
       const response = await app.inject({ url: '/api/choice/dual/status', headers: { cookie } });
       expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
       expect(response.json()).toMatchObject({
         version: 'dual-runtime-v1', tradingAuthority: false,
         fast: { result: { lane: 'FAST_MEMECOIN', tradingAuthority: false } },
-        deep: { result: { lane: 'DEEP_FUTURES', tradingAuthority: false } },
+        deep: { result: { lane: 'DEEP_FUTURES', tradingAuthority: false,
+          smcEvidence: { instrument: 'futures:binance-usdm:BTCUSDT', asOf: NOW,
+            tradingAuthority: false, stance: 'ABSTAIN' } } },
         deepInstruments: [
           { symbol: 'BTCUSDT', instrumentId: 'futures:binance-usdm:BTCUSDT', result: { tradingAuthority: false } },
           { symbol: 'ETHUSDT', instrumentId: 'futures:binance-usdm:ETHUSDT', result: null },
@@ -371,6 +456,7 @@ describe('authenticated background research status', () => {
         expect(all('SELECT * FROM ' + table)).toHaveLength(0);
       expect(dualResearchStatus(NOW).backgroundRunning).toBe(false);
     } finally {
+      clock.mockRestore();
       await app.close();
       closeDb();
     }

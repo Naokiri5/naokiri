@@ -11,7 +11,24 @@ export const futuresResearchSymbol = (instrumentId: string) =>
   FUTURES_RESEARCH_SYMBOLS.find(symbol => futuresResearchInstrumentId(symbol) === instrumentId);
 type Frame = '15m' | '1h' | '4h';
 export const FUTURES_CONTEXT_MAX_AGE_MS = 5 * 60_000;
-export interface FuturesMarketContext {
+const PREMIUM_INDEX_SOURCE = 'binance-usdm-premium-index';
+interface FuturesPremiumSourceObservation {
+  symbol: FuturesResearchSymbol;
+  source: typeof PREMIUM_INDEX_SOURCE;
+  /** Venue clock, with a conservative local equivalent for freshness. */
+  at: number;
+  localAt: number;
+  /** Local availability after the response and exchange-clock check. */
+  receivedAt: number;
+  expiresAt: number;
+}
+interface FuturesPremiumEvidence {
+  markIndex?: FuturesPremiumSourceObservation & {
+    formulaId: 'F31'; formulaVersion: '1'; markPrice: number; indexPrice: number; premiumBps: number;
+  };
+  fundingSchedule?: FuturesPremiumSourceObservation & { nextFundingTime: number };
+}
+export interface FuturesMarketContext extends FuturesPremiumEvidence {
   funding: { rate: number; markPrice: number; at: number; localAt: number } | null;
   openInterest: { quantity: number; at: number; localAt: number } | null;
 }
@@ -88,7 +105,30 @@ export async function closedFuturesKlineAt(symbol: FuturesResearchSymbol, interv
   return bar?.t === start && !validateCandles([bar], interval, targetAt).length ? bar : null;
 }
 
-export function parseFuturesMarketContext(symbol: FuturesResearchSymbol, premium: unknown, interest: unknown, receivedAt: number, serverTime?: unknown): FuturesMarketContext {
+export const MAX_KLINE_PATH_BARS = 8;
+
+/**
+ * Independent observation of every closed bar from startAt (an open time) to endAt (an exclusive close time), as
+ * one contiguous path for settling a multi-bar research forecast. Null unless the venue returns exactly that path.
+ */
+export async function closedFuturesKlinePath(symbol: FuturesResearchSymbol, interval: Interval, startAt: number, endAt: number): Promise<Candle[] | null> {
+  const width = INTERVAL_MS[interval];
+  if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(width) || !Number.isSafeInteger(startAt) ||
+      !Number.isSafeInteger(endAt) || startAt % width !== 0 || endAt % width !== 0 || endAt <= startAt ||
+      endAt > Date.now() - 2000) return null;
+  const bars = (endAt - startAt) / width;
+  if (bars > MAX_KLINE_PATH_BARS) return null;
+  const raw: unknown = await fetchProvider('binance-usdm-research',
+    `${BASE}/klines?symbol=${symbol}&interval=${interval}&startTime=${startAt}&endTime=${endAt - 1}&limit=${bars}`,
+    { timeoutMs: 5000, maxJsonBytes: 16_384 * MAX_KLINE_PATH_BARS, rejectRedirects: true });
+  if (!Array.isArray(raw) || raw.length !== bars) return null;
+  const path = raw.map((item) => decodeFuturesKline(item, width));
+  if (path.some((bar, i) => !bar || bar.t !== startAt + i * width)) return null;
+  return validateCandles(path as Candle[], interval, endAt).length ? null : path as Candle[];
+}
+
+export function parseFuturesMarketContext(symbol: FuturesResearchSymbol, premium: unknown, interest: unknown,
+  receivedAt: number, serverTime?: unknown, premiumEventCeiling?: unknown): FuturesMarketContext {
   if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(receivedAt) || receivedAt <= 0 ||
       (serverTime !== undefined && (typeof serverTime !== 'number' || !Number.isSafeInteger(serverTime) ||
         serverTime <= 0 || Math.abs(serverTime - receivedAt) > 30_000))) return { funding: null, openInterest: null };
@@ -99,10 +139,40 @@ export function parseFuturesMarketContext(symbol: FuturesResearchSymbol, premium
   const oi = observation(interest, symbol, receivedAt, exchangeTime);
   const markPrice = decimal(mark?.row.markPrice), rate = decimal(mark?.row.lastFundingRate);
   const quantity = decimal(oi?.row.openInterest);
-  return {
+  const context: FuturesMarketContext = {
     funding: mark && Number.isFinite(markPrice) && markPrice > 0 && Number.isFinite(rate)
       ? { rate, markPrice, at: mark.at, localAt: mark.localAt } : null,
     openInterest: oi && Number.isFinite(quantity) && quantity >= 0 ? { quantity, at: oi.at, localAt: oi.localAt } : null,
+  };
+  const eventCeiling = premiumEventCeiling === undefined ? exchangeTime : premiumEventCeiling;
+  if (!mark || mark.localAt <= 0 || typeof eventCeiling !== 'number' || !Number.isSafeInteger(eventCeiling) ||
+      eventCeiling <= 0 || eventCeiling > exchangeTime || mark.at > eventCeiling) return context;
+  const expiresAt = mark.localAt + FUTURES_CONTEXT_MAX_AGE_MS;
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= receivedAt) return context;
+  const source = { symbol, source: PREMIUM_INDEX_SOURCE, at: mark.at, localAt: mark.localAt, receivedAt, expiresAt } as const;
+  const indexPrice = decimal(mark.row.indexPrice);
+  if (Number.isFinite(markPrice) && markPrice > 0 && Number.isFinite(indexPrice) && indexPrice > 0) {
+    const premiumBps = (markPrice - indexPrice) / indexPrice * 10_000;
+    if (Number.isFinite(premiumBps)) context.markIndex = { ...source, formulaId: 'F31', formulaVersion: '1', markPrice, indexPrice, premiumBps };
+  }
+  const nextFundingTime = mark.row.nextFundingTime;
+  if (typeof nextFundingTime === 'number' && Number.isSafeInteger(nextFundingTime) &&
+      Number.isFinite(new Date(nextFundingTime).getTime()) && nextFundingTime > exchangeTime) {
+    // The projected local deadline uses the same conservative exchange-clock estimate as the observation.
+    const scheduleLifetime = Math.min(nextFundingTime - exchangeTime, expiresAt - receivedAt);
+    context.fundingSchedule = { ...source, nextFundingTime, expiresAt: receivedAt + scheduleLifetime };
+  }
+  return context;
+}
+
+/** Availability depends on receipt and a source-specific expiry, independently of the broader candle snapshot. */
+export function currentFuturesPremiumEvidence(evidence: FuturesPremiumEvidence, symbol: FuturesResearchSymbol, asOf: number): FuturesPremiumEvidence {
+  if (!Number.isSafeInteger(asOf)) return {};
+  const isCurrent = (item: FuturesPremiumSourceObservation | undefined) =>
+    item?.symbol === symbol && item.source === PREMIUM_INDEX_SOURCE && item.receivedAt <= asOf && asOf < item.expiresAt;
+  return {
+    ...(isCurrent(evidence.markIndex) ? { markIndex: evidence.markIndex } : {}),
+    ...(isCurrent(evidence.fundingSchedule) ? { fundingSchedule: evidence.fundingSchedule } : {}),
   };
 }
 
@@ -117,14 +187,14 @@ async function fetchMarketContext(symbol: FuturesResearchSymbol): Promise<Future
   const receivedAt = Date.now();
   const elapsed = Math.ceil(performance.now() - monotonicStart);
   const wallElapsed = receivedAt - clockStartedAt;
-  // Include the full clock request latency as a conservative upper bound on
-  // exchange time. Reject delayed/invalid samples, including clock jumps.
+  // Use the full clock request latency to bound age, and the raw later venue
+  // clock to establish the premium response's ordering. Reject clock jumps.
   const serverTime = clock?.serverTime;
   const upperClock = typeof serverTime === 'number' && Number.isSafeInteger(serverTime) && serverTime > 0 &&
       elapsed >= 0 && elapsed <= 2500 && wallElapsed >= 0 && Math.abs(wallElapsed - elapsed) <= 100 &&
       Math.abs(serverTime - receivedAt) <= 30_000 ? serverTime + elapsed : null;
   return parseFuturesMarketContext(symbol, premium.status === 'fulfilled' ? premium.value : null,
-    interest.status === 'fulfilled' ? interest.value : null, receivedAt, upperClock);
+    interest.status === 'fulfilled' ? interest.value : null, receivedAt, upperClock, serverTime);
 }
 
 /** A single candle cutoff avoids mixing forming bars. Current context carries its own source timestamps. */

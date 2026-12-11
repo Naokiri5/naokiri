@@ -17,7 +17,7 @@ import { journal } from '../journal/journal.js';
 import { refreshBrainSnapshot } from '../knowledge/brain.js';
 import { beginLearningCycle, completeLearningCycle, deferLearningCycle, failLearningCycle,
   internalProcessOverview, recordAutonomicObservation, resetInternalProcesses } from '../knowledge/cognitive/internalProcesses.js';
-import { recentInternalLearningEvidence, registerDirectionForecast } from '../ditas/service.js';
+import { recentInternalLearningEvidence, registerDirectionForecast, registerFirstTouchForecast } from '../ditas/service.js';
 import { verifyDueForecasts } from '../ditas/forecastVerifier.js';
 import { linkClosedTrades } from '../ditas/tradeOutcomes.js';
 import { refreshOutcomeHashCheck } from '../ditas/evidenceIntegrity.js';
@@ -428,9 +428,14 @@ function researchLane() {
   return runLane('research', async (lease) => {
     lanes.research.deferReason = null;
     const startedAt = Date.now();
-    const { deep } = await runDualResearchPass(undefined, startedAt, () => stillLeader(lease));
-    if (!stillLeader(lease) || deep.successAt !== startedAt || !deep.result || storageBlocksEntries(storageStatus())) return;
-    for (const forecast of Object.values(deep.result.directionForecasts)) registerDirectionForecast(forecast, lease);
+    const { deep, directionForecastCaptures } = await runDualResearchPass(undefined, startedAt, () => stillLeader(lease));
+    if (!stillLeader(lease) || storageBlocksEntries(storageStatus())) return;
+    for (const { forecast, inputLineage } of directionForecastCaptures) registerDirectionForecast(forecast, lease, inputLineage);
+    // First-touch shadow forecasts register only from a DEEP result that completed in this same pass.
+    if (deep.successAt !== startedAt || !deep.result) return;
+    for (const evidence of Object.values(deep.result.adaptiveEvidence)) {
+      if (evidence.firstTouch) registerFirstTouchForecast(evidence.firstTouch, lease);
+    }
   });
 }
 
@@ -536,7 +541,7 @@ export type BoundedTickLane = 'positionBooks' | 'protection' | 'ticker' | 'scan'
 export type BoundedTickReport = {
   role: typeof botStatus.role;
   lanes: { lane: BoundedTickLane; status: LaneRun['status']; reason: string | null; ms: number }[];
-  /** True only when this tick's protection pass completed and its heartbeat is current. */
+  /** True only when this tick's protection pass completed and its fenced heartbeat is current at return. */
   protectionCurrent: boolean;
 };
 
@@ -599,12 +604,12 @@ export async function runBoundedTick(budgetMs: number): Promise<BoundedTickRepor
         !botStatus.monitorFailing && currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, now) &&
         hasCurrentProtection(lease, now, botStatus.lastMonitorAt);
     };
-    report.protectionCurrent = stillProtected();
     const entryGate = () => budgetGate() ?? (stillProtected() ? null : 'PROTECTION_NOT_CURRENT');
     const tickerFresh = await step('ticker', hotLane, entryGate());
     // The scan stops at the deadline and then reports FAILED without advancing its settlement cursor.
     await step('scan', () => scanPass(deadline), entryGate() ?? (tickerFresh ? null : 'TICKER_NOT_CURRENT'));
     await step('background', backgroundLane, budgetGate());
+    report.protectionCurrent = stillProtected();
     report.role = botStatus.role;
     return report;
   } finally { tickInFlight = false; }

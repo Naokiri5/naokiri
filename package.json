@@ -3,12 +3,13 @@
   "version": "4.1.0",
   "private": true,
   "workspaces": [
+    "packages/contracts",
     "server",
     "web"
   ],
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,magenta \"npm run dev -w server\" \"npm run dev -w web\"",
-    "build": "npm run build -w web && npm run build -w server",
+    "build": "npm run build -w web && npm run build -w server && npm run scan:secrets -- --artifacts",
     "prestart": "node server/scripts/ensure-build.mjs",
     "start": "npm run start -w server",
     "backup": "npm run backup -w server --",
@@ -18,11 +19,12 @@
     "test:e2e": "npm run build -w web && playwright test -c e2e/playwright.config.ts",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
     "scan:secrets": "node scripts/secret-scan.mjs",
-    "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs scripts/vercel-ignore-build.test.mjs scripts/vercel-config.test.mjs && node scripts/check-infrastructure-policy.mjs",
+    "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs scripts/vercel-ignore-build.test.mjs scripts/vercel-config.test.mjs scripts/secret-scan.test.mjs && node scripts/check-infrastructure-policy.mjs",
     "test:pg16": "bash scripts/verify-postgres16.sh",
     "verify:post-deploy": "node --import tsx server/src/qa/verify-post-deploy.ts",
     "verify:engineering-evidence": "node --import tsx server/src/qa/verify-engineering-evidence.ts",
-    "test:qif-all": "npm run test:pg16 && bash scripts/verify-brainos-phases.sh --full"
+    "test:qif-all": "npm run test:pg16 && bash scripts/verify-brainos-phases.sh --full",
+    "report:bundle": "node scripts/bundle-report.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

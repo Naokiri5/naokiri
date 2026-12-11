@@ -6,6 +6,10 @@
 export interface NavPage { to: string; icon: string; label: string; desc: string; keywords?: string[] }
 export interface NavGroup { id: string; label: string; icon: string; desc: string; pages: NavPage[]; /** extra path prefixes that belong to this group (detail routes) */ also?: string[] }
 
+/** A decision ID from stored evidence must occupy exactly one URL segment. */
+export const decisionRecordPath = (id: unknown): string | undefined =>
+  typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? `/decision/${encodeURIComponent(id)}` : undefined;
+
 const LEGACY_NAV_GROUPS: NavGroup[] = [
   { id: 'home', label: 'Home', icon: '⌂', desc: 'Account, risk and market overview', pages: [
     { to: '/overview', icon: '◎', label: 'Overview', desc: 'Paper account, risk monitor, opportunities and activity', keywords: ['dashboard', 'home', 'summary', 'start'] },
@@ -85,13 +89,14 @@ export const ALL_PAGES: NavPage[] = [
 ];
 
 const matches = (path: string, to: string) => path === to || path.startsWith(`${to}/`);
-const canonicalPath = (path: string) =>
-  path === '/app' || path === '/app/' ? '/autopilot' :
-    path.startsWith('/app/') ? path.slice(4) : path;
+export function workspacePath(path: string) {
+  const normalized = path.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '');
+  return !normalized || normalized === '/dashboard' ? '/autopilot' : normalized;
+}
 
 /** Map any known legacy deep link to its MIA 6.0 owning surface. */
 export function groupForPath(path: string): NavGroup | null {
-  const normalized = canonicalPath(path);
+  const normalized = workspacePath(path);
   return NAV_GROUPS.find((group) =>
     group.pages.some((page) => matches(normalized, page.to)) ||
     group.also?.some((prefix) => matches(normalized, prefix)),
@@ -99,4 +104,4 @@ export function groupForPath(path: string): NavGroup | null {
 }
 
 export const pageForPath = (path: string) =>
-  ALL_PAGES.find((page) => matches(canonicalPath(path), page.to)) ?? null;
+  ALL_PAGES.find((page) => matches(workspacePath(path), page.to)) ?? null;

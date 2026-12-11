@@ -7,7 +7,7 @@ import { CONSENSUS_VALIDITY_MS, type ConsensusRecord, type EvidencePacket } from
 
 const COMMIT_BUDGET_MS = 250;
 type StoredConsensus = ConsensusRecord & { packets: EvidencePacket[]; evidence_hash: string; receipt_hash: string };
-type ConsensusRow = { id: string; candidate_id: string; instrument: string; state: string; created_at: number; expires_at: number; record: string };
+export type ConsensusRow = { id: string; candidate_id: string; instrument: string; state: string; created_at: number; expires_at: number; record: string };
 
 /** Persist evidence, not permission. Hash the entire immutable fresh payload, including
  * the original packets; expired compacted/legacy records remain readable but cannot authorize entry. */
@@ -43,25 +43,45 @@ export function commitConsensus(consensus: ConsensusRecord, packets: EvidencePac
   }
 }
 
+/** Check the stored evidence and its SQL scope independently of entry authorization. */
+function verifyStoredConsensus(row: ConsensusRow, record: unknown, expectedReceiptHash?: string) {
+  try {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
+    const { evidence_hash, receipt_hash, packets, ...consensus } = record as StoredConsensus;
+    const created = Date.parse(consensus.created_at), expires = Date.parse(consensus.expires_at);
+    if (typeof evidence_hash !== 'string' || !/^[0-9a-f]{64}$/.test(evidence_hash) ||
+        typeof receipt_hash !== 'string' || !/^[0-9a-f]{64}$/.test(receipt_hash) || !Array.isArray(packets) ||
+        (expectedReceiptHash !== undefined && receipt_hash !== expectedReceiptHash) ||
+        consensus.commit_receipt !== undefined ||
+        sha256(canonical({ ...consensus, packets, receipt_hash })) !== evidence_hash ||
+        consensus.consensus_id !== row.id || row.candidate_id !== consensus.candidate_id ||
+        row.instrument !== consensus.instrument_id || row.state !== consensus.state ||
+        row.created_at !== created || row.expires_at !== expires ||
+        !Number.isSafeInteger(created) || created <= 0 || !Number.isSafeInteger(expires) ||
+        expires <= created || expires - created > CONSENSUS_VALIDITY_MS) return null;
+    return { consensus, packets, hash: evidence_hash };
+  } catch { return null; }
+}
+
+/** Verify the digest and SQL metadata of a parsed record, including expired or rejected verdicts. */
+export function verifiedConsensusObservation(row: ConsensusRow, record: unknown) {
+  const verified = verifyStoredConsensus(row, record);
+  return verified ? { consensus: verified.consensus, packets: verified.packets } : null;
+}
+
 /** Fail closed at both decision and execution boundaries. SQL metadata and serialized
  * scope must agree, and retention, invalid clocks, or inconsistent bytes deny new exposure. */
 export function committedConsensus(id: string, at: number, receipt?: string): { consensus: ConsensusRecord; hash: string } | null {
   try {
     const row = get<ConsensusRow>('SELECT * FROM consensus_records WHERE id=?', id);
-    if (!row || !Number.isSafeInteger(at) || at <= 0 || typeof receipt !== 'string' || !/^[0-9a-f]{64}$/.test(receipt)) return null;
-    const { evidence_hash, receipt_hash, packets, ...consensus } = JSON.parse(row.record) as StoredConsensus;
-    const created = Date.parse(consensus.created_at), expires = Date.parse(consensus.expires_at);
-    if (!/^[0-9a-f]{64}$/.test(evidence_hash) || !Array.isArray(packets) ||
-        receipt_hash !== sha256(receipt) || consensus.commit_receipt !== undefined ||
-        sha256(canonical({ ...consensus, packets, receipt_hash })) !== evidence_hash ||
-        consensus.consensus_id !== id || row.id !== id || row.candidate_id !== consensus.candidate_id ||
-        row.instrument !== consensus.instrument_id || row.state !== consensus.state ||
-        row.created_at !== created || row.expires_at !== expires ||
-        !Number.isSafeInteger(created) || created <= 0 || created > at ||
-        !Number.isSafeInteger(expires) || expires <= at || expires <= created ||
-        expires - created > CONSENSUS_VALIDITY_MS || consensus.state !== 'STRONG_CONSENSUS' || typeof consensus.strategy_version !== 'string' || !consensus.strategy_version ||
+    if (!row || row.id !== id || !Number.isSafeInteger(at) || at <= 0 || typeof receipt !== 'string' || !/^[0-9a-f]{64}$/.test(receipt) ||
+        row.created_at > at || row.expires_at <= at) return null;
+    const verified = verifyStoredConsensus(row, JSON.parse(row.record), sha256(receipt));
+    if (!verified) return null;
+    const { consensus, hash } = verified;
+    if (consensus.state !== 'STRONG_CONSENSUS' || typeof consensus.strategy_version !== 'string' || !consensus.strategy_version ||
         !Number.isFinite(consensus.weighted_support) || consensus.weighted_support < 0 || consensus.weighted_support > 1 ||
         !Number.isFinite(consensus.weighted_opposition) || consensus.weighted_opposition < 0 || consensus.weighted_opposition > 1) return null;
-    return { consensus, hash: evidence_hash };
+    return { consensus, hash };
   } catch { return null; }
 }

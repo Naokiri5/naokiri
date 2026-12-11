@@ -3,7 +3,8 @@ import { audit } from '../core/audit.js';
 import { controlAuthority } from '../core/mode.js';
 import { dbFilePath, get, tx } from '../db/db.js';
 import { fillEvidenceMismatches, reconcile } from '../portfolio/calendar.js';
-import { MAX_INTEGRITY_SAMPLE_AGE_MS, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MS, PAPER_SOAK_REVISION, type PaperSoakObservation } from '../qa/paperSoakEvidence.js';
+import { canFitPaperSoak, MAX_INTEGRITY_SAMPLE_AGE_MS, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_REVISION,
+  paperSoakIncludes, type PaperSoakObservation } from '../qa/paperSoakEvidence.js';
 import { assertWriteFence, type LeaseFence } from './lease.js';
 import { laneCheckpoint } from './laneCheckpoint.js';
 import { durableSessionStatus, sessionBoundToLease } from './paperSpotEntry.js';
@@ -25,7 +26,8 @@ export function recordPaperSoakObservation(fence: LeaseFence, engine: EngineView
     const at = Date.now();
     const session = durableSessionStatus();
     if (!session || session.state !== 'RUNNING' || session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER' ||
-        session.started_at === null || session.expires_at === null || session.expires_at - session.started_at < PAPER_SOAK_MS ||
+        session.started_at === null || session.expires_at === null || !paperSoakIncludes(at, session.started_at, session.expires_at) ||
+        !canFitPaperSoak(session.started_at, session.expires_at) ||
         !sessionBoundToLease(session, fence)) return false;
     const integrity = runtimeIntegrityStatus(at, fence);
     const checkedAt = integrity.record?.checkedAt;

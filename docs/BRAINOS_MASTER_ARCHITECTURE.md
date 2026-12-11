@@ -51,10 +51,10 @@ authority), **disconnected** (no runtime importer), **missing**, **unverified** 
 | DEEP execution (margin, liquidation, reduce-only, funding) | Missing | No futures OMS or margin ledger exists |
 | Affect layer (spec §14) | Missing | Not started |
 | Trader Joe (`joe/joe.ts`) | Partial | Reads the real preflight; tool allowlist has no order, limit, mode or withdraw tools (`test/api.test.ts`) |
-| Railway runtime | Partial, in PR #138 | `Dockerfile`, `railway.json`, `PORT` fallback in `config.ts`, `test/deploy-config.test.ts`; not deployed or verified here |
+| Continuous runtime host | Missing (gap G0) | ADR-INFRA-001 forbids new Railway work; PR #138's Railway foundation is not merged. Vercel serves the SPA and returns 503 for `/api/*` |
 | Vercel decommissioning | Unverified | No `vercel.json` in the repository; Vercel checks fail on #137 (`TS2688`); live project inventory not performed |
 | Privy identity | Partial | Production sign-in is Privy; step-up uses TOTP (`security/stepUp.ts`) |
-| Cloudflare edge | Unverified | Documented in PR #138 (`docs/operations/RAILWAY_CLOUDFLARE_DEPLOYMENT.md`) |
+| Cloudflare edge | DNS only | Cloudflare manages DNS for `www.miaai.trade` (ADR-INFRA-001) |
 | Landing page | **Owner-designed in PR #138: authoritative** | See section 9 |
 
 ## 3. Trading mandate model (spec §6)
@@ -130,10 +130,13 @@ outputs identical.
 
 ## 8. Deployment topology
 
-Target: Railway as the single runtime, holding one volume-backed engine lease; Cloudflare at the edge; Privy for
-identity. The Railway foundation is in PR #138 (`Dockerfile`, `railway.json`, `PORT` fallback). Vercel decommissioning
-needs a live inventory, a staged Railway PAPER soak, and explicit owner cutover approval. Do not delete Vercel projects
-or required checks before that.
+Target (ADR-INFRA-001): Vercel is the only application deployment target (project `miaai`), Cloudflare manages DNS
+for `www.miaai.trade`, Privy is the sole identity provider, and approved durable PostgreSQL holds shared state. No new
+Railway deployments, services or configs; PR #138's Railway foundation is not to be merged. The continuous trading
+runtime stays locked (Vercel `/api/*` returns 503 by design) until the ordered gaps G0–G11 in
+`docs/brainos/DRAFT_RECOVERY_REGISTRY.md` close: an approved continuous host for the 15 s protection lane, shared
+transactional storage, durable workflows, independent position protection, reconciliation and exact-commit deploy
+tests. Retiring Railway data or services requires verified backups and explicit owner approval.
 
 ## 9. Interface design system
 
@@ -155,7 +158,7 @@ or required checks before that.
 | M1 | Mandate for the spot paper lane | `ops/tradingMandate.ts` | P0 | — | **Done** (this increment) | `trading-mandate.test.ts`, `durable-session.test.ts` |
 | M2 | Mandate-aware Autopilot UI | `web/src/pages/AutopilotSession.tsx` | P1 | M1 | **Done** (this increment) | e2e plus screenshots at 1440/1024/768/390 |
 | M3 | Merge #137 and #138 with #138 landing preserved | integration | P0 | owner review | Pending | Exact-head CI on the merge candidate |
-| D1 | Railway staging PAPER soak, restart and volume recovery | `Dockerfile`, `railway.json` (#138) | P0 | M3 | Pending | Process replacement, WAL recovery, lease fencing |
+| D1 | Staging PAPER soak, restart and recovery on the approved host | Gaps G0–G9 (recovery registry) | P0 | M3 | Pending | Process replacement, PostgreSQL recovery, lease fencing |
 | D2 | Vercel inventory and staged decommission | ops | P1 | D1 + owner approval | Pending | Inventory, rollback plan, owner sign-off |
 | F1 | FAST token-safety providers (mint and freeze authority, Token-2022, sell route) | `providers/`, `market/flinQueue.ts` | P1 | `solana_rpc` credentials | Blocked | Fixture plus opt-in live provider tests |
 | F2 | FAST paper execution lane and OMS adapter | `exec/` | P1 | F1 | Missing | Mandate scope tests already cover denial |
@@ -176,7 +179,7 @@ or required checks before that.
 ## 11. Release blockers
 
 LIVE: no venue adapter, signer, certification or owner LIVE approval. Release gates fail closed (`G07` and others are
-unmet). Production: no verified Railway deployment, and no prospective unattended PAPER soak.
+unmet). Production: no approved continuous trading host, and no prospective unattended PAPER soak.
 
 ## 12. Rollback
 
@@ -197,7 +200,7 @@ requires them, and its upsert leaves them untouched. Never edit migration 7 (or 
 | `npm run test:e2e -- --trace off` | 65 passed (Chromium, offline fixtures) |
 | Visual check | No horizontal overflow at 1440/1024/768/390 in dark and light themes |
 
-Not run: live provider tests (opt-in, need external connectivity), Railway deployment, and prospective unattended PAPER
+Not run: live provider tests (opt-in, need external connectivity), runtime deployment, and prospective unattended PAPER
 soak. GitHub Actions results for this branch are not yet available.
 
 ## 14. BrainOS V2 roadmap disposition (owner PDF, 26 Nov 2026)
@@ -219,7 +222,7 @@ owning module, already present, rejected because it would weaken the architectur
 the 15s, 1m and 5m rings filling toward their fixed cap of 120 bars, roughly 250 MB for 1,000 saturated tokens. These are synthetic, single-process figures, not venue or chain latency. |
 | §10 streaming replay, determinism gate | **Already present** for book probes; **extended** to trades | Tape reader already streamed with bounded buffers (the S4 "collect into array" caveat no longer applies). `TRADE_TICK` events and `replayTradeEvidence` add trade replay through the same live code, with a parity digest test. |
 | §10 profitability gates (≥100 trades, bootstrap CI, PF > 1.2) | **Pending** | Needs authentic trade histories; no dataset was supplied. Synthetic tapes never promote a strategy. |
-| §12 operational release checklist | **Unchanged** | LIVE stays locked; Railway soak and deployment remain unverified. |
+| §12 operational release checklist | **Unchanged** | LIVE stays locked; runtime host (G0), soak and deployment remain unverified. |
 
 **Architecture impact:** additive and contained. Two new market-evidence modules in `market/`, one tape event type and
 one replay function in `lab/`, and one benchmark script. No change to risk, OMS, ledger, session authority, schema or

@@ -1,8 +1,8 @@
 import { validateCandles } from '../chart/analysis.js';
 import { market } from './store.js';
-import { INTERVAL_MS, type Interval } from './types.js';
-import type { Book } from '../providers/binance.js';
-import { providerCircuitState } from '../providers/http.js';
+import { INTERVAL_MS, type Instrument, type Interval } from './types.js';
+import type { Book, Ticker24 } from '../providers/binance.js';
+import { provider, providerEvidenceDenial } from '../providers/http.js';
 
 /** Part 32.2 data-quality gate. Fail-closed: missing data ⇒ FAIL. */
 export interface DataQuality {
@@ -28,6 +28,22 @@ export const QUALITY_LIMITS = {
 };
 const positive = (x: number) => Number.isFinite(x) && x > 0;
 const timestamp = (x: number) => Number.isFinite(x) && x >= 0;
+
+/** Validate normalized Binance observations before they can mutate the market store. */
+export function validateTicker24(t: Ticker24, inst: Instrument, receivedAt: number): string | null {
+  if (!Number.isSafeInteger(receivedAt) || receivedAt <= 0) return 'INVALID_RECEIPT_TIME';
+  if (!t || typeof t.symbol !== 'string' || !t.symbol || t.symbol !== inst.symbol ||
+    inst.id !== `crypto:binance:${t.symbol}` || inst.market !== 'crypto' || inst.venue !== 'binance') return 'INSTRUMENT_MISMATCH';
+  if (!Number.isSafeInteger(t.closeTime) || t.closeTime <= 0) return 'INVALID_SOURCE_TIME';
+  if (t.closeTime > receivedAt + QUALITY_LIMITS.clockSkewMs) return 'FUTURE_SOURCE_TIME';
+  if (receivedAt - t.closeTime > QUALITY_LIMITS.maxQuoteAgeMs) return 'STALE_SOURCE_EVENT';
+  if (![t.lastPrice, t.bidPrice, t.askPrice, t.highPrice, t.lowPrice, t.openPrice].every(positive)) return 'INVALID_PRICES';
+  if (t.bidPrice > t.askPrice || t.lowPrice > t.highPrice || t.lastPrice < t.lowPrice || t.lastPrice > t.highPrice ||
+    t.openPrice < t.lowPrice || t.openPrice > t.highPrice) return 'INCONSISTENT_PRICES';
+  if (![t.quoteVolume, t.volume].every((v) => Number.isFinite(v) && v >= 0) ||
+    !Number.isFinite(t.priceChangePercent) || !Number.isSafeInteger(t.count) || t.count < 0) return 'INVALID_MARKET_STATS';
+  return null;
+}
 
 /** Structural validation is shared by data truth and execution-impact estimation. */
 export function validBook(book: Book | null): book is Book {
@@ -72,8 +88,9 @@ export function assessQuality(instrumentId: string, interval: Interval = '1h', n
     // Instrument venue and ticker source use the same canonical provider ID (market/fabric.ts).
     // This is an entry/analysis gate only; existing protective depth checks remain independent.
     if (inst) {
-      const circuit = providerCircuitState(inst.venue);
-      if (circuit !== 'CLOSED') badQuote(`primary provider ${inst.venue} circuit is ${circuit}`);
+      const denial = providerEvidenceDenial(inst.venue);
+      if (denial) badQuote(`primary provider ${inst.venue} ${denial}`);
+      else if (!provider(inst.venue)!.markets.includes(inst.market)) badQuote(`primary provider ${inst.venue} market mismatch`);
     }
     if (![t.last, t.bid, t.ask, t.high, t.low, t.open].every(positive) || t.bid > t.ask || t.low > t.high || !Number.isFinite(t.changePct) || !Number.isFinite(t.quoteVolume) || t.quoteVolume < 0 || !Number.isFinite(t.trades) || t.trades < 0) badQuote('invalid quote prices or volume');
     if (!timestamp(t.receivedAt) || !timestamp(t.providerTs)) badQuote('invalid quote timestamps');
@@ -104,11 +121,16 @@ export function assessQuality(instrumentId: string, interval: Interval = '1h', n
   else if (bookAgeMs != null && bookAgeMs > QUALITY_LIMITS.maxBookAgeMs) bad('order book stale');
   let maxDev: number | null = null;
   for (const [venue, quote] of Object.entries(d?.cross ?? {})) {
+    const registered = provider(venue);
+    if (!registered || !inst || !registered.markets.includes(inst.market)) {
+      warn(`${venue} provider unregistered or market mismatch`);
+      continue; // An invented source cannot corroborate or fabricate a disagreement.
+    }
     if (!quote.venue || quote.venue !== venue || ![quote.price, quote.bid, quote.ask].every(positive) || quote.bid > quote.ask || !timestamp(quote.ts)) { bad(`${venue} quote invalid`); continue; }
     if (quote.ts > nowTs + QUALITY_LIMITS.clockSkewMs) { bad(`${venue} quote timestamp in future`); continue; }
     if (nowTs - quote.ts > QUALITY_LIMITS.maxCrossAgeMs) { warn(`${venue} quote stale`); continue; }
-    const circuit = providerCircuitState(venue);
-    if (circuit !== 'CLOSED') warn(`${venue} provider circuit is ${circuit}`);
+    const denial = providerEvidenceDenial(venue);
+    if (denial) warn(`${venue} provider ${denial}`);
     else if (validNow) activeSources.add(quote.venue);
     // A fresh but unavailable corroborator cannot increase confidence; retain adverse
     // price-deviation evidence rather than masking a known disagreement during an outage.

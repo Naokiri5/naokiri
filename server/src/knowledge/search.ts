@@ -1,8 +1,10 @@
 import { all, P } from '../db/db.js';
-import { terms, claudeReasoner, type Passage } from './providers.js';
+import { terms } from './providers.js';
+import { AnthropicRequestError } from '../providers/anthropic.js';
+import { claudeReasoner, type Passage } from './claudeReasoner.js';
 import { conceptDetail, conflicts } from './concepts.js';
 import type { ConceptCard } from './taxonomy.js';
-import { hybridSearch, type Filters } from './retrieval.js';
+import { hybridSearch, passageLocation, type Filters } from './retrieval.js';
 
 // Compatibility surface: existing callers keep their imports. Cognitive
 // readers use retrieval.ts directly so concept/risk management is unreachable.
@@ -26,13 +28,13 @@ export async function ask(question: string, f: Filters = {}) {
   const hits = hybridSearch(question, f, 8);
   const concepts = matchConcepts(question).map((id) => conceptDetail(id)!).filter(Boolean).map((c) => ({ id: c.id, name: c.name, evidenceClass: c.evidenceClass, sourceStatus: c.sourceStatus, explanation: c.card.explanation, formula: c.card.formula ?? null, assumptions: c.card.assumptions }));
   const disagreements = concepts.flatMap((c) => conflicts(c.id));
-  const passages: Passage[] = hits.map((h, i) => ({ n: i + 1, chunkId: h.chunkId, source: h.source, text: h.excerpt }));
+  const passages: Passage[] = hits.map((h, i) => ({ n: i + 1, chunkId: h.chunkId, source: h.source, text: h.excerpt, location: passageLocation(h) }));
   let answer: { provider: string; text: string; grounded: boolean; citations: number[]; invalidCitations: number[] } | null = null; let reasoning: string;
   if (!hits.length) reasoning = 'No indexed passage matches. Upload documents covering this topic; curated concept cards (if any) are shown without sources.';
-  else if (!claudeReasoner.available()) reasoning = 'Extractive mode: no reasoning provider configured (set ANTHROPIC_API_KEY). The cited passages below are the answer.';
+  else if (!claudeReasoner.available()) reasoning = 'Extractive mode: Claude reasoning requires online mode, API credentials and an application request limit. The cited passages below are the answer.';
   else {
     try { const r = await claudeReasoner.answer(question, passages); answer = { provider: r.provider, text: r.answer, grounded: r.grounded, citations: r.citations, invalidCitations: r.invalidCitations }; reasoning = r.grounded ? 'LLM answer with validated citations.' : 'LLM answer could not be fully grounded in the passages — rely on the passages.'; }
-    catch (e: any) { reasoning = `${e.message}. Showing extractive results instead.`; }
+    catch (e) { reasoning = `${e instanceof AnthropicRequestError ? e.message : 'Reasoning unavailable'}. Showing extractive results instead.`; }
   }
   return { question, reasoning, answer, passages: hits.map((h, i) => ({ n: i + 1, ...h })), concepts, disagreements,
     notice: 'Sourced passages are evidence, not trading instructions. Distinguish definitions, empirical findings, author opinions, heuristics and MIA experiments.' };

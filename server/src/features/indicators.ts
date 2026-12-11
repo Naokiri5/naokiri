@@ -1,5 +1,4 @@
-import { validCandleValues } from '../market/types.js';
-import type { Candle } from '../market/types.js';
+import { INTERVAL_MS, validCandleValues, type Candle, type Interval } from '../market/types.js';
 
 /**
  * Incremental feature engine (Part 33.5). State is updated once per *closed* candle in O(window);
@@ -20,6 +19,23 @@ export interface FeatureSnapshot {
   vwap20: number; zscore20: number; swingHigh: number; swingLow: number;
   ema20Slope5: number; ema50Slope10: number; bbWidthPctile100: number; efficiencyRatio10: number;
 }
+
+export const F02_EMA_VERSION = '1' as const;
+export const CHART_EMA_LIMIT = 300;
+export interface ChartEmaObservation {
+  readonly t: number;
+  readonly ema20: number | null;
+  readonly ema50: number | null;
+  /** Receipt time of the closed bar, when recorded by the owning market feed. */
+  readonly knownAt: number | null;
+}
+export const F18_SLOPE_VERSION = '1' as const;
+/** Fixed research parameter aligned with the chart's incumbent 20-bar window. */
+export const F18_LOOKBACK_BARS = 20 as const;
+export type ChartAtrSlope = Readonly<{
+  formulaId: 'F18'; formulaVersion: typeof F18_SLOPE_VERSION; unit: 'ATR_PER_BAR'; lookbackBars: typeof F18_LOOKBACK_BARS;
+  windowStart: number; t: number; knownAt: number; slopePerBar: number; atr14: number; value: number;
+}>;
 
 class Ema { v = NaN; private k: number; private seed: number[] = []; constructor(private p: number) { this.k = 2 / (p + 1); }
   /** A non-finite input is skipped: one NaN would otherwise poison the average permanently. */
@@ -70,6 +86,12 @@ export function closedCandleMotion(candles: readonly Candle[]): ClosedCandleMoti
 export class FeatureEngine {
   readonly candles: Candle[] = [];
   private maxKeep = 400;
+  private readonly chartEma: ChartEmaObservation[] | null;
+  private chartEmaPrefixReceipt: number | null = 0;
+  /** Null means one or no bars, and zero means the prefix spacing or close clock is invalid. */
+  private chartIntervalMs: number | null = null;
+  private chartMinReceiptLag = Infinity;
+  private lastChartAtrSlope: ChartAtrSlope | null = null;
   private e9 = new Ema(9); private e20 = new Ema(20); private e50 = new Ema(50); private e200 = new Ema(200);
   private e12 = new Ema(12); private e26 = new Ema(26); private sig = new Ema(9);
   private gain = new Wilder(14); private loss = new Wilder(14); private atr = new Wilder(14);
@@ -81,19 +103,39 @@ export class FeatureEngine {
   static readonly HISTORY_KEEP = 12;
   lastT = -1;
 
+  constructor(options: { chartObservations?: boolean } = {}) {
+    this.chartEma = options.chartObservations ? [] : null;
+  }
+
+  chartEmaObservations(limit = CHART_EMA_LIMIT): readonly ChartEmaObservation[] {
+    if (!this.chartEma || !Number.isSafeInteger(limit) || limit < 1) return [];
+    return this.chartEma.slice(-Math.min(limit, CHART_EMA_LIMIT));
+  }
+
+  /** Latest availability across the full EMA seed and update prefix, including evicted points. */
+  chartEmaInputsAvailableThrough(): number | null {
+    return this.chartEma?.length ? this.chartEmaPrefixReceipt : null;
+  }
+
+  chartAtrSlope(interval: Interval, asOf: number): ChartAtrSlope | null {
+    const slope = this.lastChartAtrSlope;
+    return slope && this.chartIntervalMs === INTERVAL_MS[interval] && Number.isSafeInteger(asOf) && slope.knownAt <= asOf ? slope : null;
+  }
+
   /** Feed candles (any order, duplicates allowed). Only strictly newer closed candles are processed. */
-  ingest(cs: Candle[]): number {
+  ingest(cs: Candle[], receivedAt?: number): number {
+    const knownAt = receivedAt !== undefined && Number.isSafeInteger(receivedAt) && receivedAt >= 0 ? receivedAt : null;
     let added = 0;
     for (const c of [...cs].sort((a, b) => a.t - b.t)) {
       if (c.t <= this.lastT) continue;
       // Do not consume a malformed bar or silently stitch later bars across it.
       if (!validCandleValues(c)) break;
-      this.step(c); added++;
+      this.step(c, knownAt); added++;
     }
     return added;
   }
 
-  private step(c: Candle) {
+  private step(c: Candle, knownAt: number | null) {
     const prev = this.candles[this.candles.length - 1];
     this.candles.push(c); this.lastT = c.t;
     if (this.candles.length > this.maxKeep) this.candles.shift();
@@ -118,23 +160,69 @@ export class FeatureEngine {
     if (!Number.isNaN(this.e20.v)) { this.ema20Hist.push(this.e20.v); if (this.ema20Hist.length > 6) this.ema20Hist.shift(); }
     if (!Number.isNaN(this.e50.v)) { this.ema50Hist.push(this.e50.v); if (this.ema50Hist.length > 11) this.ema50Hist.shift(); }
     this.last = this.snapshot();
+    if (this.chartEma) {
+      const { ema20, ema50 } = this.last;
+      this.chartEmaPrefixReceipt = knownAt === null || this.chartEmaPrefixReceipt === null
+        ? null : Math.max(knownAt, this.chartEmaPrefixReceipt);
+      this.chartEma.push(Object.freeze({ t: c.t, knownAt,
+        ema20: Number.isFinite(ema20) ? ema20 : null,
+        ema50: Number.isFinite(ema50) ? ema50 : null }));
+      if (this.chartEma.length > CHART_EMA_LIMIT) this.chartEma.shift();
+      this.recordChartAtrSlope(c, prev, knownAt);
+    }
     if (!Number.isNaN(this.last.bbWidth)) { this.bbwHist.push(this.last.bbWidth); if (this.bbwHist.length > 100) this.bbwHist.shift(); }
     this.last.bbWidthPctile100 = this.bbwHist.length >= 20 ? this.bbwHist.filter((x) => x <= this.last!.bbWidth).length / this.bbwHist.length : NaN;
     this.history.push(this.last); if (this.history.length > FeatureEngine.HISTORY_KEEP) this.history.shift();
+  }
+
+  private recordChartAtrSlope(c: Candle, prev: Candle | undefined, receivedAt: number | null) {
+    // Wilder ATR carries earlier inputs even after candle eviction. Keep their clock and continuity checks.
+    if (!Number.isSafeInteger(c.t)) this.chartIntervalMs = 0;
+    if (prev) {
+      const step = c.t - prev.t;
+      this.chartIntervalMs ??= step;
+      if (!Number.isSafeInteger(step) || step <= 0 || step !== this.chartIntervalMs ||
+          (prev.closeTime !== undefined && prev.closeTime !== prev.t + step - 1) ||
+          (c.closeTime !== undefined && c.closeTime !== c.t + step - 1)) this.chartIntervalMs = 0;
+    }
+    if (receivedAt !== null) this.chartMinReceiptLag = Math.min(this.chartMinReceiptLag, receivedAt - c.t);
+    this.lastChartAtrSlope = null;
+    const first = this.candles.length - F18_LOOKBACK_BARS;
+    const period = this.chartIntervalMs;
+    const knownAt = this.chartEmaPrefixReceipt;
+    const atr14 = this.atr.v;
+    if (first < 0 || !period || this.chartMinReceiptLag < period || knownAt === null || !Number.isFinite(atr14) || atr14 <= 0) return;
+
+    const anchor = this.candles[first];
+    const midpoint = (F18_LOOKBACK_BARS - 1) / 2;
+    let covariance = 0;
+    let variance = 0;
+    for (let i = 0; i < F18_LOOKBACK_BARS; i++) {
+      const dx = i - midpoint;
+      // Centering x makes a constant close offset cancel. Subtract the first close to limit cancellation error.
+      covariance += dx * (this.candles[first + i].c - anchor.c);
+      variance += dx * dx;
+    }
+    const slopePerBar = covariance / variance;
+    const value = slopePerBar / atr14;
+    if (!Number.isFinite(value)) return;
+    this.lastChartAtrSlope = Object.freeze({ formulaId: 'F18', formulaVersion: F18_SLOPE_VERSION, unit: 'ATR_PER_BAR',
+      lookbackBars: F18_LOOKBACK_BARS, windowStart: anchor.t, t: c.t, knownAt, slopePerBar, atr14, value });
   }
 
   private snapshot(): FeatureSnapshot {
     const cs = this.candles; const n = cs.length; const c = cs[n - 1];
     const win = (k: number) => cs.slice(Math.max(0, n - k));
     const closes20 = win(20).map((x) => x.c);
-    const mid = avg(closes20); const sd = sdev(closes20);
+    // Rolling-window indicators abstain (NaN) until their window is complete (recovered from PR #59).
+    const mid = n >= 20 ? avg(closes20) : NaN; const sd = n >= 20 ? sdev(closes20) : NaN;
     const bbU = mid + 2 * sd, bbL = mid - 2 * sd;
     const hi = (k: number) => Math.max(...win(k).map((x) => x.h)); const lo = (k: number) => Math.min(...win(k).map((x) => x.l));
     const vols = win(21).slice(0, -1).map((x) => x.v);
     const vm = avg(vols), vs = sdev(vols);
     const back = (k: number) => (n > k ? cs[n - 1 - k].c : NaN);
     const logr = win(21).map((x, i, a) => (i ? Math.log(x.c / a[i - 1].c) : NaN)).slice(1);
-    const h14 = hi(14), l14 = lo(14);
+    const h14 = n >= 14 ? hi(14) : NaN, l14 = n >= 14 ? lo(14) : NaN;
     const tp = win(20).map((x) => (x.h + x.l + x.c) / 3); const tpm = avg(tp); const md = avg(tp.map((x) => Math.abs(x - tpm)));
     // MFI 14
     let pos = 0, neg = 0; const w15 = win(15);
@@ -154,12 +242,12 @@ export class FeatureEngine {
       donchHigh20: n > 20 ? Math.max(...cs.slice(n - 21, n - 1).map((x) => x.h)) : NaN, donchLow20: n > 20 ? Math.min(...cs.slice(n - 21, n - 1).map((x) => x.l)) : NaN,
       donchHigh55: n > 55 ? Math.max(...cs.slice(n - 56, n - 1).map((x) => x.h)) : NaN, donchLow55: n > 55 ? Math.min(...cs.slice(n - 56, n - 1).map((x) => x.l)) : NaN,
       obv: this.obv, obvSlope10: this.obvHist.length > 10 ? (this.obvHist[this.obvHist.length - 1] - this.obvHist[this.obvHist.length - 11]) / (Math.abs(vm) * 10 || 1) : NaN,
-      volZ20: vols.length >= 10 && vs > 0 ? (c.v - vm) / vs : NaN, relVol20: vm > 0 ? c.v / vm : NaN,
+      volZ20: vols.length >= 20 && vs > 0 ? (c.v - vm) / vs : NaN, relVol20: vols.length >= 20 && vm > 0 ? c.v / vm : NaN,
       takerBuyRatio: c.tbv != null && c.v > 0 ? c.tbv / c.v : NaN,
       ret1: back(1) ? c.c / back(1) - 1 : NaN, ret5: c.c / back(5) - 1, ret20: c.c / back(20) - 1, roc10: c.c / back(10) - 1,
-      realizedVol20: sdev(logr), stochK14: h14 === l14 ? 50 : (100 * (c.c - l14)) / (h14 - l14), williamsR14: h14 === l14 ? -50 : (-100 * (h14 - c.c)) / (h14 - l14),
-      cci20: md ? (tp[tp.length - 1] - tpm) / (0.015 * md) : NaN, mfi14: neg === 0 ? (pos ? 100 : 50) : 100 - 100 / (1 + pos / neg),
-      vwap20: vv ? pv / vv : NaN, zscore20: sd ? (c.c - mid) / sd : NaN, swingHigh, swingLow,
+      realizedVol20: n >= 21 ? sdev(logr) : NaN, stochK14: n < 14 ? NaN : h14 === l14 ? 50 : (100 * (c.c - l14)) / (h14 - l14), williamsR14: n < 14 ? NaN : h14 === l14 ? -50 : (-100 * (h14 - c.c)) / (h14 - l14),
+      cci20: n >= 20 && md ? (tp[tp.length - 1] - tpm) / (0.015 * md) : NaN, mfi14: n < 15 ? NaN : neg === 0 ? (pos ? 100 : 50) : 100 - 100 / (1 + pos / neg),
+      vwap20: n >= 20 && vv ? pv / vv : NaN, zscore20: n >= 20 && sd ? (c.c - mid) / sd : NaN, swingHigh, swingLow,
       ema20Slope5: this.ema20Hist.length >= 6 ? this.ema20Hist[5] / this.ema20Hist[0] - 1 : NaN,
       ema50Slope10: this.ema50Hist.length >= 11 ? this.ema50Hist[10] / this.ema50Hist[0] - 1 : NaN,
       bbWidthPctile100: NaN, efficiencyRatio10: er,

@@ -6,7 +6,7 @@
  * guessed. Attribution describes what happened; it never changes a strategy, policy or sizing, and a single trade is
  * never treated as proof that a strategy is unprofitable.
  */
-import { strategyById } from '../lab/strategies.js';
+import type { CapturedStrategyRegimePolicy } from './memoryEvidence.js';
 import type { TradeOutcomePayload } from './tradeOutcomes.js';
 
 export type ErrorCategory = 'FORECAST' | 'STRATEGY' | 'ENTRY' | 'EXIT' | 'EXECUTION';
@@ -19,7 +19,9 @@ export interface Reflection {
   errors: { category: ErrorCategory; evidence: string }[];
   /** Categories that could not be assessed because their evidence is missing. */
   unassessed: { category: ErrorCategory; missing: string }[];
-  /** A loss with no attributable error: consistent with normal variance of a valid decision. */
+  /** Original versioned regime policy, verified against the decision's captured snapshot. */
+  strategyEvidence: CapturedStrategyRegimePolicy | null;
+  /** A loss with no attributable error in the available evidence. */
   unattributedLoss: boolean;
   evidence: 'SINGLE_TRADE_DOES_NOT_CHANGE_STRATEGY';
 }
@@ -29,6 +31,7 @@ export interface ReflectInput {
   netPnl: number;
   netR: number | null;
   payload: TradeOutcomePayload;
+  strategyEvidence?: CapturedStrategyRegimePolicy | null;
   /** R multiple of the decision's first take-profit target, when the decision recorded one. */
   firstTargetR: number | null;
 }
@@ -41,10 +44,14 @@ export function reflectOnTrade(t: ReflectInput): Reflection {
   if (t.firstTargetR === null) unassessed.push({ category: 'FORECAST', missing: 'decision target' });
   else if (a.maxFavorableR < t.firstTargetR) errors.push({ category: 'FORECAST', evidence: `price reached ${a.maxFavorableR.toFixed(2)}R of the ${t.firstTargetR.toFixed(2)}R first target` });
 
-  // STRATEGY: the strategy was used in a regime it is not validated for.
-  const regime = t.payload.decision?.regime ?? null, def = strategyById(t.strategy);
-  if (!regime || !def) unassessed.push({ category: 'STRATEGY', missing: !regime ? 'decision regime' : 'strategy definition' });
-  else if (!(def.suitableRegimes as readonly string[]).includes(regime)) errors.push({ category: 'STRATEGY', evidence: `${t.strategy} is validated for ${def.suitableRegimes.join(', ')}, decision regime was ${regime}` });
+  // STRATEGY: compare the original decision regime to the original strategy policy.
+  const regime = t.payload.decision?.regime ?? null;
+  const strategyEvidence = t.strategyEvidence?.strategyId === t.strategy ? t.strategyEvidence : null;
+  if (!regime || !strategyEvidence) unassessed.push({ category: 'STRATEGY', missing: regime ? 'verified original strategy regime policy' : 'decision regime' });
+  else if (!(strategyEvidence.suitableRegimes as readonly string[]).includes(regime)) errors.push({
+    category: 'STRATEGY',
+    evidence: `${t.strategy} ${strategyEvidence.strategyVersion} allowed ${strategyEvidence.suitableRegimes.join(', ')}, decision regime was ${regime}`,
+  });
 
   // ENTRY: the fill cost materially more than the decision reference.
   const plannedRisk = t.netR !== null && t.netR !== 0 ? t.netPnl / t.netR : null;
@@ -65,5 +72,6 @@ export function reflectOnTrade(t: ReflectInput): Reflection {
   else if (a.lossBeyondPlannedRisk) errors.push({ category: 'EXECUTION', evidence: `loss of ${t.netR!.toFixed(2)}R exceeded the planned 1R` });
 
   const loss = t.netPnl <= 0;
-  return { outcome: loss ? 'LOSS_OR_FLAT' : 'WIN', errors, unassessed, unattributedLoss: loss && errors.length === 0, evidence: 'SINGLE_TRADE_DOES_NOT_CHANGE_STRATEGY' };
+  return { outcome: loss ? 'LOSS_OR_FLAT' : 'WIN', errors, unassessed, strategyEvidence,
+    unattributedLoss: loss && errors.length === 0, evidence: 'SINGLE_TRADE_DOES_NOT_CHANGE_STRATEGY' };
 }

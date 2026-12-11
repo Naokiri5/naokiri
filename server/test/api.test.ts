@@ -1,4 +1,4 @@
-import { seedInstrument, seedBacktestFixture } from './helpers.js';
+import { seedInstrument, seedBacktestFixture, synthCandles } from './helpers.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { all, closeDb, openDb, run } from '../src/db/db.js';
 import { buildApp } from '../src/index.js';
@@ -11,6 +11,9 @@ import { STRATEGIES } from '../src/lab/strategies.js';
 import { quarantined, releaseQuarantine } from '../src/workers/runtime.js';
 import { WORKERS } from '../src/workers/registry.js';
 import { getSetting, setSetting } from '../src/core/settings.js';
+import { market } from '../src/market/store.js';
+import { ingestCandleBatch } from '../src/market/fabric.js';
+import { INTERVAL_MS } from '../src/market/types.js';
 
 describe('HTTP API (auth, permissions, release gate)', () => {
   let app: Awaited<ReturnType<typeof buildApp>>; let cookie = '';
@@ -40,7 +43,10 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(preflight.statusCode).toBe(200);
     expect(preflight.headers['cache-control']).toBe('no-store');
     expect(preflight.json()).toMatchObject({ canRun: false, canClose: false, mandate: null,
-      authorization: { minDurationHours: 1, maxDurationHours: 720 } });
+      authorization: { minDurationHours: 1, maxDurationHours: 720 }, snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', session: null, runtimeGeneration: null,
+        entry: { status: 'BLOCKED' }, protection: { status: 'UNAVAILABLE', lastCompletedAt: null, expiresAt: null }, lifecycle: [],
+      } });
     const mandate = { capitalCeiling: 1_000, durationHours: 24 };
     expect((await post('run', mandate, { cookie, 'x-mia-csrf': '0' })).statusCode).toBe(403);
     expect((await post('run', mandate)).statusCode).toBe(403);
@@ -52,6 +58,25 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect((await post('close')).json()).toEqual({ state: 'CLOSED' });
     expect(all('SELECT * FROM brainos_sessions')).toEqual([]);
     failureGate.reset();
+  });
+  it('serves sanitized process usage and the application cap only to the owner', async () => {
+    const url = '/api/connections';
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    const response = await app.inject({ url, headers: { cookie } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    const encoded = await app.inject({ url: '/%61pi/connections', headers: { cookie } });
+    expect(encoded.statusCode).toBe(200);
+    expect(encoded.headers['cache-control']).toBe('no-store');
+    const { providers, usage } = response.json();
+    expect(usage).toMatchObject({ scope: 'PROCESS', since: expect.any(Number),
+      anthropicDailyBudget: { scope: 'SHARED_SQLITE_DATABASE' } });
+    expect(usage.providers.map((row: { id: string }) => row.id)).toEqual(providers.map((row: { id: string }) => row.id));
+    expect(usage.providers.find((row: { id: string }) => row.id === 'anthropic')).toEqual({
+      id: 'anthropic', dispatchedRequests: 0, tokenReportedResponses: 0, reportedInputTokens: null, reportedOutputTokens: null,
+    });
+    expect((await app.inject({ url: '/api/joe', headers: { cookie } })).json().llm).toBe(false);
+    expect((await app.inject({ url: '/api/settings', headers: { cookie } })).json().joe.llm).toBe(false);
   });
   it('requires an authenticated cookie for sampled PAPER soak telemetry and never grants execution authority', async () => {
     const url = '/api/session/paper-soak';
@@ -78,6 +103,21 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(live.statusCode).toBe(400); expect(live.json().error).toMatch(/BOUNDED_LIVE blocked/);
     expect((await app.inject({ url: '/api/qa', headers: { cookie } })).json().liveAllowed).toBe(false);
   });
+  // Ported from PR #117: the module-level legacy-LIVE test does not cover the authenticated HTTP surface.
+  it('treats a persisted legacy LIVE mode as read-only through authenticated HTTP', async () => {
+    const current = getControl();
+    const legacy = { ...current, mode: 'BOUNDED_LIVE' };
+    setSetting('control', legacy);
+    try {
+      const shell = await app.inject({ url: '/api/shell', headers: { cookie } });
+      expect(shell.statusCode).toBe(200);
+      expect(shell.json()).toMatchObject({ control: { mode: 'OBSERVE' }, display: 'READ-ONLY', liveAllowed: false });
+      const denied = await app.inject({ method: 'POST', url: '/api/control', headers: H(), payload: { mode: 'BOUNDED_LIVE', password: 'correct horse battery' } });
+      expect(denied.statusCode).toBe(400);
+      expect(denied.json().error).toMatch(/BOUNDED_LIVE blocked/);
+      expect(getSetting('control', null)).toEqual(legacy);
+    } finally { setSetting('control', current); }
+  });
   it('shell carries what the status ribbon needs: server clock, live lock, policy limits, engine cadence', async () => {
     const before = Date.now();
     const s = (await app.inject({ url: '/api/shell', headers: { cookie } })).json();
@@ -93,15 +133,42 @@ describe('HTTP API (auth, permissions, release gate)', () => {
   it('deduplicates keyed PAPER allocation requests through the authenticated API', async () => {
     const body = { direction:'DEPOSIT', amount:12.34, requestId:'a0000000-0000-4000-8000-000000000020' };
     const request = () => app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:body });
+    const receiptUrl = `/api/bot/allocation/${body.requestId}`;
+    expect((await app.inject({ url: receiptUrl })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/bot/allocation/invalid-id', headers: { cookie } })).statusCode).toBe(400);
+    expect((await app.inject({ url: receiptUrl, headers: { cookie } })).json()).toEqual({ status: 'UNCONFIRMED', requestId: body.requestId });
     const before = (await app.inject({ url:'/api/bot', headers:H() })).json().account.cash;
     const first = await request();
     expect(first.statusCode).toBe(200);
     expect(first.json().allocationReceipt).toEqual({ ledgerId: 'allocation_' + body.requestId, replayed: false });
+    const financialRows = () => ({ ledger: all('SELECT * FROM ledger_entries'), audit: all('SELECT * FROM audit_log') });
+    const committed = financialRows();
+    const recovered = await app.inject({ url: receiptUrl, headers: { cookie } });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.headers['cache-control']).toBe('no-store');
+    expect(recovered.json()).toEqual({ status: 'BOOKED', ledgerId: 'allocation_' + body.requestId });
+    const resolved = await app.inject({ method: 'POST', url: `${receiptUrl}/finalize`, headers: H(), payload: {} });
+    expect(resolved.json()).toEqual(recovered.json());
+    expect(financialRows()).toEqual(committed);
     const retry = (await request()).json();
     expect(retry.cash).toBeCloseTo(before + 12.34, 8);
     expect(retry.allocationReceipt).toEqual({ ledgerId: 'allocation_' + body.requestId, replayed: true });
     expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ ...body, amount:13 } })).statusCode).toBe(409);
     expect((await app.inject({ method:'POST', url:'/api/bot/allocation', headers:H(), payload:{ amount:12.34, direction:'WITHDRAW' } })).json().cash).toBeCloseTo(before, 8);
+  });
+  it('requires owner CSRF to durably cancel an unbooked PAPER allocation and blocks late delivery', async () => {
+    const requestId = 'a0000000-0000-4000-8000-000000000021';
+    const url = `/api/bot/allocation/${requestId}`;
+    expect((await app.inject({ method: 'POST', url: `${url}/finalize`, payload: {} })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `${url}/finalize`, headers: { cookie }, payload: {} })).statusCode).toBe(403);
+    const ledgerBefore = all('SELECT * FROM ledger_entries');
+    const resolved = await app.inject({ method: 'POST', url: `${url}/finalize`, headers: H(), payload: {} });
+    expect(resolved.statusCode).toBe(200);
+    expect(resolved.json()).toEqual({ status: 'CANCELLED', requestId });
+    expect((await app.inject({ url, headers: { cookie } })).json()).toEqual(resolved.json());
+    const late = await app.inject({ method: 'POST', url: '/api/bot/allocation', headers: H(), payload: { requestId, amount: 25, direction: 'DEPOSIT' } });
+    expect(late.statusCode).toBe(409);
+    expect(all('SELECT * FROM ledger_entries')).toEqual(ledgerBefore);
   });
   it('keeps dashboard and portfolio GETs from writing PAPER risk checkpoints', async () => {
     const marks = () => all("SELECT key,value,updated_at FROM settings WHERE key='marks2:paper-bot'");
@@ -193,10 +260,10 @@ describe('HTTP API (auth, permissions, release gate)', () => {
         expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload })).statusCode).toBe(403);
         expect(snapshot()).toEqual(before);
       }
-      expect(() => updateControl('trader-joe', { pausedNewOrders: false })).toThrow(/may not resume/);
       updateControl('owner', { disabledStrategies: [id] }); const beforeActor = snapshot();
-      expect(() => updateControl('trader-joe', { disabledStrategies: [] })).toThrow(/may not re-enable/);
-      expect(() => updateControl('trader-joe', { disabledStrategies: ['replacement'] })).toThrow(/may not re-enable/);
+      expect(() => updateControl('trader-joe', { pausedNewOrders: false })).toThrow(/advisory only/);
+      expect(() => updateControl('trader-joe', { disabledStrategies: [] })).toThrow(/advisory only/);
+      expect(() => updateControl('trader-joe', { disabledStrategies: ['replacement'] })).toThrow(/advisory only/);
       expect(() => setStrategyStatus('trader-joe', id, 'PAPER')).toThrow(/only the owner/);
       expect(() => setStrategyStatus('trader-joe', id, 'RESEARCH')).toThrow(/only the owner/);
       expect(() => releaseQuarantine('trader-joe', worker)).toThrow(/only the owner/);
@@ -231,6 +298,48 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(r.json().chartIntelligence).toMatchObject({ status: 'VALID', decision: 'NO TRADE', timeframe: '1h' });
     expect((await app.inject({ url: '/api/instrument/CHARTUSDT?interval=1m', headers: { cookie } })).statusCode).toBe(400);
   });
+  it('serves canonical EMA only for admitted closed bars and quarantines conflicting batches', async () => {
+    const receivedAt = Date.now();
+    const hour = INTERVAL_MS['1h'];
+    const formingAt = Math.floor(receivedAt / hour) * hour;
+    const { inst } = seedInstrument('EMAUSDT', { nowTs: receivedAt - hour });
+    const state = market.deep.get(inst.id)!;
+    const engine = state.engines['1h'];
+    const candle = { ...engine.candles.at(-1)!, t: formingAt - hour, closeTime: formingAt - 1 };
+    const forming = { ...candle, t: formingAt, closeTime: formingAt + hour - 1 };
+    const endpoint = '/api/instrument/EMAUSDT?interval=1h';
+    const get = async () => (await app.inject({ url: endpoint, headers: { cookie } })).json();
+    expect((await app.inject({ url: endpoint })).statusCode).toBe(401);
+    expect(ingestCandleBatch(state, '1h', [candle, forming], receivedAt)).toBe(1);
+    const response = await get();
+    expect(response.emaSeries).toMatchObject({ instrumentId: inst.id, interval: '1h', state: 'AVAILABLE',
+      formulaId: 'F02', formulaVersion: '1' });
+    expect(response.candles.at(-1)).toMatchObject({ t: formingAt, forming: true });
+    expect(response.emaSeries.points).toHaveLength(300);
+    expect(response.emaSeries.points.at(-1)).toEqual({ t: candle.t, ema20: engine.last!.ema20,
+      ema50: engine.last!.ema50, knownAt: receivedAt });
+    expect(response.emaSeries.points.at(-2).knownAt).toBeNull();
+    expect(ingestCandleBatch(state, '1h', [{ ...candle, v: candle.v + 1 }, forming], receivedAt)).toBe(0);
+    expect((await get()).emaSeries).toMatchObject({ state: 'INTEGRITY_BLOCKED', points: [] });
+    expect(ingestCandleBatch(state, '1h', [candle, forming], receivedAt)).toBe(0);
+    expect((await get()).emaSeries).toMatchObject({ state: 'AVAILABLE', points: response.emaSeries.points });
+    const stale = seedInstrument('STALEEMAUSDT', { nowTs: receivedAt - 5 * hour });
+    const staleSeries = (await app.inject({ url: `/api/instrument/${stale.inst.symbol}?interval=1h`, headers: { cookie } })).json().emaSeries;
+    expect(staleSeries.state).toBe('STALE');
+    expect(staleSeries.points).toHaveLength(300);
+
+    const trend = seedInstrument('ATRREGRESSIONUSDT');
+    market.deep.delete(trend.inst.id);
+    const admitted = market.deepState(trend.inst);
+    expect(ingestCandleBatch(admitted, '1h',
+      synthCandles(60, { step: hour, t0: formingAt - 60 * hour, drift: 0.003 }), receivedAt)).toBe(60);
+    const trendResponse = (await app.inject({ url: `/api/instrument/${trend.inst.symbol}?interval=1h`, headers: { cookie } })).json();
+    expect(trendResponse.chartIntelligence.atrSlope).toMatchObject({
+      formulaId: 'F18', formulaVersion: '1', t: candle.t, knownAt: receivedAt,
+      atr14: admitted.engines['1h'].last!.atr14,
+    });
+    expect(trendResponse.chartIntelligence.atrSlope.value).toBeGreaterThan(0);
+  });
   it('protects replay, validates intervals, and returns only the visible prefix', async () => {
     const candles = Array.from({ length: 30 }, (_, i) => ({ t: i * 3600000, o: 100, h: 102, l: 98, c: 101, v: 10 }));
     const payload = { instrument: 'fixture', timeframe: '1h', candles, visibleBars: 25 };
@@ -262,12 +371,16 @@ describe('HTTP API (auth, permissions, release gate)', () => {
   it('Trader Joe has no order/limit/mode/withdraw tools and refuses such commands', async () => {
     expect([...JOE_TOOL_NAMES].sort()).toEqual(['analyze_instrument', 'explain_decision', 'get_instrument', 'get_large_prints', 'get_market_overview', 'get_news', 'get_opportunities', 'get_portfolio', 'get_risk_status', 'get_status', 'search_knowledge']);
     expect(await commandMode('buy 10 BTC now')).toMatch(/can’t place orders/);
-    await commandMode('pause'); expect(getControl().pausedNewOrders).toBe(true);
-    const r = await app.inject({ method: 'POST', url: '/api/joe', headers: H(), payload: { message: 'help' } });
-    expect(r.json().mode).toBe('COMMAND');
+    const before = getControl();
+    expect(await commandMode('pause')).toMatch(/Risk Center/);
+    const r = await app.inject({ method: 'POST', url: '/api/joe', headers: H(), payload: { message: '[viewing Risk Center] pause' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ mode: 'COMMAND', reply: expect.stringContaining('Risk Center'), toolsUsed: [] });
+    expect(getControl()).toEqual(before);
   });
   it('clearing a paper entry pause does not restore a prior BrainOS session grant', async () => {
     run("UPDATE brainos_sessions SET state='RUNNING', started_at=?", Date.now());
+    updateControl('owner', { pausedNewOrders: true });
     const resume = await app.inject({ method: 'POST', url: '/api/control', headers: H(),
       payload: { pausedNewOrders: false, password: 'correct horse battery' } });
     expect(resume.statusCode).toBe(200);

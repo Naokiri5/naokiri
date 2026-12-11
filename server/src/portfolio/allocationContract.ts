@@ -12,6 +12,7 @@ export const PaperAllocationRequest = z.object({
 export type PaperAllocationRequest = z.infer<typeof PaperAllocationRequest>;
 export const ALLOCATION_NOTE = 'owner paper allocation change';
 export const ALLOCATION_ACTION = 'bot.allocation';
+export const ALLOCATION_CANCEL_ACTION = 'bot.allocation.cancel';
 export class AllocationConflict extends Error {
   readonly statusCode = 409;
 }
@@ -55,13 +56,13 @@ export function assertAllocationReplay(row: AllocationLedgerRow, plan: Allocatio
   return ts;
 }
 
-export function assertAllocationAudit(rows: { ts: unknown; prev_hash: unknown; hash: unknown; predecessor_hash: unknown; successor_prev_hash: unknown; has_successor: unknown }[], at: number, detail: unknown) {
+export function assertAllocationAudit(rows: { ts: unknown; prev_hash: unknown; hash: unknown; predecessor_hash: unknown; successor_prev_hash: unknown; has_successor: unknown }[], at: number, detail: unknown, action = ALLOCATION_ACTION) {
   const row = rows[0];
   if (rows.length !== 1 || row.ts !== at || row.prev_hash !== row.predecessor_hash ||
       (row.has_successor !== 0 && row.has_successor !== 1) ||
       (row.has_successor === 1 && row.successor_prev_hash !== row.hash) ||
       (row.prev_hash !== null && (typeof row.prev_hash !== 'string' || !/^[a-f0-9]{64}$/.test(row.prev_hash))) ||
-      row.hash !== auditRecord(row.prev_hash, at, 'owner', ALLOCATION_ACTION, detail).hash)
+      row.hash !== auditRecord(row.prev_hash, at, 'owner', action, detail).hash)
     throw new Error('PAPER_ALLOCATION_AUDIT_UNVERIFIED');
 }
 

@@ -25,19 +25,29 @@ async function refuseStepUp(button: Locator, passphrase: Locator, path: string) 
 test.describe.configure({ mode: 'serial' });
 let page: Page;
 test.beforeAll(async ({ browser }) => {
-  page = await browser.newPage();
+  const context = await browser.newContext();
+  page = await context.newPage();
   // Offline suite must not depend on Google Fonts availability or external TLS certificates.
   await page.context().route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   watch(page);
 });
+test.afterAll(async () => { await page?.context().close(); });
 
 test('owner setup and sign-in', async () => {
-  await page.goto('/app');
-  const pws = page.locator('input[type=password]'); await pws.nth(0).fill(PW); await pws.nth(1).fill(PW);
-  await page.getByRole('button', { name: 'Create owner' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Autopilot', exact: true })).toBeVisible();
-  await expect(page.locator('.mode')).toHaveText('READ-ONLY');
-  await expect(page.getByText('Market data is stale or disconnected')).toBeVisible(); // offline ⇒ honest stale banner
+  const other = await page.context().newPage();
+  try {
+    await page.goto('/app');
+    await other.goto('/autopilot');
+    await expect(other.getByRole('heading', { name: 'Owner setup' })).toBeVisible();
+
+    const pws = page.locator('input[type=password]'); await pws.nth(0).fill(PW); await pws.nth(1).fill(PW);
+    await page.getByRole('button', { name: 'Create owner' }).click();
+    for (const tab of [page, other])
+      await expect(tab.getByRole('heading', { level: 1, name: 'Autopilot', exact: true })).toBeVisible();
+    await expect(other).toHaveURL(/\/autopilot$/);
+    await expect(page.locator('.mode')).toHaveText('READ-ONLY');
+    await expect(page.getByText('Market data is stale or disconnected')).toBeVisible(); // offline ⇒ honest stale banner
+  } finally { await other.close(); }
 });
 
 test('status ribbon tells the truth about an offline server', async () => {
@@ -64,7 +74,7 @@ test('Central Command renders offline, paper reconciliation and research states 
   await expect(command.getByText('Awaiting samples', { exact: true })).toHaveCount(2);
   await expect(command.getByRole('link', { name: 'Release gates' })).toHaveAttribute('href', '/qa');
   await expect(page.getByText('REFLEX · Protection observation', { exact: true })).toBeVisible();
-  await expect(page.getByText('No fresh protection evidence.', { exact: true })).toBeVisible();
+  await expect(page.getByText('No recorded protection observation.', { exact: true })).toBeVisible();
   await expect(page.getByText('REFLECT · Learning evidence', { exact: true })).toBeVisible();
   await expect(page.getByText('Read-only observation. Neither process grants order authority or certifies trading readiness.', { exact: true })).toBeVisible();
 });
@@ -124,8 +134,12 @@ test('FAST labels finalized samples and indicative quotes without changing execu
 
 test('DEEP switches between instrument evidence without granting execution authority', async () => {
   const statusPath = '**/api/choice/dual/status';
+  let marketReadAt: number | undefined;
   const snapshot = (symbol: string, funding: number, openInterest: number, bullish: number, stale = false) => {
-    const asOf = Date.now() - (stale ? 25 * 60_000 : 10_000);
+    marketReadAt ??= Date.now();
+    const asOf = marketReadAt - (stale ? 25 * 60_000 : 10_000);
+    const premiumSource = { source: 'binance-usdm-premium-index', symbol, at: asOf,
+      localAt: asOf, receivedAt: asOf, expiresAt: asOf + 60_000 };
     return {
       instrumentId: 'futures:binance-usdm:' + symbol, symbol, stale, error: null,
       attemptAt: asOf, successAt: asOf, consecutiveFailures: 0,
@@ -133,9 +147,22 @@ test('DEEP switches between instrument evidence without granting execution autho
         symbol, asOf, market: 'CRYPTO_PERPETUAL_FUTURES', tradingAuthority: false,
         source: 'binance-usdm-public-klines', state: 'NO_TRADE', reason: 'MULTI_TIMEFRAME_TREND_CONFLICT', plan: null,
         chartEvidence: { '15m': { trend: 'BULLISH' }, '1h': { trend: 'RANGING' }, '4h': { trend: 'BEARISH' } },
-        marketContext: { funding: { rate: funding, localAt: asOf }, openInterest: { quantity: openInterest, localAt: asOf } },
+        marketContext: { funding: { rate: funding, localAt: asOf }, openInterest: { quantity: openInterest, localAt: asOf },
+          markIndex: { ...premiumSource, symbol: 'BTCUSDT', formulaId: 'F31', formulaVersion: '1',
+            markPrice: 100.12, indexPrice: 100, premiumBps: 12 },
+          fundingSchedule: { ...premiumSource, nextFundingTime: asOf + 2_500,
+            expiresAt: symbol === 'BTCUSDT' ? marketReadAt + 7_000 : asOf },
+        },
         scenarioAnalysis: { calibration: 'UNCALIBRATED', tradingAuthority: false,
           relativeWeights: { bullish, sideways: 0.2, bearish: 0.8 - bullish } },
+        smcEvidence: {
+          version: 'smc-structure-v1', instrument: 'futures:binance-usdm:' + symbol, asOf,
+          expiresAt: asOf + 15 * 60_000, tradingAuthority: false, stance: 'ABSTAIN', status: 'INCOMPLETE',
+          reasons: ['HTF_BIAS_UNALIGNED'], bias: 'UNALIGNED',
+          range: { low: openInterest, high: openInterest + 10, equilibrium: openInterest + 5,
+            zone: 'DISCOUNT', anchoredAt: asOf, evaluatedAt: asOf, evaluatedPrice: openInterest + 3 },
+          sweep: null, displacement: null,
+        },
         directionForecasts: { '15m': {
           targetAt: asOf + 15 * 60_000, deadbandBps: 10, probabilities: { BULLISH: bullish - 0.1, SIDEWAYS: 0.2, BEARISH: 0.9 - bullish },
           empiricalPriceRange: { lower: 100, upper: 120 }, calibrationStatus: 'MEASURED_NOT_CERTIFIED', tradingAuthority: false,
@@ -152,7 +179,7 @@ test('DEEP switches between instrument evidence without granting execution autho
     const btc = snapshot('BTCUSDT', 0, 100, 0.7);
     const eth = snapshot('ETHUSDT', -0.0002, 40, 0.3);
     return route.fulfill({ json: {
-      tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
+      asOf: Date.now(), tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
       deepInstruments: [btc, eth, snapshot('SOLUSDT', 0.001, 999, 0.2, true)],
     } });
   });
@@ -166,24 +193,40 @@ test('DEEP switches between instrument evidence without granting execution autho
     await expect(futures.getByRole('option')).toHaveCount(3);
     await expect(strategy).toContainText('BTCUSDT perpetual');
     await expect(strategy).toContainText('0.0000%');
+    await expect(strategy).toContainText('Mark–index premium (F31 v1)');
+    await expect(strategy).toContainText('12.00 bps');
+    await expect(strategy).toContainText('Next scheduled funding');
     await expect(strategy).toContainText('15m direction forecast · Measured, uncertified');
     await expect(strategy).toContainText('Bullish 60.0%');
     await expect(strategy).toContainText('0.500 model / 0.667 uniform · 31 observations');
     await expect(strategy).toContainText('Bullish 70%');
     await expect(strategy).toContainText('Uncalibrated');
+    await expect(strategy.getByText('Next scheduled funding')).toHaveCount(0, { timeout: 10_000 });
+    await expect(strategy).toContainText('12.00 bps');
+    const smc = strategy.getByRole('region', { name: 'DEEP SMC structure evidence' });
+    await expect(smc).toContainText('100.0000–110.0000 USDT');
+    await expect(smc).toContainText('Research only · Abstains');
+    await smc.getByText('Evidence limitations').click();
+    await expect(smc.getByText('htf bias unaligned')).toBeVisible();
 
     await futures.selectOption({ label: 'ETHUSDT' });
     await expect(strategy).toContainText('ETHUSDT perpetual');
     await expect(strategy).toContainText('-0.0200%');
+    await expect(strategy).not.toContainText('Mark–index premium (F31 v1)');
+    await expect(strategy).not.toContainText('Next scheduled funding');
     await expect(strategy).toContainText('Bullish 20.0%');
     await expect(strategy).toContainText('Bullish 30%');
     await expect(strategy).not.toContainText('BTCUSDT perpetual');
+    await expect(smc).not.toContainText('100.0000–110.0000 USDT');
+    await expect(smc).toContainText('40.0000–50.0000 USDT');
     await expect(page.getByRole('combobox', { name: 'Spot market' })).toHaveValue('BTCUSDT');
 
     await futures.selectOption({ label: 'SOLUSDT' });
     await expect(strategy).toContainText('Futures evidence is stale or expired.');
     await expect(strategy).not.toContainText('SOLUSDT perpetual');
     await expect(strategy).not.toContainText('ETHUSDT perpetual');
+    await expect(smc).not.toContainText('40.0000–50.0000 USDT');
+    await expect(smc).toContainText('Awaiting current closed-candle structure evidence');
     await expect(page.locator('.mode')).toHaveText('READ-ONLY');
     expect(mutations).toEqual([]);
   } finally {
@@ -192,23 +235,64 @@ test('DEEP switches between instrument evidence without granting execution autho
   }
 });
 
-test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser }) => {
+test('S51 refreshes on the existing health stream and withdraws bounded evidence at expiry', async ({ browser }) => {
   const context = await browser.newContext({ storageState: await page.context().storageState() });
   await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const view = await context.newPage();
   let publishSample = false;
+  let sampleAt = 0;
+  let streamSent = false;
+  let releaseStream!: () => void;
+  const streamGate = new Promise<void>(resolve => { releaseStream = resolve; });
   const sourceDigest = 'e'.repeat(64);
   const deep = { symbol: 'BTCUSDT', stale: true, error: null, result: null };
   try {
     await view.clock.install();
+    // Use real EventSource delivery from an intercepted offline SSE response.
+    // Observe delivery before advancing the paused clock through useApi's debounce.
+    await view.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      window.EventSource = class extends NativeEventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          this.addEventListener('health', event => {
+            if (JSON.parse((event as MessageEvent).data).type === 'deep-research-refresh') {
+              document.documentElement.dataset.e2eResearchSse = 'seen';
+            }
+          });
+        }
+      };
+    });
+    await view.route('**/api/stream', async route => {
+      await streamGate;
+      const body = streamSent ? ': connected\n\n' :
+        `event: health\ndata: ${JSON.stringify({ type: 'deep-research-refresh', instrumentId: 'futures:binance-usdm:BTCUSDT', at: sampleAt })}\n\n`;
+      streamSent = true;
+      return route.fulfill({ contentType: 'text/event-stream', headers: { 'cache-control': 'no-store' }, body });
+    });
     await view.route('**/api/choice/dual/status', async (route) => {
       const now = await view.evaluate(() => Date.now());
-      const expiresAt = now + 2800;
+      const expiresAt = sampleAt + 3000;
       const status = { asOf: now, tradingAuthority: false, fast: { stale: true, result: null }, deep };
       if (!publishSample) return route.fulfill({ json: status });
       return route.fulfill({ json: { ...status, deep: { ...deep,
+        stale: false,
+        result: {
+          symbol: 'BTCUSDT', asOf: now - 100, market: 'CRYPTO_PERPETUAL_FUTURES',
+          tradingAuthority: false, source: 'binance-usdm-public-klines',
+          state: 'NO_TRADE', reason: 'MISSING_CONFIRMATION', plan: null,
+          chartEvidence: { '15m': { trend: 'BULLISH' }, '1h': { trend: 'RANGING' }, '4h': { trend: 'BEARISH' } },
+          smcEvidence: {
+            version: 'smc-structure-v1', instrument: 'futures:binance-usdm:BTCUSDT', asOf: now - 100,
+            expiresAt: now + 8000, tradingAuthority: false, stance: 'ABSTAIN', status: 'INCOMPLETE',
+            reasons: ['MISSING_CONFIRMATION'], bias: 'UNALIGNED',
+            range: { low: 100, high: 110, equilibrium: 105, zone: 'DISCOUNT',
+              anchoredAt: now - 100, evaluatedAt: now - 100, evaluatedPrice: 103 },
+            sweep: null, displacement: null,
+          },
+        },
         marketTruth: { symbol: 'BTCUSDT', tradingAuthority: false, source: 'binance-usdm-public-stream-sample',
-          status: 'OBSERVED', observedAt: now - 100, expiresAt,
+          status: 'OBSERVED', observedAt: sampleAt, expiresAt,
           evidence: { sourceDigest,
             depth: { bidLevels: 1, askLevels: 1, bidBaseFp: '2000000000', askBaseFp: '1000000000',
               imbalanceBps: 3333, spreadMilliBps: 100, micropriceFp: '100000000000' },
@@ -218,8 +302,15 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
         },
         orderFlow: { skillId: 'S51', instrumentId: 'futures:binance-usdm:BTCUSDT', expiresAt, status: 'READY',
           stance: 'ABSTAIN', financialAuthority: false, integrity: { sourceDigest, coveredSeconds: 1, finalizedSeconds: 1 },
+          microstructure: {
+            scope: 'BOUNDED_USDM_RESEARCH_SAMPLE',
+            book: { bestBidFp: '99000000000', bestAskFp: '101000000000', sourceAgeMs: 100, depthSourceAgeMs: 100, spreadMilliBps: 100 },
+            tape: { startMs: now - 2000, endMs: now - 1000, durationMs: 1000, aggregatePrints: 2,
+              buyBaseFp: '2000000000', sellBaseFp: '1000000000', deltaBaseFp: '1000000000', takerImbalanceBps: 3333 },
+            cvdDivergence: null, restingAbsorptionRatio: null, oiFlushPct: null, unavailableReasons: ['INSUFFICIENT_CONTINUITY'],
+          },
           features: { valueArea: { lowPriceFp: '100000000000', highPriceFp: '100000000000' },
-            sampleCvd: [{ startMs: now - 2000, endMs: now - 1000, cumulativeDeltaFp: '1000000000' }] },
+            sampleCvd: [{ startMs: sampleAt - 2000, endMs: sampleAt - 1000, cumulativeDeltaFp: '1000000000' }] },
         },
       } } });
     });
@@ -231,20 +322,32 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
     await expect(flow).toContainText('Awaiting a fresh Binance USD-M sample');
     const renderedAt = await view.evaluate(() => Date.now());
     await view.clock.pauseAt(renderedAt + 500);
+    sampleAt = await view.evaluate(() => Date.now());
     publishSample = true;
-    await view.clock.fastForward(30_000);
+    releaseStream();
+    await expect(view.locator('html')).toHaveAttribute('data-e2e-research-sse', 'seen');
+    await view.clock.runFor(601);
     await expect(flow).toContainText('1 of 1 seconds with prints');
     await expect(flow).toContainText('100–100 USDT');
     await expect(flow).toContainText('Research only · Abstains');
+    await expect(flow).toContainText('99 / 101 USDT');
+    await expect(flow).toContainText('SMC confirmation unavailable');
+    const smc = view.getByRole('region', { name: 'DEEP SMC structure evidence' });
+    await expect(smc).toContainText('100.0000–110.0000 USDT');
     await flow.getByText('Sample cumulative delta', { exact: true }).dispatchEvent('click');
     await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toBeVisible();
 
-    await view.clock.runFor(2801);
+    await view.clock.runFor(3000);
     await expect(flow).toContainText('Expired');
     await expect(flow).not.toContainText('100–100 USDT');
+    await expect(flow).not.toContainText('99 / 101 USDT');
     await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toHaveCount(0);
+    await expect(smc).toContainText('100.0000–110.0000 USDT');
+    await view.clock.runFor(5500);
+    await expect(smc).toContainText('EXPIRED');
+    await expect(smc).not.toContainText('100.0000–110.0000 USDT');
     await expect(view.locator('.mode')).toHaveText('READ-ONLY');
-  } finally { await context.close(); }
+  } finally { releaseStream(); await context.close(); }
 });
 
 test('server readiness explains the disabled session controls and the Live lock', async () => {
@@ -301,6 +404,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
     await page.goto('/app');
     await firstStarted;
     const session = page.getByRole('region', { name: 'Trading session' });
+    await session.getByText('PAPER qualification telemetry', { exact: true }).click();
     const soak = session.getByRole('region', { name: 'Prospective PAPER soak' });
     await expect(soak).toContainText('Waiting for telemetry');
     await session.getByText('Session readiness checklist').click();
@@ -331,10 +435,12 @@ test('accept risk policy (step-up) → fund → PAPER mode', async () => {
   await page.getByRole('button', { name: 'Accept policy' }).click(); await expect(page.getByText(/Risk policy v1/)).toBeVisible();
   await page.goto('/bot');
   // Settle the first request against the real offline server, then lose its acknowledgement.
-  // Reload must retain the exact UUID and prevent a different amount or direction.
+  // Reload recovers the exact UUID by reading its receipt, with no replayed POST.
   const beforeErrors = errors.length;
   let firstRequestId = '';
+  let allocationPosts = 0;
   await page.route('**/api/bot/allocation', async route => {
+    if (++allocationPosts !== 1) return route.continue();
     firstRequestId = route.request().postDataJSON().requestId;
     const settled = await route.fetch();
     expect(settled.ok()).toBe(true);
@@ -342,19 +448,28 @@ test('accept risk policy (step-up) → fund → PAPER mode', async () => {
     await route.abort('failed');
   });
   await page.getByRole('button', { name: 'Allocate', exact: true }).click();
-  await expect(page.getByText(/Awaiting confirmed receipt/)).toBeVisible();
-  await page.unroute('**/api/bot/allocation');
+  await expect(page.getByText(/Awaiting a verified PAPER allocation receipt/)).toBeVisible();
   expect(firstRequestId).toMatch(/^[0-9a-f-]{36}$/);
+  const pendingKey = 'mia.paper-allocation.pending.v1';
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBe(firstRequestId);
   expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
+  // A tab opened on the previous app revision may still contain the old payload.
+  await page.evaluate(({ key, requestId }) => sessionStorage.setItem(key, JSON.stringify({ requestId, amount: 10_000, direction: 'DEPOSIT' })),
+    { key: pendingKey, requestId: firstRequestId });
   await page.reload();
   await expect(page.getByRole('spinbutton', { name: 'Amount', exact: true })).toBeDisabled();
+  await expect(page.getByRole('spinbutton', { name: 'Amount', exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Allocate', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
-  const retry = page.waitForResponse(r => r.url().endsWith('/api/bot/allocation') && r.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Retry allocation', exact: true }).click();
-  const response = await retry;
-  expect(response.request().postDataJSON().requestId).toBe(firstRequestId);
-  expect((await response.json()).allocationReceipt).toMatchObject({ ledgerId: 'allocation_' + firstRequestId, replayed: true });
-  await expect(page.getByText(/Awaiting confirmed receipt/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check receipt', exact: true })).toBeVisible();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBe(firstRequestId);
+  const checked = page.waitForResponse(r => r.url().endsWith(`/api/bot/allocation/${firstRequestId}`) && r.request().method() === 'GET');
+  await page.getByRole('button', { name: 'Check receipt', exact: true }).click();
+  expect(await (await checked).json()).toEqual({ status: 'BOOKED', ledgerId: 'allocation_' + firstRequestId });
+  await expect(page.getByText('PAPER allocation receipt confirmed.')).toBeVisible();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBeNull();
+  expect(allocationPosts).toBe(1);
+  await page.unroute('**/api/bot/allocation');
   expect((await (await page.request.get('/api/bot')).json()).account.cash).toBe(10_000);
   await expect(page.getByText('$10,000.00').first()).toBeVisible();
   // Only the deliberately dropped acknowledgement may have produced a browser transport error.
@@ -374,6 +489,45 @@ test('BOUNDED LIVE cannot be enabled', async () => {
   expect(response.status()).toBe(400);
   expect(await response.json()).toMatchObject({ error: expect.stringContaining('BOUNDED_LIVE blocked') });
   await expect(page.locator('.mode')).toHaveText('PAPER');
+});
+
+test('an unbooked PAPER allocation can be cancelled and recovered after a lost cancellation reply', async () => {
+  const requestId = 'a0000000-0000-4000-8000-000000000093';
+  const key = 'mia.paper-allocation.pending.v1';
+  const path = `/api/bot/allocation/${requestId}`;
+  const beforeErrors = errors.length;
+  const cash = async () => (await (await page.request.get('/api/bot')).json()).account.cash;
+  const before = await cash();
+  await page.goto('/bot');
+  await page.evaluate(({ key, requestId }) => sessionStorage.setItem(key, JSON.stringify({ requestId, amount: 123, direction: 'WITHDRAW' })),
+    { key, requestId });
+  await page.reload();
+  const check = page.getByRole('button', { name: 'Check receipt', exact: true });
+  const cancel = page.getByRole('button', { name: 'Cancel unbooked request', exact: true });
+  await check.click();
+  await expect(page.getByText(/No verified receipt yet/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBe(requestId);
+  const cancelRoute = `**${path}/finalize`;
+  await page.route(cancelRoute, async route => {
+    const resolved = await route.fetch();
+    expect(await resolved.json()).toEqual({ status: 'CANCELLED', requestId });
+    await route.abort('failed');
+  });
+  try {
+    page.once('dialog', dialog => dialog.accept());
+    await cancel.click();
+    await expect(page.getByText('Failed to fetch', { exact: true })).toBeVisible();
+    expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBe(requestId);
+    await page.reload();
+    await check.click();
+    await expect(page.getByText('Pending PAPER allocation cancelled.', { exact: true })).toBeVisible();
+    expect(await page.evaluate(key => sessionStorage.getItem(key), key)).toBeNull();
+    await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeEnabled();
+    expect(await cash()).toBe(before);
+    const expectedErrors = errors.splice(beforeErrors);
+    expect(expectedErrors.every(error => /net::ERR_FAILED/.test(error)), expectedErrors.join('\n')).toBe(true);
+  } finally { await page.unroute(cancelRoute); }
 });
 
 test('Trader Joe and the portfolio use the recorded paper balance', async () => {
@@ -423,9 +577,21 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
   // The offline server never enables Run Session, so only the paper-session read model and the run command are
   // stubbed here; this test exercises the browser control, while server rejection is covered in durable-session tests.
   let runs = 0;
-  await page.route('**/api/session/paper-spot', (route) => route.fulfill({ json: {
-    state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
-    authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 } } }));
+  await page.route('**/api/session/paper-spot', (route) => {
+    const observedAt = Date.now();
+    const expiresAt = observedAt + 45_000;
+    return route.fulfill({ json: {
+      state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
+      snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', observedAt, expiresAt, readinessExpiresAt: expiresAt,
+        session: null, lifecycle: [], runtimeGeneration: { epoch: 1, acquiredAt: observedAt - 1_000, expiresAt },
+        entry: { status: 'BLOCKED', reason: 'No PAPER session is authorized.' },
+        protection: { status: 'CURRENT', lastCompletedAt: observedAt - 50, expiresAt, reason: 'A protection pass completed.' },
+        reconciliation: { status: 'RECONCILED', reason: 'The PAPER account reconciles.' },
+      },
+      authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 },
+    } });
+  });
   await page.route('**/api/session/paper-spot/run', (route) => { runs++; return route.fulfill({ json: { state: 'RUNNING' } }); });
   try {
     await page.goto('/autopilot');
@@ -445,7 +611,7 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
     expect(runs).toBe(0);
     const sent = page.waitForRequest('**/api/session/paper-spot/run');
     await handle.focus(); await page.keyboard.press('Enter');
-    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24 });
+    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24, expectedSessionVersion: null });
     await page.waitForTimeout(300);
     expect(runs).toBe(1);
   } finally {
@@ -490,6 +656,42 @@ test('Trader Joe explains the real preflight and Academy exposes the capability 
   const release = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'release gates' }) });
   await release.getByText('View source and freshness').click();
   await expect(release).toContainText('releaseGates()');
+});
+
+test('Academy distinguishes verified F48 estimates from older experiment records', async () => {
+  const listPath = '**/api/academy/experiments';
+  const detailPath = '**/api/academy/experiments/math50-*';
+  const entries = ['math50-current', 'math50-legacy'].map((id, i) => ({
+    id, kind: 'strategy_walkforward', hypothesis: i === 0 ? 'F48 study' : 'Historical study',
+    dataset: { symbol: 'BTCUSDT', interval: '1h', bars: 800 }, created_at: Date.now(),
+    verdict: 'INCONCLUSIVE', integrity: 'VERIFIED', limitations: [], reproduce: {},
+  }));
+  await page.route(listPath, route => route.fulfill({ json: entries }));
+  await page.route(detailPath, route => {
+    const current = route.request().url().endsWith(entries[0].id);
+    return route.fulfill({ json: { ...entries[current ? 0 : 1], results: current ? { outOfSampleAggregate: {
+      expectedShortfall: { formulaId: 'F48', formulaVersion: '1', unit: 'R', lossConvention: 'NEGATIVE_NET_R',
+        population: 'RETAINED_CLOSED_BACKTEST_TRADES', alpha: 0.95, availability: 'ESTIMATED',
+        scenarioCount: 27, value: 1.25, financialAuthority: false },
+    } } : {} } });
+  });
+  try {
+    await page.goto('/academy');
+    await page.getByRole('tab', { name: 'Research lab', exact: true }).click();
+    const studies = page.getByRole('button', { name: 'Open experiment strategy_walkforward' });
+    await studies.filter({ hasText: 'F48 study' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Historical expected shortfall (F48 v1)');
+    await expect(dialog).toContainText('1.250 R loss · 95% confidence level · 27 retained simulated trades');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await studies.filter({ hasText: 'Historical study' }).click();
+    await expect(dialog).toContainText('Unavailable for this experiment');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  } finally {
+    await page.unroute(listPath);
+    await page.unroute(detailPath);
+  }
 });
 
 test('status ribbon goes STALE (never green) when the server stops answering, then recovers', async ({ browser }) => {
@@ -729,8 +931,42 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   await expect(live).toBeFocused();
   const chart = await m.getByRole('heading', { name: 'FAST market view' }).boundingBox();
   const positions = await m.getByRole('heading', { name: 'Open positions', exact: true }).boundingBox();
-  const activity = await m.getByRole('heading', { name: 'MIA Activity' }).boundingBox();
+  const timeline = await m.getByRole('heading', { name: 'Session timeline' }).boundingBox();
+  const controls = await m.getByRole('region', { name: 'Trading session' }).boundingBox();
+  expect(controls!.y).toBeLessThan(timeline!.y);
+  expect(timeline!.y).toBeLessThan(chart!.y);
   expect(chart!.y).toBeLessThan(positions!.y);
-  expect(positions!.y).toBeLessThan(activity!.y);
   await ctx.close();
+});
+
+test('Connections separates process usage, the MIA cap, and unknown upstream allowances', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
+  const connections = await context.newPage();
+  let unavailable = false;
+  const since = Date.UTC(2026, 11, 5, 10);
+  try {
+    await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
+    await connections.route('**/api/connections', route => unavailable
+      ? route.fulfill({ status: 503, json: { error: 'Connections currently unavailable' } })
+      : route.fulfill({ json: { providers: [], latency: [], usage: { scope: 'PROCESS', since, providers: [
+        { id: 'anthropic', dispatchedRequests: 5, tokenReportedResponses: 4, reportedInputTokens: 120, reportedOutputTokens: 45 },
+        { id: 'binance', dispatchedRequests: 8, tokenReportedResponses: 0, reportedInputTokens: null, reportedOutputTokens: null },
+      ], anthropicDailyBudget: { scope: 'SHARED_SQLITE_DATABASE', state: 'EXHAUSTED', limit: 7, used: 7,
+        resetsAt: Date.UTC(2026, 11, 6) } } } }));
+    await connections.goto('/connections');
+    await expect(connections.getByRole('heading', { name: 'API usage', exact: true })).toBeVisible();
+    await expect(connections.getByText(/provider account quotas and billing are unknown/i)).toBeVisible();
+    const budget = connections.getByLabel('Anthropic daily request cap');
+    await expect(budget.getByText('Exhausted', { exact: true })).toBeVisible();
+    await expect(budget.getByText('7', { exact: true })).toHaveCount(2);
+    const usage = connections.getByRole('table', { name: 'Provider requests and reported tokens' });
+    await expect(usage.getByRole('row', { name: /anthropic/i }).getByRole('cell', { name: '120', exact: true })).toBeVisible();
+    await expect(usage.getByRole('row', { name: /binance/i }).getByRole('cell', { name: 'Unknown', exact: true })).toHaveCount(2);
+    await expect.poll(() => connections.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    unavailable = true;
+    await connections.reload();
+    await expect(connections.getByText('Current API usage is unavailable.')).toBeVisible();
+    await expect(usage).toHaveCount(0);
+  } finally { await context.close(); }
 });

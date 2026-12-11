@@ -10,6 +10,7 @@
  * ledger-verified records and stay review-only below a minimum sample. Reads actual paper OMS records, never Twin or
  * other hypothetical fills.
  */
+import { z } from 'zod';
 import { all, get, run, tx, J, P } from '../db/db.js';
 import { sha256 } from '../core/util.js';
 import { checkedUnits, fromUnits, toUnits, MONEY_TOLERANCE } from '../portfolio/money.js';
@@ -210,9 +211,9 @@ export function tradeOutcome(positionId: string): { outcome: TradeOutcome; intac
  */
 export function verifiedStrategyReturns(strategy: string, version: string, limit = 100): number[] {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('limit must be an integer from 1 to 1000');
-  return all<any>(`SELECT * FROM ditas_trade_outcomes WHERE settlement='VERIFIED' AND strategy=? AND strategy_version=? AND net_r IS NOT NULL
+  return all<StoredOutcomeEvidence>(`SELECT * FROM ditas_trade_outcomes WHERE settlement='VERIFIED' AND strategy=? AND strategy_version=? AND net_r IS NOT NULL
     ORDER BY closed_at DESC, position_id DESC LIMIT ?`, strategy, version, limit)
-    .filter((r) => storedContentHash(r) === r.hash && Number.isFinite(r.net_r))
+    .filter((r) => verifiedOutcomePayload(r) !== null)
     .map((r) => r.net_r as number).reverse();
 }
 
@@ -238,30 +239,76 @@ export function verifyTradeOutcomes() {
   return { ok: tampered.length === 0, checked: rows.length, tampered };
 }
 
+// Decode only inputs used in the review. Earlier v1 outcomes did not record exact ledger units.
+const outcomeEvidencePayload = z.object({
+  schema: z.literal(TRADE_OUTCOME_SCHEMA),
+  settlement: z.object({ status: z.literal('VERIFIED'), issues: z.array(z.string()).length(0),
+    ledgerNet: z.number(), ledgerNetUnits: z.number().int().optional(), recordedPnl: z.number() }),
+  decision: z.object({ id: z.string(), regime: z.string().nullable() }).nullable(),
+  execution: z.object({ entryNotional: z.number().positive(), entrySlippageBps: z.number().nullable(), exitReason: z.string().nullable() }),
+  attribution: z.object({
+    grossPnl: z.number(), costs: z.number().nonnegative(), netR: z.number().nullable(), maxFavorableR: z.number(),
+    costsRemovedEdge: z.boolean(), reachedOneRBeforeStop: z.boolean(), lossBeyondPlannedRisk: z.boolean(),
+  }),
+  evidence: z.literal('SINGLE_TRADE_DOES_NOT_CHANGE_STRATEGY'),
+  tradingAuthority: z.literal(false),
+});
+type StoredOutcomeEvidence = Parameters<typeof storedContentHash>[0] & { hash: string };
+
+function verifiedOutcomePayload(row: StoredOutcomeEvidence) {
+  try {
+    if (storedContentHash(row) !== row.hash || !Number.isFinite(row.net_pnl) ||
+        (row.net_r !== null && !Number.isFinite(row.net_r))) return null;
+    const parsed = outcomeEvidencePayload.safeParse(P<unknown>(row.payload));
+    if (!parsed.success) return null;
+    const { decision, execution, settlement, attribution } = parsed.data;
+    // Older v1 settlements used a notional-scaled rounding tolerance before exact units were recorded.
+    const tolerance = settlement.ledgerNetUnits === undefined ? MONEY_TOLERANCE * Math.max(1, execution.entryNotional) : MONEY_TOLERANCE;
+    if ((decision && decision.id !== row.decision_id) || row.net_pnl !== settlement.ledgerNet || attribution.netR !== row.net_r ||
+        Math.abs(settlement.ledgerNet - settlement.recordedPnl) > tolerance ||
+        (settlement.ledgerNetUnits !== undefined && fromUnits(settlement.ledgerNetUnits) !== row.net_pnl)) return null;
+    return parsed.data;
+  } catch { return null; }
+}
+
+/** Review the stored evidence against the original PAPER position. This does not replay fills or the audit chain. */
+export function verifiedTradeOutcomeEvidence() {
+  const cutoff = Date.now();
+  const candidates = all<StoredOutcomeEvidence & { positionPnl: number | null }>(`SELECT t.*, p.realized_pnl AS positionPnl
+    FROM ditas_trade_outcomes t LEFT JOIN positions p ON p.id=t.position_id AND p.account=?
+      AND p.status='CLOSED' AND p.direction='LONG' AND p.instrument=t.instrument AND p.strategy=t.strategy
+      AND p.decision_id IS t.decision_id AND p.opened_at=t.opened_at AND p.closed_at=t.closed_at
+    WHERE t.settlement='VERIFIED' ORDER BY t.closed_at, t.position_id`, PAPER_ACCOUNT);
+  const trades = candidates.flatMap((row) => {
+    if (![row.opened_at, row.closed_at, row.linked_at].every(at => Number.isSafeInteger(at) && at > 0) ||
+        row.opened_at > row.closed_at || row.closed_at > row.linked_at || row.linked_at > cutoff) return [];
+    const payload = verifiedOutcomePayload(row);
+    return payload && row.positionPnl === payload.settlement.recordedPnl ? [{ strategy: row.strategy, strategyVersion: row.strategy_version, netPnl: row.net_pnl,
+      netR: row.net_r, payload }] : [];
+  });
+  return { trades, excludedUntrustedRecords: candidates.length - trades.length };
+}
+
 /**
  * Per strategy version, from ledger-verified records only. Review evidence, not a verdict: below MIN_OUTCOME_SAMPLE the
  * status says so, and nothing here promotes, suspends or resizes a strategy.
  */
 export function strategyOutcomeSummary() {
-  const candidates = all<Parameters<typeof storedContentHash>[0] & { hash: string }>(
-    "SELECT * FROM ditas_trade_outcomes WHERE settlement='VERIFIED' ORDER BY closed_at, position_id");
-  const rows = candidates.filter((r) => {
-    try {
-      if (storedContentHash(r) !== r.hash || !Number.isFinite(r.net_pnl)) return false;
-      const payload = P<TradeOutcomePayload>(r.payload);
-      return payload?.schema === TRADE_OUTCOME_SCHEMA && payload.settlement?.status === 'VERIFIED' &&
-        payload.attribution != null && typeof payload.attribution === 'object';
-    } catch { return false; }
-  });
-  const groups = new Map<string, typeof rows>();
-  for (const r of rows) { const k = J([r.strategy, r.strategy_version]); groups.set(k, [...(groups.get(k) ?? []), r]); }
+  const { trades, excludedUntrustedRecords } = verifiedTradeOutcomeEvidence();
+  const groups = new Map<string, typeof trades>();
+  for (const trade of trades) {
+    const key = J([trade.strategy, trade.strategyVersion]);
+    const group = groups.get(key);
+    if (group) group.push(trade);
+    else groups.set(key, [trade]);
+  }
   const strategies = [...groups.values()].map((g) => {
-    const rs = g.map((r) => r.net_r).filter((v): v is number => v !== null && Number.isFinite(v));
-    const attribution = g.map((r) => (P<TradeOutcomePayload>(r.payload)).attribution);
+    const rs = g.flatMap((r) => r.netR === null ? [] : [r.netR]);
+    const attribution = g.map((r) => r.payload.attribution);
     const n = g.length;
     return {
-      strategy: g[0].strategy, strategyVersion: g[0].strategy_version, verifiedTrades: n,
-      wins: g.filter((r) => r.net_pnl > 0).length, netPnl: sum(g, (r) => r.net_pnl),
+      strategy: g[0].strategy, strategyVersion: g[0].strategyVersion, verifiedTrades: n,
+      wins: g.filter((r) => r.netPnl > 0).length, netPnl: sum(g, (r) => r.netPnl),
       meanNetR: rs.length ? sum(rs, (v) => v) / rs.length : null,
       costsRemovedEdge: attribution.filter((a) => a.costsRemovedEdge).length,
       lossBeyondPlannedRisk: attribution.filter((a) => a.lossBeyondPlannedRisk).length,
@@ -270,7 +317,7 @@ export function strategyOutcomeSummary() {
     };
   });
   const mismatched = get<{ n: number }>("SELECT COUNT(*) n FROM ditas_trade_outcomes WHERE settlement='MISMATCH'")!.n;
-  return { minimumSample: MIN_OUTCOME_SAMPLE, strategies, mismatchedSettlements: mismatched, excludedUntrustedRecords: candidates.length - rows.length,
+  return { minimumSample: MIN_OUTCOME_SAMPLE, strategies, mismatchedSettlements: mismatched, excludedUntrustedRecords,
     automaticPromotion: false as const, tradingAuthority: false as const,
     limitations: ['Paper OMS records only.', 'Per-trade attribution is factual; it does not separate a good decision that lost from a poor one.',
       'Summaries are not calibrated probabilities and do not change strategy state.'] };

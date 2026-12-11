@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
 import { analyzeChart, type ChartReport } from '../chart/analysis.js';
 import { analyzeDeepScenarios, type DeepScenarioAnalysis } from '../chart/scenarios.js';
+import { analyzeSmcStructure, type SmcStructureEvidence } from '../chart/smcStructure.js';
 import { buildDirectionForecast, type DirectionForecast } from '../ditas/directionForecast.js';
+import { assessAdaptiveInterval, type AdaptiveIntervalEvidence } from '../ditas/adaptiveEvidence.js';
 import { FeatureEngine } from '../features/indicators.js';
 import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FastRouteObservation, type FastSwapObservation,
   type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
 import { INTERVAL_MS } from '../market/types.js';
 import type { DexPair } from '../providers/dexscreener.js';
-import { futuresResearchInstrumentId, type FuturesMarketContext, type FuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
+import { currentFuturesPremiumEvidence, futuresResearchInstrumentId,
+  type FuturesMarketContext, type FuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
 import type { MintObservation } from '../providers/solanaRpc.js';
 
 export const DUAL_RESEARCH_VERSION = 'mia-dual-research-v1';
@@ -78,7 +81,11 @@ export interface DeepFuturesResearchResult {
   marketContext: FuturesMarketContext;
   chartEvidence: Record<'15m' | '1h' | '4h', ChartReport>;
   scenarioAnalysis: DeepScenarioAnalysis | null;
+  /** Closed-candle SMC research only; null in a status view once its source bar expires. */
+  smcEvidence: SmcStructureEvidence | null;
   directionForecasts: Partial<Record<'15m' | '1h' | '4h', DirectionForecast>>;
+  /** Shadow-only adaptive evidence per closed-bar interval (shock, falling-knife state, first-touch forecast). */
+  adaptiveEvidence: Partial<Record<'15m' | '1h' | '4h', AdaptiveIntervalEvidence>>;
   plan: null | {
     planId: string;
     strategyId: 'multi_timeframe_structure_research';
@@ -100,7 +107,7 @@ export interface DeepFuturesResearchResult {
  * Chart pattern evidence is NOT a profitable futures strategy or order authorization.
  * Never imports Risk, OMS, credentials or the financial ledger.
  */
-export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot): DeepFuturesResearchResult {
+export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot, capturedAt = snapshot.asOf): DeepFuturesResearchResult {
   if (snapshot.market !== 'CRYPTO_PERPETUAL_FUTURES' || snapshot.source !== 'binance-usdm-public-klines'
       || !Number.isSafeInteger(snapshot.asOf)) throw new Error('INVALID_FUTURES_SNAPSHOT_IDENTITY');
   const id = futuresResearchInstrumentId(snapshot.symbol);
@@ -109,11 +116,19 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
     '1h': analyzeChart(id, '1h', snapshot.candles['1h'], snapshot.asOf),
     '4h': analyzeChart(id, '4h', snapshot.candles['4h'], snapshot.asOf),
   };
-  const marketContext = snapshot.context ?? { funding: null, openInterest: null };
+  // Current premium and schedule are independent observations. Keep the existing frozen hypothesis inputs.
+  const { markIndex, fundingSchedule, ...planMarketContext } = snapshot.context ?? { funding: null, openInterest: null };
+  const marketContext = { ...planMarketContext, ...currentFuturesPremiumEvidence({ markIndex, fundingSchedule }, snapshot.symbol, capturedAt) };
   const directionForecasts: DeepFuturesResearchResult['directionForecasts'] = {};
   for (const interval of ['15m', '1h', '4h'] as const) {
-    const forecast = buildDirectionForecast(id, interval, snapshot.candles[interval], snapshot.asOf);
+    const forecast = buildDirectionForecast(id, interval, snapshot.candles[interval], capturedAt, snapshot.asOf);
     if (forecast) directionForecasts[interval] = forecast;
+  }
+  const adaptiveEvidence: DeepFuturesResearchResult['adaptiveEvidence'] = {};
+  if (Object.values(chartEvidence).every((x) => x.status === 'VALID')) {
+    for (const interval of ['15m', '1h', '4h'] as const) {
+      adaptiveEvidence[interval] = assessAdaptiveInterval(id, interval, snapshot.candles[interval], snapshot.asOf);
+    }
   }
   const common = {
     version: DUAL_RESEARCH_VERSION as typeof DUAL_RESEARCH_VERSION, lane: 'DEEP_FUTURES' as const,
@@ -121,7 +136,11 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
     market: 'CRYPTO_PERPETUAL_FUTURES' as const, symbol: snapshot.symbol,
     source: snapshot.source, asOf: snapshot.asOf, chartEvidence, marketContext,
     scenarioAnalysis: analyzeDeepScenarios(chartEvidence),
+    // Keep candle evidence on its original snapshot clock. L2 research is projected
+    // separately by dualRuntime; a later stream sample cannot certify this pattern.
+    smcEvidence: analyzeSmcStructure(id, snapshot.candles, snapshot.asOf),
     directionForecasts,
+    adaptiveEvidence,
   };
   if (Object.values(chartEvidence).some((x) => x.status !== 'VALID'))
     return { ...common, state: 'NO_TRADE', reason: 'INVALID_OR_INSUFFICIENT_CLOSED_CANDLES', plan: null };
@@ -150,7 +169,7 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
   if (!marketContext.openInterest) requiredMissing.push('OPEN_INTEREST');
   const planId = createHash('sha256').update(JSON.stringify([
     'research-v2', snapshot.symbol, snapshot.asOf, h4.trend, h1.trend,
-    entryTrigger, invalidationLevel, last, marketContext, volatilityScenarios,
+    entryTrigger, invalidationLevel, last, planMarketContext, volatilityScenarios,
   ])).digest('hex');
   return {
     ...common, state, reason: triggered ? 'PATTERN_OBSERVED_BUT_FUTURES_RISK_UNVERIFIED' : 'AWAITING_15M_CONFIRMATION',
