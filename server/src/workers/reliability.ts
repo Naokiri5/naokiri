@@ -7,10 +7,10 @@
  * order (qci/retention.ts), so nothing here needs new storage.
  *
  * Evidence, with one owner-approved effect (26 Nov 2026): a worker version whose SUPPORT win rate is measured as
- * significantly below the base win rate is stored as a support discount (optional workers only), which QCI applies (qci/supportDiscount.ts).
+ * significantly below the base win rate is stored as a support discount for optional predictive workers, which QCI applies.
  * Nothing else changes a worker, a weight, a QCI threshold or a strategy; below the minimum sample a worker is
- * NEEDS_EVIDENCE. Only hash-intact outcome records and votes cast by the worker's current version are counted. Constant-rule workers are reported as policy confirmations, never as predictive evidence,
- * and dependency groups are reported as the independent units they are.
+ * NEEDS_EVIDENCE. Only hash-intact outcome records and votes cast by the worker's current version are counted.
+ * Canonical task policy separates policy confirmations from predictive evidence.
  */
 import { all, tx, P } from '../db/db.js';
 import { setSetting } from '../core/settings.js';
@@ -22,11 +22,19 @@ import { decisionEvidenceDenial } from '../decision/commitment.js';
 import type { DecisionReport } from '../decision/engine.js';
 import { MIN_OUTCOME_SAMPLE, verifyTradeOutcomes } from '../ditas/tradeOutcomes.js';
 
-interface StoredPacket { worker_id: string; worker_version?: string; stance: 'SUPPORT' | 'OPPOSE' | 'ABSTAIN'; dependency_group: string }
-interface Vote { trade: number; workerId: string; workerVersion: string | null; group: string; stance: 'SUPPORT' | 'OPPOSE'; won: boolean }
+interface StoredPacket {
+  worker_id: string; worker_version?: string; stance: 'SUPPORT' | 'OPPOSE' | 'ABSTAIN'; dependency_group: string;
+  evidence_class?: unknown; veto?: unknown;
+}
+interface Vote {
+  trade: number; workerId: string; workerVersion: string | null; group: string; stance: 'SUPPORT' | 'OPPOSE';
+  won: boolean; directional: boolean;
+}
 
 type Interval = ReturnType<typeof wilsonInterval>;
 const interval = (hits: number, n: number): Interval | null => (n > 0 ? wilsonInterval(hits, n) : null);
+const predictiveWorkerIds = new Set(WORKERS.filter(w => w.policy.allowedEvidenceClasses.includes('PREDICTIVE')).map(w => w.id));
+const predictiveVote = (vote: Vote) => vote.directional && predictiveWorkerIds.has(vote.workerId);
 
 /** Directional votes on verified closed trades. A stance is "correct" when SUPPORT met a net win or OPPOSE a net loss. */
 function verifiedVotes() {
@@ -59,7 +67,15 @@ function verifiedVotes() {
     if (!valid || !packets || !Number.isFinite(row.net_pnl)) { tradesWithoutPackets++; continue; }
     const trade = tradesWithPackets++;
     const won = row.net_pnl > 0; if (won) wins++;
-    for (const p of packets) if (p.stance === 'SUPPORT' || p.stance === 'OPPOSE') votes.push({ trade, workerId: p.worker_id, workerVersion: p.worker_version ?? null, group: p.dependency_group, stance: p.stance, won });
+    for (const p of packets) {
+      if (p.stance === 'ABSTAIN') continue;
+      // A legacy packet with no class still needs a current-version predictive
+      // worker. Explicit policy statements and safety vetoes are activity only.
+      const directional = (p.veto === undefined || p.veto === false) &&
+        (p.evidence_class === undefined || p.evidence_class === 'PREDICTIVE');
+      votes.push({ trade, workerId: p.worker_id, workerVersion: p.worker_version ?? null,
+        group: p.dependency_group, stance: p.stance, won, directional });
+    }
   }
   return { votes, tradesWithPackets, tradesWithoutPackets, wins };
 }
@@ -70,40 +86,49 @@ export function workerReliability() {
   const byWorker = new Map<string, Vote[]>();
   const current = new Map(WORKERS.map((w) => [w.id, w.version]));
   // A worker's record belongs to the version that cast it; a new version starts with no history.
-  for (const v of votes) if (v.workerVersion === current.get(v.workerId)) byWorker.set(v.workerId, [...(byWorker.get(v.workerId) ?? []), v]);
+  const currentVotes = votes.filter(v => v.workerVersion === current.get(v.workerId));
+  for (const v of currentVotes) byWorker.set(v.workerId, [...(byWorker.get(v.workerId) ?? []), v]);
   const baseWinRate = interval(wins, tradesWithPackets);
-  const correct = (vs: Vote[]) => vs.filter((v) => (v.stance === 'SUPPORT') === v.won).length;
+  const correct = (vs: Pick<Vote, 'stance' | 'won'>[]) => vs.filter((v) => (v.stance === 'SUPPORT') === v.won).length;
 
   const workers = WORKERS.map((w) => {
     const vs = byWorker.get(w.id) ?? [];
     const supports = vs.filter((v) => v.stance === 'SUPPORT');
-    const measured = vs.length >= min && w.capability === 'DATA_DRIVEN';
-    const winRateWhenSupporting = measured && supports.length ? interval(supports.filter((v) => v.won).length, supports.length) : null;
+    const directional = vs.filter(predictiveVote);
+    const directionalSupports = directional.filter(v => v.stance === 'SUPPORT');
+    const measured = directional.length >= min;
+    const winRateWhenSupporting = measured && directionalSupports.length
+      ? interval(directionalSupports.filter(v => v.won).length, directionalSupports.length) : null;
     return {
       id: w.id, name: w.name, domain: w.domain, version: w.version, dependencyGroup: w.dependencyGroup, capability: w.capability,
-      role: w.capability === 'CONSTANT_RULE' ? 'POLICY_CONFIRMATION' as const : w.capability === 'PROVIDER_BLOCKED' ? 'PROVIDER_BLOCKED' as const : 'PREDICTIVE_EVIDENCE' as const,
+      role: w.capability === 'PROVIDER_BLOCKED' ? 'PROVIDER_BLOCKED' as const
+        : predictiveWorkerIds.has(w.id) ? 'PREDICTIVE_EVIDENCE' as const : 'POLICY_CONFIRMATION' as const,
       status: measured ? 'MEASURED' as const : 'NEEDS_EVIDENCE' as const,
       votes: vs.length, supports: supports.length, opposes: vs.length - supports.length,
-      stanceAccuracy: measured ? interval(correct(vs), vs.length) : null,
+      predictiveVotes: directional.length, predictiveSupports: directionalSupports.length,
+      stanceAccuracy: measured ? interval(correct(directional), directional.length) : null,
       /** Win rate of trades this worker supported, to compare with the base win rate of all evaluated trades. */
       winRateWhenSupporting,
       /** Its SUPPORT is scored as ABSTAIN by QCI: enough supports, and the win-rate interval lies wholly below the base. */
-      supportDiscounted: !w.mandatory && !!(winRateWhenSupporting && baseWinRate && supports.length >= min && winRateWhenSupporting.upper < baseWinRate.lower),
+      supportDiscounted: !w.mandatory && !!(winRateWhenSupporting && baseWinRate &&
+        directionalSupports.length >= min && winRateWhenSupporting.upper < baseWinRate.lower),
     };
   });
 
-  // Workers in one dependency group share an upstream input: measure the group once per trade, by majority stance.
+  // Workers in one dependency group share an upstream input: measure a predictive majority once per trade.
+  const directionalVotes = currentVotes.filter(predictiveVote);
   const groups = [...new Set(WORKERS.map((w) => w.dependencyGroup))].map((group) => {
     const members = WORKERS.filter((w) => w.dependencyGroup === group);
-    // One vote per trade: the majority stance of the group's members (ties count as no vote).
+    const role = members.some(w => predictiveWorkerIds.has(w.id)) ? 'PREDICTIVE_EVIDENCE' as const
+      : members.every(w => w.capability === 'PROVIDER_BLOCKED') ? 'PROVIDER_BLOCKED' as const : 'POLICY_CONFIRMATION' as const;
     const perTrade = new Map<number, Vote[]>();
-    for (const v of votes) if (v.group === group) perTrade.set(v.trade, [...(perTrade.get(v.trade) ?? []), v]);
-    const groupVotes: Vote[] = [];
-    for (const [trade, vs] of perTrade) {
+    for (const v of directionalVotes) if (v.group === group) perTrade.set(v.trade, [...(perTrade.get(v.trade) ?? []), v]);
+    const groupVotes: Pick<Vote, 'stance' | 'won'>[] = [];
+    for (const vs of perTrade.values()) {
       const support = vs.filter((v) => v.stance === 'SUPPORT').length, oppose = vs.length - support;
-      if (support !== oppose) groupVotes.push({ trade, workerId: group, workerVersion: null, group, stance: support > oppose ? 'SUPPORT' : 'OPPOSE', won: vs[0].won });
+      if (support !== oppose) groupVotes.push({ stance: support > oppose ? 'SUPPORT' : 'OPPOSE', won: vs[0].won });
     }
-    return { dependencyGroup: group, workers: members.length, domains: [...new Set(members.map((w) => w.domain))], votes: groupVotes.length,
+    return { dependencyGroup: group, workers: members.length, domains: [...new Set(members.map((w) => w.domain))], role, votes: groupVotes.length,
       status: groupVotes.length >= min ? 'MEASURED' as const : 'NEEDS_EVIDENCE' as const,
       stanceAccuracy: groupVotes.length >= min ? interval(correct(groupVotes), groupVotes.length) : null };
   });
@@ -119,12 +144,12 @@ export function workerReliability() {
       policyConfirmations: workers.filter((w) => w.role === 'POLICY_CONFIRMATION').length,
       providerBlocked: workers.filter((w) => w.role === 'PROVIDER_BLOCKED').length,
     },
-    supportDiscountRule: 'Optional SUPPORT is scored as ABSTAIN when at least the minimum sample of supports has a 95% win-rate upper bound below the base win-rate lower bound. Mandatory workers, OPPOSE and vetoes are never discounted.',
+    supportDiscountRule: 'Optional predictive SUPPORT is scored as ABSTAIN when at least the minimum sample of supports has a 95% win-rate upper bound below the base win-rate lower bound. Mandatory workers, OPPOSE and vetoes are never discounted.',
     automaticWeightChange: false as const, tradingAuthority: false as const,
     limitations: [
       'Only intact committed decision packets at original entry time count; legacy or ambiguous records are excluded.',
       'Only trades that were executed are evaluated, so every vote comes from decisions QCI allowed; accuracy on rejected opportunities is not measured.',
-      'A worker stance is long-only evidence scored against the net paper result, after costs.',
+      'Predictive stances are scored against the net long-only paper result after costs. Worker activity counts also include policy confirmations and safety vetoes.',
       'Workers in one dependency group share an input and are not independent confirmations; compare groups, not worker counts.',
     ],
   };
@@ -134,7 +159,8 @@ export function workerReliability() {
 export function refreshSupportDiscounts(nowTs = Date.now(), fence?: LeaseFence): StoredSupportDiscounts {
   const r = workerReliability();
   const workers: SupportDiscount[] = r.workers.filter((w) => w.supportDiscounted).map((w) => ({
-    workerId: w.id, workerVersion: w.version, supports: w.supports, winRateUpper: w.winRateWhenSupporting!.upper, baseWinRateLower: r.sample.baseWinRate!.lower }));
+    workerId: w.id, workerVersion: w.version, supports: w.predictiveSupports,
+    winRateUpper: w.winRateWhenSupporting!.upper, baseWinRateLower: r.sample.baseWinRate!.lower }));
   const stored = { computedAt: nowTs, workers };
   tx(() => { assertWriteFence(fence); setSetting(SUPPORT_DISCOUNT_KEY, stored); });
   return stored;

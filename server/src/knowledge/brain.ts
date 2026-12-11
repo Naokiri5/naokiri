@@ -161,7 +161,7 @@ let latest: BrainSnapshot | null = null;
  */
 export function refreshBrainSnapshot(now = Date.now()): BrainSnapshot {
   const n = recentNews(10).filter(({ ts }) => fresh(ts, now, 7 * 86_400_000));
-  const p = recentPrints(10).filter(({ ts }) => fresh(ts, now, 6 * 3600_000));
+  const p = recentPrints(10, now);
   const snapshot = buildBrainSnapshot({
     now,
     tickerAt: market.tickersFetchedAt,

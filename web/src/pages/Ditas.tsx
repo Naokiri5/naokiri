@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
+import { decisionRecordPath } from '../nav';
 import { Action, Badge, Card, Empty, ErrorLine, Modal, Page, Stat, Tabs } from '../ui';
 import { StepUp } from './Trading';
 
 const tabs = ['Overview', 'Decision ledger', 'Decision Twin', 'Strategy passports', 'Calibration', 'Execution quality', 'Intelligence evaluation', 'Foundation coverage'];
+type EventDetail = { event?: { kind?: string; decisionId?: string | null; payload?: { report?: { id?: unknown } | null } } };
 const count = (v: unknown) => Array.isArray(v) ? v.length : typeof v === 'number' ? v : 0;
 function forecastCohortLabel(key: string) {
   try {
@@ -23,12 +25,18 @@ export function Ditas() {
   const { data, error, loading, reload } = useApi(`/api/ditas${cohort ? `?cohort=${encodeURIComponent(cohort)}` : ''}`, { topics: ['scan', 'decision', 'order', 'position', 'mode'], every: 30_000 });
   const [tab, setTab] = useState(tabs[0]);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [detail, setDetail] = useState<{ title: string; value: unknown } | null>(null);
+  const [detail, setDetail] = useState<{ title: string; value: unknown; decisionPath?: string } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const inspectEvent = async (id: string) => {
     setOpening(id); setDetailError(null);
-    try { setDetail({ title: 'Decision evidence and market snapshot', value: await api(`/api/ditas/events/${encodeURIComponent(id)}`) }); }
+    try {
+      const value = await api<EventDetail>(`/api/ditas/events/${encodeURIComponent(id)}`);
+      const event = value?.event;
+      const decisionPath = event?.kind === 'DECISION' && event.decisionId === event.payload?.report?.id
+        ? decisionRecordPath(event.decisionId) : undefined;
+      setDetail({ title: 'Decision evidence and market snapshot', value, decisionPath });
+    }
     catch (e: any) { setDetailError(e.message); }
     finally { setOpening(null); }
   };
@@ -109,7 +117,10 @@ export function Ditas() {
     {data && tab === 'Foundation coverage' && <Card title="Implementation coverage" flush><div className="tablewrap"><table><thead><tr><th>Foundation</th><th>Status</th><th>Scope and limitations</th></tr></thead><tbody>
       {(data.coverage ?? []).map((c: any) => <tr key={c.foundation}><td>{c.foundation}</td><td><Badge v={c.status} /></td><td>{c.detail}</td></tr>)}
     </tbody></table></div><div style={{ padding: 14 }} className="hint">A passing test suite does not certify live trading, calibrated forecasts or strategy profitability. See the release gates for outstanding evidence.</div></Card>}
-    {detail && <Modal title={detail.title} onClose={() => setDetail(null)}><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '65vh', overflowY: 'auto', fontSize: 12 }}>{JSON.stringify(detail.value, null, 2)}</pre></Modal>}
+    {detail && <Modal title={detail.title} onClose={() => setDetail(null)}>
+      {detail.decisionPath && <p><Link to={detail.decisionPath}>Open decision record</Link></p>}
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '65vh', overflowY: 'auto', fontSize: 12 }}>{JSON.stringify(detail.value, null, 2)}</pre>
+    </Modal>}
   </Page>;
 }
 

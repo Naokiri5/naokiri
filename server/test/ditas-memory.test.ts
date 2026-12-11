@@ -54,6 +54,10 @@ describe('DITAS permanent decision memory', () => {
     const proposal = recordOpportunity({ kind: 'PROPOSAL', instrumentId, strategyId: cand.strategyId, dedupeKey: 'fixture:proposal-before-qci', reason: 'fixture review', candidate: cand, ctx });
     ctx.memorySnapshotId = proposal.snapshotId!;
     const originalSnapshot = memoryDetail(proposal.id)!.snapshot;
+    expect(originalSnapshot!.strategyRegimePolicy).toMatchObject({
+      schemaVersion: 'mia.strategy-regimes.v1', strategyId: 'trend_pullback', strategyVersion: '1.0.0', interval: '1h',
+      suitableRegimes: ['TREND_UP'], definitionHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
     const review = runConsensus(ctx);
     // Represent updates arriving while bounded workers review their already-captured context.
     market.tickers.get(instrumentId)!.last = 99999;
@@ -65,6 +69,13 @@ describe('DITAS permanent decision memory', () => {
     expect(memoryDetail(decision.id)!.snapshot).toEqual(originalSnapshot);
     expect(count('ditas_snapshots')).toBe(1); expect(count('decisions')).toBe(1);
     expect(verifyMemory()).toEqual({ ok: true, entries: 2 });
+  });
+
+  it('does not substitute the installed strategy definition for a different candidate version', () => {
+    const cand = { ...candidate(), strategyVersion: '0.9.0' }, ctx = buildContext(cand);
+    const event = recordOpportunity({ kind: 'PROPOSAL', instrumentId, strategyId: cand.strategyId,
+      dedupeKey: 'fixture:older-strategy-version', reason: 'fixture evidence', candidate: cand, ctx });
+    expect(memoryDetail(event.id)!.snapshot).not.toHaveProperty('strategyRegimePolicy');
   });
 
   it('excludes unexpected ticker, candle and feature fields from snapshot records', () => {

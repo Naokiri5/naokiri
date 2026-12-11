@@ -122,7 +122,7 @@ describe('closed-trade learning linker', () => {
 
   it('detects a record altered after linking', () => {
     const { positionId } = closedTrade(id, last);
-    linkClosedTrades(Date.now() + 1);
+    linkClosedTrades();
     run('DROP TRIGGER ditas_trade_outcomes_no_update');
     run('UPDATE ditas_trade_outcomes SET net_pnl=net_pnl+100 WHERE position_id=?', positionId);
     expect(verifyTradeOutcomes()).toEqual({ ok: false, checked: 1, tampered: [positionId] });
@@ -137,7 +137,7 @@ describe('closed-trade learning linker', () => {
 
   it('summarises verified outcomes per strategy version as review evidence below the minimum sample', () => {
     closedTrade(id, last);
-    linkClosedTrades(Date.now() + 1);
+    linkClosedTrades();
     const summary = strategyOutcomeSummary();
     expect(summary).toMatchObject({ minimumSample: MIN_OUTCOME_SAMPLE, automaticPromotion: false, tradingAuthority: false, mismatchedSettlements: 0 });
     expect(summary.strategies).toEqual([expect.objectContaining({ strategy: 'trend_pullback', strategyVersion: '1.0.0', verifiedTrades: 1, status: 'INSUFFICIENT_SAMPLE' })]);

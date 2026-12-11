@@ -61,6 +61,7 @@ export const RULES = {
   ]),
   /** MIA-SEC-009: learning and evaluation modules cannot promote strategies, change policy or touch money. */
   'MIA-SEC-009': (t: Tree) => ['ditas/tradeOutcomes.ts', 'ditas/evaluation.ts', 'ditas/evidenceChain.ts', 'ditas/reflect.ts',
+    'ditas/recall.ts', 'ditas/memoryEvidence.ts',
     'workers/reliability.ts', 'workers/effectiveness.ts', 'lab/qualification.ts', 'lab/overfitting.ts']
     .flatMap((file) => (t.get(file) ? importsOf(t.get(file)!, MUTATORS) : [`${file} missing`])),
   /** MIA-SEC-010 / 011: workers and QCI produce evidence only: no financial or authority mutators, no risk gate. */
@@ -128,7 +129,7 @@ describe('each rule catches a deliberate violation', () => {
     ['MIA-SEC-006', { 'pages/Bad.tsx': "import { config } from '../../../server/src/config.js';" }],
     ['MIA-SEC-006', { 'pages/Env.tsx': 'export const k = process.env.MIA_SECRET;' }],
     ['MIA-SEC-006', { 'pages/Meta.tsx': 'export const k = import.meta.env.MIA_PRIVY_SECRET;' }],
-    ['MIA-SEC-009', { 'lab/qualification.ts': "import { setStrategyStatus } from './lab.js';\nsetStrategyStatus();", 'ditas/tradeOutcomes.ts': '', 'ditas/evaluation.ts': '', 'ditas/evidenceChain.ts': '', 'ditas/reflect.ts': '', 'workers/reliability.ts': '', 'workers/effectiveness.ts': '', 'lab/overfitting.ts': '' }],
+    ['MIA-SEC-009', { 'lab/qualification.ts': "import { setStrategyStatus } from './lab.js';\nsetStrategyStatus();", 'ditas/tradeOutcomes.ts': '', 'ditas/evaluation.ts': '', 'ditas/evidenceChain.ts': '', 'ditas/reflect.ts': '', 'ditas/recall.ts': '', 'ditas/memoryEvidence.ts': '', 'workers/reliability.ts': '', 'workers/effectiveness.ts': '', 'lab/overfitting.ts': '' }],
     ['MIA-SEC-011', { 'workers/w.ts': "import { evaluateRisk } from '../risk/gate.js';\nimport { ledger } from '../portfolio/ledger.js';\nledger(); evaluateRisk();", 'risk/gate.ts': 'export function evaluateRisk() {}', 'portfolio/ledger.ts': 'export function ledger() {}' }],
     ['MIA-SEC-012', { 'news/feed.ts': "import './relay.js';", 'news/relay.ts': "import { submitEntry } from '../exec/oms.js';", 'exec/oms.ts': 'export function submitEntry() {}' }],
     ['MIA-SEC-013', { 'qci/fixture.ts': 'const query = `UPDATE orders SET status=? WHERE id=?`; export { query };' }],

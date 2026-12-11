@@ -13,6 +13,8 @@ const HOUR = 3_600_000;
 const candles = (n = 500): Candle[] => Array.from({ length: n }, (_, i) => ({
   t: i * HOUR, o: 100, h: 101, l: 99, c: 100, v: 1000, closeTime: (i + 1) * HOUR - 1,
 }));
+const providerRow = (bar: Candle): unknown[] =>
+  [bar.t, String(bar.o), String(bar.h), String(bar.l), String(bar.c), String(bar.v), bar.closeTime, '0', 0, '0.0'];
 const fixtureStrategy: StrategyDef = {
   id: 'integrity-fixture', name: 'Synthetic integrity fixture', version: 'test-only', interval: '1h',
   suitableRegimes: ['TREND_UP', 'TREND_DOWN', 'RANGE', 'HIGH_VOLATILITY', 'COMPRESSION', 'UNKNOWN'],
@@ -28,7 +30,7 @@ describe('backtest evidence integrity', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(cutoff);
     const fetchProvider = vi.spyOn(providerHttp, 'fetchProvider').mockImplementation(async () => {
       now.mockReturnValue(cutoff + 2);
-      return history.map((bar) => [bar.t, bar.o, bar.h, bar.l, bar.c, bar.v, bar.closeTime, 0, 0, 0]);
+      return history.map(providerRow);
     });
     try {
       expect((await fetchHistory('BTCUSDT', '1h', 2)).map((bar) => bar.t)).toEqual([history[0].t]);
@@ -37,6 +39,62 @@ describe('backtest evidence integrity', () => {
       fetchProvider.mockRestore();
       now.mockRestore();
     }
+  });
+
+  it.each([
+    { field: 'null base volume', index: 5, value: null },
+    { field: 'blank quote volume', index: 7, value: '' },
+    { field: 'boolean trade count', index: 8, value: false },
+    { field: 'missing taker buy volume', index: 9, value: undefined },
+    { field: 'string open timestamp', index: 0, value: '0' },
+  ])('rejects $field before publishing historical candles', async ({ index, value }) => {
+    const row = providerRow(candles(1)[0]);
+    if (value === undefined) row.splice(index, 1); else row[index] = value;
+    const fetchProvider = vi.spyOn(providerHttp, 'fetchProvider').mockResolvedValue([row]);
+    try {
+      await expect(fetchHistory('BTCUSDT', '1h', 1, HOUR)).rejects.toThrow(/invalid backtest history/i);
+    } finally { fetchProvider.mockRestore(); }
+  });
+
+  it('distinguishes a malformed history response from an empty provider page', async () => {
+    const fetchProvider = vi.spyOn(providerHttp, 'fetchProvider')
+      .mockResolvedValueOnce({}).mockResolvedValueOnce([]);
+    try {
+      await expect(fetchHistory('BTCUSDT', '1h', 1, HOUR)).rejects.toThrow(/invalid historical kline response/i);
+      await expect(fetchHistory('BTCUSDT', '1h', 1, HOUR)).resolves.toEqual([]);
+    } finally { fetchProvider.mockRestore(); }
+  });
+
+  it('preserves observed zeros while requesting older pages with the frozen cutoff and prior open time', async () => {
+    const history = candles(1001);
+    history[0].v = 0;
+    const cutoff = history.length * HOUR + 23;
+    const fetchProvider = vi.spyOn(providerHttp, 'fetchProvider')
+      .mockResolvedValueOnce(history.slice(1).map(providerRow)).mockResolvedValueOnce([providerRow(history[0])]);
+    try {
+      const result = await fetchHistory('BTCUSDT', '1h', history.length, cutoff);
+      expect(result.map(({ t }) => t)).toEqual(history.map(({ t }) => t));
+      expect(result[0]).toMatchObject({ v: 0, qv: 0, n: 0, tbv: 0 });
+      expect(fetchProvider.mock.calls.map(([, url]) => {
+        const request = new URL(url);
+        return { host: request.hostname, path: request.pathname, query: Object.fromEntries(request.searchParams) };
+      })).toEqual([
+        { host: 'data-api.binance.vision', path: '/api/v3/klines',
+          query: { symbol: 'BTCUSDT', interval: '1h', limit: '1000', endTime: String(history.length * HOUR - 1) } },
+        { host: 'data-api.binance.vision', path: '/api/v3/klines',
+          query: { symbol: 'BTCUSDT', interval: '1h', limit: '1', endTime: String(history[1].t - 1) } },
+      ]);
+    } finally { fetchProvider.mockRestore(); }
+  });
+
+  it('rejects an overlapping page instead of presenting a discontinuous history', async () => {
+    const history = candles(1001);
+    const fetchProvider = vi.spyOn(providerHttp, 'fetchProvider')
+      .mockResolvedValueOnce(history.slice(1).map(providerRow)).mockResolvedValueOnce([providerRow(history[1])]);
+    try {
+      await expect(fetchHistory('BTCUSDT', '1h', history.length, history.length * HOUR))
+        .rejects.toThrow(/duplicate, unordered or missing candles/);
+    } finally { fetchProvider.mockRestore(); }
   });
 
   it.each(['gap', 'duplicate', 'unordered', 'nan', 'invalid-range', 'negative-volume', 'early-close', 'late-close', 'forming'])('rejects %s history before evaluating a strategy', fault => {

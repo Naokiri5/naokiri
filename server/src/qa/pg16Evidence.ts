@@ -20,9 +20,12 @@ export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   'does not replay a consumed lane dispatch after a lost commit acknowledgement',
   'serializes the last PAPER position slot and recovers the exact entry receipt after a lost commit acknowledgement',
   'serializes the aggregate PAPER open risk and recovers the exact entry receipt after a lost commit acknowledgement',
+  'recovers the original PAPER entry receipt after a lost acknowledgement and independent exits',
+  'rolls back an entry when its PostgreSQL connection dies during COMMIT and recovers on a new connection',
   'rolls back all staged PAPER entry records when authority expires at the commit boundary',
   'rolls back all staged PAPER entry records when the executable book expires at the commit boundary',
   'rolls back a killed exit writer and reconciles a committed partial exit across independent connections',
+  'settles one partial exit under twelve competing real PostgreSQL writers',
 ].map(title => ({ file: 'server/test/postgres-distributed.test.ts',
   fullName: `distributed PostgreSQL rehearsal (two independent connections) ${title}` }));
 

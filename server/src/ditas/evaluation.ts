@@ -6,9 +6,9 @@
  * labelled a probability of profit. PAPER only; backtest, TESTNET and LIVE results are never mixed in. Read-only: no
  * area changes strategy state, sizing or authority.
  */
-import { all, P } from '../db/db.js';
 import { forecastCohorts, sourceVerifiedCalibration } from './service.js';
-import { MIN_OUTCOME_SAMPLE, type TradeOutcomePayload } from './tradeOutcomes.js';
+import { MIN_OUTCOME_SAMPLE, verifiedTradeOutcomeEvidence } from './tradeOutcomes.js';
+import { DEFAULT_CALIBRATION_MIN_SAMPLES } from './calibration.js';
 
 export type EvaluationStatus = 'MEASURED' | 'NEEDS_EVIDENCE';
 export interface EvaluationArea<M> {
@@ -36,11 +36,8 @@ function area<M>(name: string, question: string, sample: number, minimumSample: 
   return { area: name, question, status: measured ? 'MEASURED' : 'NEEDS_EVIDENCE', sample, minimumSample, metrics: measured ? metrics() : null, note };
 }
 
-interface Row { closed_at: number; net_r: number | null; net_pnl: number; payload: string }
-
-export function intelligenceEvaluation() {
-  const rows = all<Row>("SELECT closed_at, net_r, net_pnl, payload FROM ditas_trade_outcomes WHERE settlement='VERIFIED' ORDER BY closed_at, position_id");
-  const trades = rows.map((r) => ({ closedAt: r.closed_at, netR: r.net_r, netPnl: r.net_pnl, payload: P<TradeOutcomePayload>(r.payload) }));
+export async function intelligenceEvaluation() {
+  const { trades, excludedUntrustedRecords: excludedUntrustedOutcomes } = verifiedTradeOutcomeEvidence();
   const min = MIN_OUTCOME_SAMPLE;
 
   const directional = area('DIRECTIONAL', 'Did price move in the trade direction, before costs?', trades.length, min, () => {
@@ -48,12 +45,16 @@ export function intelligenceEvaluation() {
     return { grossWinRate: wilsonInterval(up, trades.length) };
   }, 'Long-only paper trades: exit above entry before fees.');
 
-  const cohorts = forecastCohorts().map((c) => sourceVerifiedCalibration(c.cohort));
-  const calibrated = cohorts.filter((c) => c.status === 'EVALUATED');
+  const calibrated = [];
+  for (const cohort of forecastCohorts()) {
+    if (cohort.n < DEFAULT_CALIBRATION_MIN_SAMPLES) continue;
+    const report = await sourceVerifiedCalibration(cohort.cohort);
+    if (report.status === 'EVALUATED') calibrated.push(report);
+  }
   const probability: EvaluationArea<{ cohorts: { cohort: string; sample: number; brierScore: number | null; logLoss: number | null; ece: number | null }[] }> = {
     area: 'PROBABILITY', question: 'Were forecast probabilities consistent with observed frequencies?',
     status: calibrated.length ? 'MEASURED' : 'NEEDS_EVIDENCE', sample: calibrated.reduce((s, c) => s + c.sample, 0),
-    minimumSample: cohorts[0]?.minSamples ?? 100,
+    minimumSample: DEFAULT_CALIBRATION_MIN_SAMPLES,
     metrics: calibrated.length ? { cohorts: calibrated.map((c) => ({ cohort: c.cohort, sample: c.sample, brierScore: c.brierScore, logLoss: c.logLoss, ece: c.ece })) } : null,
     note: 'Exact cohorts only, provider-verified outcomes only; never pooled across strategies, versions or horizons.',
   };
@@ -91,9 +92,10 @@ export function intelligenceEvaluation() {
   }, 'Ledger-verified paper trades in close order.');
 
   return {
-    label: 'PAPER' as const, areas: [directional, probability, entry, exit, regime, performance],
+    label: 'PAPER' as const, areas: [directional, probability, entry, exit, regime, performance], excludedUntrustedOutcomes,
     tradingAuthority: false as const, automaticPromotion: false as const,
     limitations: ['Paper fills are simulated against live order books; they are not exchange executions.',
+      'Trade review checks stored outcome hashes and matching closed PAPER positions. Full replay requires the original fills, audit chain, and decision snapshots.',
       'Single trades never change strategy state; areas below their minimum sample report NEEDS_EVIDENCE.',
       'Research scores and QCI votes are not probabilities and are not shown as such.'],
   };
