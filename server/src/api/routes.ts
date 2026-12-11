@@ -385,7 +385,12 @@ export async function routes(app: FastifyInstance) {
     let replayedThrough = 0;
     const unsubscribe = telemetry.subscribe((e) => { if (e.sequence > replayedThrough) send(e); });
     const keepAlive = setInterval(() => write(': ka\n\n'), 20_000);
-    const expiry = setTimeout(() => close(true), Math.max(0, expiresAt - Date.now()));
+    // Timers can fire a millisecond before the wall clock reaches the deadline; never close early.
+    const expireAtDeadline = (): NodeJS.Timeout => setTimeout(() => {
+      if (Date.now() >= expiresAt) close(true);
+      else expiry = expireAtDeadline();
+    }, Math.max(1, expiresAt - Date.now()));
+    let expiry = expireAtDeadline();
     reply.raw.once('close', () => close(true));
     reply.raw.once('error', () => close(true));
     // The hello frame carries an SSE id: so a reconnecting browser resends it
