@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+web/dist
+server/dist
+data
+**/data
+**/data-test
+.env
+.env.*
+!.env.example
+.git
+test-results
+playwright-report
