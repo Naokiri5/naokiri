@@ -40,7 +40,7 @@ interface WriterEntry {
 const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'exec/oms.ts': {
     store: 'sqlite', tables: ['orders', 'fills', 'positions', 'paper_bundle_receipts', 'paper_bundle_legs'], via: ['ledger'], pg: null,
-    gap: 'F6.02/F6.05: exit and post-authorization entry settlement have a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); recorded rejections and the owner approval lifecycle are ported too; the risk gate and admission on PostgreSQL state, bundles and reservation are unported, and there is no single-writer switch.',
+    gap: 'F6.02/F6.05: exit and post-authorization entry settlement have a PostgreSQL rehearsal port (exec/postgresSettlement.ts, shared exec/settlementContract.ts); recorded rejections, the owner approval lifecycle and atomic PAPER bundles (exec/postgresBundle.ts, shared exec/bundleContract.ts) are ported too; the risk gate and admission on PostgreSQL state and reservation are unported, and there is no single-writer switch.',
   },
   'exec/incidents.ts': {
     store: 'sqlite', tables: ['protection_incidents'], pg: 'exec/postgresIncidents.ts',
@@ -70,6 +70,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
     store: 'sqlite', tables: ['runtime_leases', 'runtime_lease_epochs'], pg: 'ops/postgresLease.ts',
     gap: 'F6.08: PostgreSQL lease lacks approved roles, TLS/pooling qualification and cutover.',
   },
+  'exec/postgresBundle.ts': { store: 'postgres', tables: ['paper_bundle_legs', 'paper_bundle_receipts'] },
   'exec/postgresIncidents.ts': { store: 'postgres', tables: ['protection_incidents'] },
   'exec/postgresSettlement.ts': { store: 'postgres', tables: ['fills', 'ledger_entries', 'orders', 'positions'] },
   'ops/postgresDurableSession.ts': { store: 'postgres', tables: ['brainos_sessions', 'brainos_session_events', 'orders'] },

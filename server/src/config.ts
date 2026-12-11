@@ -2,6 +2,7 @@ import { existsSync, linkSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { resolveFinancialWriter } from './ops/financialWriter.js';
 import { ensureStorageDirectory, LinkedStorageFileError, readPrivateStorageFile } from './ops/storagePaths.js';
 import { readPublicOrigin } from './security/origins.js';
 
@@ -96,6 +97,8 @@ export const config = {
   port: intEnv('MIA_PORT', 8787, 1, 65535),
   host: env.MIA_HOST ?? (inContainer() ? '0.0.0.0' : '127.0.0.1'),
   dataDir: DATA_DIR,
+  /** The one authoritative financial writer (F2). Only SQLite is authorized; anything else stops startup. */
+  financialWriter: resolveFinancialWriter(env.MIA_FINANCIAL_WRITER),
   /** Disable all outbound polling (tests / offline). */
   offline: env.MIA_OFFLINE === '1',
   /** Number of deep-tier (T2) instruments to analyze with candles + books. */
@@ -125,7 +128,7 @@ export const config = {
 export const MIA_ENV_VARS = [
   'MIA_ALLOW_REMOTE_SETUP', 'MIA_AUTH_MODE', 'MIA_BACKUP_DIR', 'MIA_BACKUP_INTERVAL_H', 'MIA_BACKUP_KEEP', 'MIA_BACKUP_KEY',
   'MIA_CHOICE_SHADOW', 'MIA_CONSENSUS_DETAIL_HOURS', 'MIA_DATA_DIR', 'MIA_DEEP_TIER', 'MIA_DUAL_RESEARCH',
-  'MIA_ENGINE_LEASE_TTL_MS', 'MIA_EVIDENCE_KEY', 'MIA_GIT_SHA', 'MIA_HOST', 'MIA_JOE_MODEL', 'MIA_KB_EMBEDDINGS',
+  'MIA_ENGINE_LEASE_TTL_MS', 'MIA_EVIDENCE_KEY', 'MIA_FINANCIAL_WRITER', 'MIA_GIT_SHA', 'MIA_HOST', 'MIA_JOE_MODEL', 'MIA_KB_EMBEDDINGS',
   'MIA_KB_MAX_UPLOAD_MB', 'MIA_LIVE_TESTS', 'MIA_LOG', 'MIA_MAX_EXEC_BOOK_AGE_MS', 'MIA_OFFLINE', 'MIA_PAPER_SOAK_REVISION', 'MIA_PORT', 'MIA_POSTGRES_MIGRATION_URL',
   'MIA_PRIVY_APP_ID', 'MIA_PRIVY_EMBEDDED_WALLETS', 'MIA_PRIVY_OWNER_ID', 'MIA_PRIVY_VERIFICATION_KEY',
   'MIA_PUBLIC_ORIGIN', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_TICKER_INTERVAL_MS', 'MIA_WATCHDOG_KEY', 'MIA_WEB_DIST',
