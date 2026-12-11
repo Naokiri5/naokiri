@@ -88,6 +88,28 @@ export async function closedFuturesKlineAt(symbol: FuturesResearchSymbol, interv
   return bar?.t === start && !validateCandles([bar], interval, targetAt).length ? bar : null;
 }
 
+export const MAX_KLINE_PATH_BARS = 8;
+
+/**
+ * Independent observation of every closed bar from startAt (an open time) to endAt (an exclusive close time), as
+ * one contiguous path for settling a multi-bar research forecast. Null unless the venue returns exactly that path.
+ */
+export async function closedFuturesKlinePath(symbol: FuturesResearchSymbol, interval: Interval, startAt: number, endAt: number): Promise<Candle[] | null> {
+  const width = INTERVAL_MS[interval];
+  if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(width) || !Number.isSafeInteger(startAt) ||
+      !Number.isSafeInteger(endAt) || startAt % width !== 0 || endAt % width !== 0 || endAt <= startAt ||
+      endAt > Date.now() - 2000) return null;
+  const bars = (endAt - startAt) / width;
+  if (bars > MAX_KLINE_PATH_BARS) return null;
+  const raw: unknown = await fetchProvider('binance-usdm-research',
+    `${BASE}/klines?symbol=${symbol}&interval=${interval}&startTime=${startAt}&endTime=${endAt - 1}&limit=${bars}`,
+    { timeoutMs: 5000, maxJsonBytes: 16_384 * MAX_KLINE_PATH_BARS, rejectRedirects: true });
+  if (!Array.isArray(raw) || raw.length !== bars) return null;
+  const path = raw.map((item) => decodeFuturesKline(item, width));
+  if (path.some((bar, i) => !bar || bar.t !== startAt + i * width)) return null;
+  return validateCandles(path as Candle[], interval, endAt).length ? null : path as Candle[];
+}
+
 export function parseFuturesMarketContext(symbol: FuturesResearchSymbol, premium: unknown, interest: unknown, receivedAt: number, serverTime?: unknown): FuturesMarketContext {
   if (!FUTURES_RESEARCH_SYMBOLS.includes(symbol) || !Number.isSafeInteger(receivedAt) || receivedAt <= 0 ||
       (serverTime !== undefined && (typeof serverTime !== 'number' || !Number.isSafeInteger(serverTime) ||

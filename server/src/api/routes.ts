@@ -6,6 +6,8 @@ import { assessFastMemecoinResearch, reconstructDeepFuturesResearch } from '../c
 import { dualResearchStatus } from '../choice/dualRuntime.js';
 import { FUTURES_RESEARCH_SYMBOLS, fetchFuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
 import { catalogSummary } from '../fabric/catalog.js';
+import { signalTable, ENGINES, validateEngineGraph } from '../fabric/signals.js';
+import { sourceRegistry } from '../fabric/sourceRegistry.js';
 import { paperFillEvents } from '../exec/fillEvents.js';
 import { knowledgeRoutes } from '../knowledge/routes.js';
 import { analyzeChart } from '../chart/analysis.js';
@@ -403,6 +405,11 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/scanner', async () => ({ board: [...board.values()].sort((a, b) => b.quoteVolume - a.quoteVolume), decisions: recentDecisions().map(slim), rejections: rejections.slice(-150).reverse(), waitingCapacity: waitingCandidates(), lastScanAt: market.lastScanAt, strategies: STRATEGIES.map((s) => ({ id: s.id, name: s.name, version: s.version, interval: s.interval, regimes: s.suitableRegimes, description: s.description })) }));
   // Authenticated research and replay views.
   app.get('/api/fabric/catalog', async () => catalogSummary());
+  app.get('/api/fabric/synapse', async () => ({
+    schemaVersion: 'synapse.v2' as const,
+    signals: signalTable(), engines: ENGINES, graphErrors: validateEngineGraph(), sources: sourceRegistry(),
+    dispatcher: 'NOT_WIRED: producers still publish on the in-process bus; the SYNAPSE dispatcher is tested but not yet attached',
+  }));
   app.get('/api/fabric/events', async (req) => {
     const query = z.object({
       after: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
