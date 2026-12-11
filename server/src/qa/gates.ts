@@ -45,6 +45,8 @@ const joeTests: readonly TestRef[] = [
 ];
 /** Exact named regressions required in every shuffled P0 run (Linux CI). */
 export const P0_REQUIRED_TESTS: readonly TestRef[] = [
+  { file: 'server/test/bounded-tick.test.ts', fullName: 'bounded lane tick re-checks protection right before the scan: a new lease generation or a stale heartbeat stops entries' },
+  { file: 'server/test/bounded-tick.test.ts', fullName: 'bounded lane tick reports expired protection at return after a completed background lane' },
   { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies retains 100 canonical roles, exact domain/division/capability counts and no execution authority' },
   { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies freezes metadata and binding trees without breaking evaluator fault injection' },
   { file: 'server/test/worker-task-policy.test.ts', fullName: 'canonical worker task policies separates policy-only and unavailable roles from predictive evidence' },

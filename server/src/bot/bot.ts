@@ -536,7 +536,7 @@ export type BoundedTickLane = 'positionBooks' | 'protection' | 'ticker' | 'scan'
 export type BoundedTickReport = {
   role: typeof botStatus.role;
   lanes: { lane: BoundedTickLane; status: LaneRun['status']; reason: string | null; ms: number }[];
-  /** True only when this tick's protection pass completed and its heartbeat is current. */
+  /** True only when this tick's protection pass completed and its fenced heartbeat is current at return. */
   protectionCurrent: boolean;
 };
 
@@ -599,12 +599,12 @@ export async function runBoundedTick(budgetMs: number): Promise<BoundedTickRepor
         !botStatus.monitorFailing && currentProtectionHeartbeat(botStatus.lastMonitorAt, botStatus.monitorFailing, now) &&
         hasCurrentProtection(lease, now, botStatus.lastMonitorAt);
     };
-    report.protectionCurrent = stillProtected();
     const entryGate = () => budgetGate() ?? (stillProtected() ? null : 'PROTECTION_NOT_CURRENT');
     const tickerFresh = await step('ticker', hotLane, entryGate());
     // The scan stops at the deadline and then reports FAILED without advancing its settlement cursor.
     await step('scan', () => scanPass(deadline), entryGate() ?? (tickerFresh ? null : 'TICKER_NOT_CURRENT'));
     await step('background', backgroundLane, budgetGate());
+    report.protectionCurrent = stillProtected();
     report.role = botStatus.role;
     return report;
   } finally { tickInFlight = false; }
