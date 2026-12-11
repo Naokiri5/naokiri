@@ -74,7 +74,7 @@ test('Central Command renders offline, paper reconciliation and research states 
   await expect(command.getByText('Awaiting samples', { exact: true })).toHaveCount(2);
   await expect(command.getByRole('link', { name: 'Release gates' })).toHaveAttribute('href', '/qa');
   await expect(page.getByText('REFLEX · Protection observation', { exact: true })).toBeVisible();
-  await expect(page.getByText('No fresh protection evidence.', { exact: true })).toBeVisible();
+  await expect(page.getByText('No recorded protection observation.', { exact: true })).toBeVisible();
   await expect(page.getByText('REFLECT · Learning evidence', { exact: true })).toBeVisible();
   await expect(page.getByText('Read-only observation. Neither process grants order authority or certifies trading readiness.', { exact: true })).toBeVisible();
 });
@@ -404,6 +404,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
     await page.goto('/app');
     await firstStarted;
     const session = page.getByRole('region', { name: 'Trading session' });
+    await session.getByText('PAPER qualification telemetry', { exact: true }).click();
     const soak = session.getByRole('region', { name: 'Prospective PAPER soak' });
     await expect(soak).toContainText('Waiting for telemetry');
     await session.getByText('Session readiness checklist').click();
@@ -576,9 +577,21 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
   // The offline server never enables Run Session, so only the paper-session read model and the run command are
   // stubbed here; this test exercises the browser control, while server rejection is covered in durable-session tests.
   let runs = 0;
-  await page.route('**/api/session/paper-spot', (route) => route.fulfill({ json: {
-    state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
-    authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 } } }));
+  await page.route('**/api/session/paper-spot', (route) => {
+    const observedAt = Date.now();
+    const expiresAt = observedAt + 45_000;
+    return route.fulfill({ json: {
+      state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
+      snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', observedAt, expiresAt, readinessExpiresAt: expiresAt,
+        session: null, lifecycle: [], runtimeGeneration: { epoch: 1, acquiredAt: observedAt - 1_000, expiresAt },
+        entry: { status: 'BLOCKED', reason: 'No PAPER session is authorized.' },
+        protection: { status: 'CURRENT', lastCompletedAt: observedAt - 50, expiresAt, reason: 'A protection pass completed.' },
+        reconciliation: { status: 'RECONCILED', reason: 'The PAPER account reconciles.' },
+      },
+      authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 },
+    } });
+  });
   await page.route('**/api/session/paper-spot/run', (route) => { runs++; return route.fulfill({ json: { state: 'RUNNING' } }); });
   try {
     await page.goto('/autopilot');
@@ -598,7 +611,7 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
     expect(runs).toBe(0);
     const sent = page.waitForRequest('**/api/session/paper-spot/run');
     await handle.focus(); await page.keyboard.press('Enter');
-    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24 });
+    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24, expectedSessionVersion: null });
     await page.waitForTimeout(300);
     expect(runs).toBe(1);
   } finally {
@@ -918,9 +931,11 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   await expect(live).toBeFocused();
   const chart = await m.getByRole('heading', { name: 'FAST market view' }).boundingBox();
   const positions = await m.getByRole('heading', { name: 'Open positions', exact: true }).boundingBox();
-  const activity = await m.getByRole('heading', { name: 'MIA Activity' }).boundingBox();
+  const timeline = await m.getByRole('heading', { name: 'Session timeline' }).boundingBox();
+  const controls = await m.getByRole('region', { name: 'Trading session' }).boundingBox();
+  expect(controls!.y).toBeLessThan(timeline!.y);
+  expect(timeline!.y).toBeLessThan(chart!.y);
   expect(chart!.y).toBeLessThan(positions!.y);
-  expect(positions!.y).toBeLessThan(activity!.y);
   await ctx.close();
 });
 

@@ -7,7 +7,7 @@ import { Action, Badge, Card, Chg, Empty, ErrorLine, Modal, Page, Sparkline, Sta
 import { Icon } from '../brand';
 import { GroupTabs } from '../Navigation';
 import { useRibbon, type ShellState } from '../StatusRibbon';
-import { AutopilotActivity, AutopilotSession, type Mind } from './AutopilotSession';
+import { AutopilotSession, usePaperSession, type Environment, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
 import { PaperAllocationControls } from '../components/PaperAllocationControls';
 import { ConnectedWallets } from '../privy/WalletLogin';
@@ -68,17 +68,19 @@ type InternalProcesses = {
 };
 
 function InternalProcessStatus({ view }: { view?: InternalProcesses }) {
-  const protection = view?.autonomicProtection.observation;
+  const protection = view?.autonomicProtection?.observation;
   const learning = view?.continuousLearning;
-  const state = learning?.state ?? 'IDLE';
+  const state = learning?.state;
   return <Card title="Internal cognitive processes">
     <div className="col">
       <div className="row between"><strong>REFLEX · Protection observation</strong>
-        <Badge v={!protection ? 'Not observed' : protection.status === 'OBSERVED' ? 'Current' : 'Deferred'} tone={!protection || protection.status === 'DEFERRED' ? 'b-warn' : 'b-neutral'} /></div>
-      <p className="hint">{protection ? (protection.reason ?? 'Protection monitor observed') + ' · ' + fmt.ago(protection.observedAt) : 'No fresh protection evidence.'}</p>
+        <Badge v={!protection ? 'Not observed' : protection.status === 'OBSERVED' ? 'Observed' : 'Deferred'} tone={!protection || protection.status === 'DEFERRED' ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{protection ? (protection.reason ?? 'Last recorded protection observation') + ' · ' + fmt.ago(protection.observedAt) : 'No recorded protection observation.'}</p>
       <div className="row between"><strong>REFLECT · Learning evidence</strong>
-        <Badge v={state} tone={['FAILED', 'STALLED', 'DEFERRED', 'STALE'].includes(state) ? 'b-warn' : 'b-neutral'} /></div>
-      <p className="hint">{state === 'STALLED' ? 'Reflection is overdue; the original attempt remains guarded against overlap.' : 'Existing background lane · ' + fmt.ago(learning?.stateAt)}</p>
+        <Badge v={state ?? 'Not observed'} tone={!state || ['FAILED', 'STALLED', 'DEFERRED', 'STALE'].includes(state) ? 'b-warn' : 'b-neutral'} /></div>
+      <p className="hint">{!state ? 'No learning observation is available.'
+        : state === 'STALLED' ? 'Reflection is overdue; the original attempt remains guarded against overlap.'
+        : learning?.stateAt ? `Learning state recorded ${fmt.ago(learning.stateAt)}` : 'A learning state was reported without an observation time.'}</p>
       <p className="hint">Read-only observation. Neither process grants order authority or certifies trading readiness.</p>
     </div>
   </Card>;
@@ -221,21 +223,25 @@ const portfolioSections = [
   { id: 'portfolio-wallets', label: 'External accounts' },
 ] as const;
 
-export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellState }) {
-  const { data, error, reload } = useApi('/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
+export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: boolean; shell: ShellState; identityOnly?: boolean }) {
+  const { data, error, reload } = useApi(identityOnly ? null : '/api/bot', { topics: ['bot', 'order', 'position', 'mode', 'risk', 'health', 'cognitive'], every: 20_000 });
   const [pw, setPw] = useState('');
   const [mind, setMind] = useState<Mind>('FAST');
+  const [environment, setEnvironment] = useState<Environment>('PAPER');
+  const paper = usePaperSession(!identityOnly, environment === 'PAPER');
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
   const command: CommandStatus | undefined = error ? undefined : data?.command;
   const marksMissing = a?.marksMissing.length ?? 0;
   const unrealized = marksMissing ? null : a?.unrealizedPnl;
   const rows = error ? undefined : (data?.positions as ManagedPaperPosition[] | undefined)?.filter((position) => position.account === 'paper-bot');
 
-  return <Page title={legacy ? 'Bot Account' : 'Autopilot'} right={
+  return <Page title={legacy ? 'Bot Account' : 'Autopilot'} right={!identityOnly &&
     <Link className="mia-panel-link" to="/overview">Account overview <Icon name="arrow-up-right" size={15} /></Link>
   }>
     <ErrorLine e={error} />
-    <AutopilotSession mind={mind} onMindChange={setMind} />
+    <AutopilotSession mind={mind} onMindChange={setMind} shell={shell} environment={environment} onEnvironmentChange={setEnvironment}
+      paper={paper} identityOnly={identityOnly} />
+    {!identityOnly && <>
     <SectionIndex sections={autopilotSections} label="Autopilot sections" />
     <section id="autopilot-overview" tabIndex={-1} className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">
       <Stat k="Account Equity" v={fmt.usd(marksMissing ? null : a?.equity)}
@@ -246,7 +252,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
       <RiskSummary shell={shell} command={command} />
     </section>
     <ResearchWorkspace mind={mind} source={!data || error ? undefined : command ? 'command' : 'market'} paperPositions={rows}
-      positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} activity={<AutopilotActivity />} />
+      positions={<ManagedPositions rows={rows} protection={error ? undefined : data?.command?.protection} />} />
     <details id="autopilot-advanced" tabIndex={-1} className="mia-advanced" open={legacy ? true : undefined}>
       <summary>Advanced Details</summary>
       {!legacy && <GroupTabs />}
@@ -283,7 +289,7 @@ export function Bot({ legacy = false, shell }: { legacy?: boolean; shell: ShellS
     <div style={{ height: 14 }} />
     <Card title="Strategies" right={<Link to="/lab">Strategy Lab →</Link>} flush><table><thead><tr><th>Strategy</th><th>Status</th><th className="num">OOS trades</th><th className="num">OOS expectancy</th><th className="num">Paper trades</th><th className="num">Paper expectancy</th><th>Bot permission</th></tr></thead>
       <tbody>{(data?.strategies ?? []).map((st: any) => { const disabled = data?.status && (data as any).status && false; void disabled; return <tr key={st.id}><td><b>{st.name}</b> <span className="faint">v{st.version}</span></td><td><Badge v={st.status} /></td><td className="num">{st.stats?.trades ?? '—'}</td><td className="num">{st.stats ? `${st.stats.expectancyR.toFixed(3)}R` : '—'}</td><td className="num">{st.live?.trades ?? 0}</td><td className="num">{st.live ? `${st.live.expectancyR.toFixed(2)}R` : '—'}</td><td><StrategyToggle id={st.id} pw={pw} clearPassphrase={() => setPw('')} onChange={reload} /></td></tr>; })}</tbody></table></Card>
-    </details>
+    </details></>}
   </Page>;
 }
 /** Revoking reduces risk and needs no passphrase; re-enabling increases it and uses the step-up passphrase entered above. */
@@ -371,14 +377,42 @@ export function Risk() {
   </Page>;
 }
 
-export function Portfolio({ walletOwnerId }: { walletOwnerId?: string }) {
-  const { data, error, reload } = useApi('/api/portfolio', { topics: ['position'], every: 20_000 });
+function hasPortfolioPositionIdentity(row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const { id, instrument, strategy } = row as Record<string, unknown>;
+  return typeof id === 'string' && id.length > 0 && typeof instrument === 'string' &&
+    !!instrument.split(':')[2] && typeof strategy === 'string';
+}
+
+function hasOpenPortfolioPosition(row: { qty?: unknown; mark?: unknown; targets?: { targets?: unknown } } | null): boolean {
+  return row !== null && hasPortfolioPositionIdentity(row) && Number.isFinite(row.qty) &&
+    (row.mark === null || Number.isFinite(row.mark)) && Array.isArray(row.targets?.targets) &&
+    row.targets.targets.every(target => target !== null && typeof target === 'object');
+}
+
+export function Portfolio({ walletOwnerId, identityOnly = false }: { walletOwnerId?: string; identityOnly?: boolean }) {
+  const { data: snapshot, error, requestedAt, reload } = useApi(identityOnly ? null : '/api/portfolio', {
+    topics: ['position'], every: 20_000, isolatePath: true, nonOverlapping: true,
+  });
+  const verifiedSnapshot = Number.isFinite(snapshot?.account?.equity) && Number.isFinite(snapshot?.account?.cash)
+    && typeof snapshot.reconciliation?.ok === 'boolean'
+    && Array.isArray(snapshot.open) && snapshot.open.every(hasOpenPortfolioPosition)
+    && Array.isArray(snapshot.closed) && snapshot.closed.every(hasPortfolioPositionIdentity)
+    && Array.isArray(snapshot.equityCurve) && snapshot.equityCurve.every((point: { t?: unknown; equity?: unknown } | null) =>
+      Number.isFinite(point?.t) && Number.isFinite(point?.equity))
+    && typeof snapshot.external?.wallets === 'string' && typeof snapshot.external?.exchanges === 'string';
+  const readError = error ?? (requestedAt !== null && !verifiedSnapshot ? 'The server returned an invalid portfolio response.' : null);
+  const unavailable = identityOnly || readError !== null;
+  const data = !unavailable && verifiedSnapshot ? snapshot : null;
+  const pending = !unavailable && !data;
   const a = data?.account;
   const { preferences, update } = useWorkspacePreferences();
   const range = preferences.equityRange;
-  const curve = filterEquityCurve<{ t: number; equity: number }>(error ? [] : data?.equityCurve ?? [], range, Date.now());
+  const curve = filterEquityCurve<{ t: number; equity: number }>(data?.equityCurve ?? [], range, Date.now());
+  const equityEmptyTitle = unavailable ? 'Equity data unavailable' : pending ? 'Loading equity history…' : 'Not enough equity history';
   return <Page title="Smart Portfolio" sub="Track paper equity, exposure, and reconciled positions." right={<span className="mia-context-badge"><Icon name="flask" size={15} /> Paper account</span>}>
-    <ErrorLine e={error} />
+    <ErrorLine e={readError === null ? null : `Portfolio data unavailable. ${readError}`} />
+    {pending && <div className="banner info" role="status">Loading portfolio…</div>}
     {walletOwnerId && <ConnectedWallets ownerId={walletOwnerId} />}
     <SectionIndex sections={portfolioSections} label="Portfolio sections" />
     {!!a?.marksMissing?.length && <div className="banner info" role="status">Missing market marks for {a.marksMissing.length} position(s). Equity includes estimated position values.</div>}
@@ -392,27 +426,40 @@ export function Portfolio({ walletOwnerId }: { walletOwnerId?: string }) {
     <div id="portfolio-performance" tabIndex={-1} className="grid mia-portfolio-grid mia-dashboard-section">
       <Card title="Realized equity curve" right={<Link to="/history">Trading history</Link>}>
         <div className="mia-segment mia-equity-ranges" role="group" aria-label="Equity history range">
-          {EQUITY_RANGES.map(value => <button key={value} type="button" aria-pressed={range === value} onClick={() => update('equityRange', value)}>{value}</button>)}
+          {EQUITY_RANGES.map(value => <button key={value} type="button" aria-pressed={range === value} disabled={!data} onClick={() => update('equityRange', value)}>{value}</button>)}
         </div>
         {curve.length > 1
           ? <Sparkline values={curve.map(point => point.equity)} height={152} color="var(--mia-lavender)" />
-          : <div className="mia-chart-empty mia-portfolio-empty"><Icon name="chart" size={24} /><strong>{error ? 'Equity data unavailable' : 'Not enough equity history'}</strong><span>Two or more recorded position closes are needed in this range.</span>{range !== 'ALL' && <button type="button" onClick={() => update('equityRange', 'ALL')}>Show all history</button>}</div>}
+          : <div className="mia-chart-empty mia-portfolio-empty"><Icon name="chart" size={24} /><strong>{equityEmptyTitle}</strong>
+            {data && <><span>Two or more recorded position closes are needed in this range.</span>{range !== 'ALL' && <button type="button" onClick={() => update('equityRange', 'ALL')}>Show all history</button>}</>}
+          </div>}
       </Card>
       <Card title="Asset exposure">
-        <AssetExposure positions={data?.open} equity={a?.equity} marksMissing={!!a?.marksMissing?.length} />
+        {data ? <AssetExposure positions={data.open} equity={a?.equity} marksMissing={!!a?.marksMissing?.length} />
+          : <Empty>{pending ? 'Loading exposure…' : 'Exposure data unavailable.'}</Empty>}
       </Card>
     </div>
     <div className="grid g4 mia-dashboard-section">
       <Stat k="Total return" v={a?.deposits ? fmt.pct((a.equity - a.deposits) / a.deposits * 100) : '—'} tone={pnlColor(a?.deposits ? a.equity - a.deposits : null)} />
       <Stat k="Drawdown" v={a ? fmt.num(a.drawdownPct) + '%' : '—'} />
       <Stat k="Open risk" v={a ? fmt.num(a.openRiskPct) + '%' : '—'} s={a ? fmt.usd(a.openRiskUsd) + ' at risk' : undefined} />
-      <Stat k="Reconciliation" v={<Badge v={data ? data.reconciliation.ok ? 'PASS' : 'FAIL' : 'Awaiting ledger'} />} s={data?.reconciliation.detail} />
+      <Stat k="Reconciliation" v={<Badge v={data ? data.reconciliation.ok ? 'PASS' : 'FAIL' : pending ? 'Awaiting ledger' : 'Unavailable'} />} s={data?.reconciliation.detail} />
     </div>
-    <PositionsTable id="portfolio-positions" rows={data?.open ?? []} onChange={reload} />
+    {data ? <PositionsTable id="portfolio-positions" rows={data.open} onChange={reload} />
+      : <Card id="portfolio-positions" title="Open positions"><Empty>{pending ? 'Loading open positions…' : 'Position data unavailable.'}</Empty></Card>}
     <div style={{ height: 14 }} />
-    <Card id="portfolio-history" title="Closed positions" flush><div className="tablewrap"><table><thead><tr><th>Closed</th><th>Instrument</th><th>Strategy</th><th className="num">Entry</th><th className="num">Exit</th><th>Exit reason</th><th className="num">Fees</th><th className="num">Net PnL</th><th className="num">R</th></tr></thead>
-      <tbody>{(data?.closed ?? []).map((p: any) => <tr key={p.id}><td className="faint">{fmt.time(p.closed_at)}</td><td>{p.instrument.split(':')[2]}</td><td>{p.strategy}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.exit_price)}</td><td><Badge v={p.exit_reason} /></td><td className="num">{fmt.usd(p.fees)}</td><td className={`num ${p.realized_pnl < 0 ? 'down' : 'up'}`}>{fmt.usd(p.realized_pnl)}</td><td className="num">{(p.realized_pnl / p.planned_risk).toFixed(2)}</td></tr>)}</tbody></table>{!data?.closed.length && <Empty>No closed positions.</Empty>}</div></Card>
-    <div id="portfolio-wallets" tabIndex={-1} className="grid g2" style={{ marginTop: 14 }}><Card title="External wallets"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.wallets}</span></Card><Card title="Exchange accounts"><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data?.external.exchanges}</span></Card></div>
+    <Card id="portfolio-history" title="Closed positions" flush>
+      {data?.closed.length ? <div className="tablewrap"><table><thead><tr><th>Closed</th><th>Instrument</th><th>Strategy</th><th className="num">Entry</th><th className="num">Exit</th><th>Exit reason</th><th className="num">Fees</th><th className="num">Net PnL</th><th className="num">R</th></tr></thead>
+        <tbody>{data.closed.map((p: any) => <tr key={p.id}><td className="faint">{fmt.time(p.closed_at)}</td><td>{p.instrument.split(':')[2]}</td><td>{p.strategy}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.exit_price)}</td><td><Badge v={p.exit_reason} /></td><td className="num">{fmt.usd(p.fees)}</td><td className={`num ${p.realized_pnl < 0 ? 'down' : 'up'}`}>{fmt.usd(p.realized_pnl)}</td><td className="num">{(p.realized_pnl / p.planned_risk).toFixed(2)}</td></tr>)}</tbody></table></div>
+        : <Empty>{data ? 'No closed positions.' : pending ? 'Loading closed positions…' : 'History unavailable.'}</Empty>}
+    </Card>
+    <div id="portfolio-wallets" tabIndex={-1} className="grid g2" style={{ marginTop: 14 }}>
+      <Card title="External wallets">{identityOnly ? <Link to="/wallet">View linked wallets</Link> : data
+        ? <><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data.external.wallets}</span></>
+        : <Empty>{pending ? 'Loading external wallet status…' : 'External wallet data unavailable.'}</Empty>}</Card>
+      <Card title="Exchange accounts">{data ? <><Badge v="PENDING_CREDENTIALS" /> <span className="muted">{data.external.exchanges}</span></>
+        : <Empty>{pending ? 'Loading exchange account status…' : 'Exchange account data unavailable.'}</Empty>}</Card>
+    </div>
   </Page>;
 }
 

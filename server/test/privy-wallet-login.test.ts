@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { workspaceAccessSchema } from '@mia/contracts/workspace-access';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { buildApp } from '../src/index.js';
 import { freshDb } from './helpers.js';
@@ -47,6 +48,7 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect(status.statusCode).toBe(200);
     expect(status.json()).toMatchObject({ mode: 'privy', authenticated: false, privy: { appId: APP, enabled: true, loginMethods: ['wallet'] } });
     expect(status.json()).not.toHaveProperty('walletOwnerId');
+    expect(status.json()).not.toHaveProperty('workspaceAccess');
     expect((await post('/api/auth/setup', { password: 'long-secret-owner-passphrase' })).statusCode).toBe(403);
     expect((await post('/api/auth/login', { password: 'long-secret-owner-passphrase' })).statusCode).toBe(403);
     expect((await post('/api/settings/password', { current: 'unused', next: 'unused' })).statusCode).toBe(401);
@@ -67,6 +69,9 @@ describe('MIA wallet-first Privy integration into main — fail closed', () => {
     expect(res.headers['set-cookie']).toContain('HttpOnly');
     const state = await app.inject({ method: 'GET', url: '/api/auth/state', headers: { cookie } });
     expect(state.json()).toMatchObject({ authenticated: true, walletOwnerId: OWNER });
+    expect(workspaceAccessSchema.parse(state.json().workspaceAccess)).toEqual({
+      schemaVersion: 'mia.workspace-access.v1', scope: 'runtime', paperExecution: 'CHECK_REQUIRED', liveExecution: 'LOCKED',
+    });
     expect(state.headers['cache-control']).toContain('no-store');
     expect((await app.inject({ method: 'GET', url: '/api/shell', headers: { cookie } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/api/shell' })).statusCode).toBe(401);

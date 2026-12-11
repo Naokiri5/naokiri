@@ -1,9 +1,38 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { usePrivy } from '@privy-io/react-auth';
-import { describe, expect, it, vi } from 'vitest';
-import { ConnectedAccounts, ConnectedWallets } from './WalletLogin';
+import type { ReactNode } from 'react';
+import { PrivyProvider, usePrivy } from '@privy-io/react-auth';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConnectedAccounts, ConnectedWallets, PrivyShell } from './WalletLogin';
 
-vi.mock('@privy-io/react-auth', () => ({ usePrivy: vi.fn() }));
+vi.mock('@privy-io/react-auth', () => ({
+  usePrivy: vi.fn(),
+  PrivyProvider: vi.fn(({ children }: { children: ReactNode }) => children),
+}));
+
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+describe('the Privy OAuth callback contract', () => {
+  it.each([
+    'https://www.miaai.trade/app/wallet',
+    'https://www.miaai.trade/autopilot',
+    'https://www.miaai.trade/trader-joe?returnTo=https://untrusted.example/#conversation',
+    'https://www.miaai.trade/settings/',
+    'https://miaai-fixture.vercel.app/app/wallet?tab=security',
+  ])('returns sign-in started at %s to one same-origin provider route', (currentUrl) => {
+    const location = new URL(currentUrl);
+    vi.stubGlobal('window', { location });
+    const markup = renderToStaticMarkup(<PrivyShell appId="cmtestprivyapp00000000001" loginMethods={['wallet', 'email', 'google']}>
+      <span>Owner sign-in</span>
+    </PrivyShell>);
+    const props = vi.mocked(PrivyProvider).mock.lastCall?.[0];
+    expect(markup).toContain('Owner sign-in');
+    expect(props?.config?.customOAuthRedirectUrl).toBe(location.origin + '/app/wallet');
+    expect(props?.config?.embeddedWallets).toEqual({
+      ethereum: { createOnLogin: 'off' }, solana: { createOnLogin: 'off' },
+    });
+    expect(PrivyProvider).toHaveBeenCalledOnce();
+  });
+});
 
 const ownerId = 'did:privy:test_owner_01';
 const address = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';

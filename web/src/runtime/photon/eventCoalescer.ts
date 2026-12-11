@@ -37,23 +37,29 @@ export function createEventCoalescer(flush: () => void, opts: { quietMs?: number
   const clock = opts.clock ?? browserClock;
   let timer: number | null = null;
   let burstStartedAt: number | null = null;
+  let flushAt: number | null = null;
   const fire = () => {
     timer = null;
     burstStartedAt = null;
+    flushAt = null;
     flush();
   };
   return {
     signal() {
       const now = clock.now();
       if (burstStartedAt === null) burstStartedAt = now;
+      const nextFlushAt = Math.min(now + quietMs, burstStartedAt + maxWaitMs);
+      // Keep the deadline timer in place as more events arrive at the cap.
+      if (timer !== null && flushAt === nextFlushAt) return;
       if (timer !== null) clock.clearTimeout(timer);
-      const untilDeadline = burstStartedAt + maxWaitMs - now;
-      timer = clock.setTimeout(fire, Math.max(0, Math.min(quietMs, untilDeadline)));
+      flushAt = nextFlushAt;
+      timer = clock.setTimeout(fire, Math.max(0, nextFlushAt - now));
     },
     cancel() {
       if (timer !== null) clock.clearTimeout(timer);
       timer = null;
       burstStartedAt = null;
+      flushAt = null;
     },
     get pending() { return timer !== null; },
   };

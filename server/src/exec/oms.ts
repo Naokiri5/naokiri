@@ -745,24 +745,28 @@ export function cancelPendingEntries(actor: string) {
   audit(actor, 'orders.cancelPendingEntries', { count: Number(r.changes) }); journal('INTERVENTION', `${r.changes} pending entries cancelled by ${actor}`);
   return { state: 'CONFIRMED', cancelled: Number(r.changes) };
 }
-export function protectPositions(log = false) {
+export function protectPositions(log = false, asOf?: number) {
   const positions = openPositions();
   const totals = new Map<string, number>();
   for (const p of positions) totals.set(p.instrument, (totals.get(p.instrument) ?? 0) + p.qty);
+  let verifiedThrough = Infinity;
   const res = positions.map((p) => {
     const stop = get<any>("SELECT * FROM orders WHERE position_id=? AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'", p.id);
     const px = market.price(p.instrument);
-    const now = Date.now(); const book = market.deep.get(p.instrument)?.book ?? null;
+    const now = asOf ?? Date.now(); const book = market.deep.get(p.instrument)?.book ?? null;
     const stopOk = canonicalActiveStop(p.id);
     const priceOk = !!px && quoteAgeOk(px.ts, now);
     // Same executability rule as applyExit: a stop is only "protected" if a fresh book can absorb the full exit.
     const depthOk = bookFreshForExecution(book, now) && !!walkBook(book!, 'sell', totals.get(p.instrument)!)?.filledFully;
     const ok = stopOk && priceOk && depthOk;
+    if (ok) verifiedThrough = Math.min(verifiedThrough, px.ts + QUALITY_LIMITS.maxExecQuoteAgeMs, book!.ts + QUALITY_LIMITS.maxExecBookAgeMs);
     const issue = ok ? null : !stop ? 'no active protective stop' : !stopOk ? 'stop/qty mismatch' : !px ? 'no price' : !priceOk ? 'stale or future-dated price' : 'order book missing, stale or too thin to execute the stop';
     return { positionId: p.id, instrument: p.instrument, protected: ok, stop: p.stop_price, qty: p.qty, issue };
   });
   if (log) journal('RISK', `Protection reconciliation: ${res.filter((r) => r.protected).length}/${res.length} verified`);
-  return { state: res.every((r) => r.protected) ? 'CONFIRMED' : 'PARTIALLY_COMPLETED', positions: res };
+  const confirmed = res.every((r) => r.protected);
+  return { state: confirmed ? 'CONFIRMED' : 'PARTIALLY_COMPLETED', positions: res,
+    expiresAt: confirmed && Number.isFinite(verifiedThrough) ? Math.floor(verifiedThrough) + 1 : null };
 }
 export function closeAllPositions(actor: string, confirm: string) {
   if (actor !== 'owner') throw new OmsError('only the owner may close positions');

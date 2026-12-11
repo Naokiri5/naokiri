@@ -379,7 +379,7 @@ type ResearchSource = 'command' | 'market' | undefined;
 type SpotPosition = {
   instrument: string; entry_price: number; stop_price: number; targets: { targets: { price: number; done: boolean }[] };
 };
-type WorkspaceProps = { source: ResearchSource; positions: ReactNode; activity: ReactNode; paperPositions?: readonly SpotPosition[] };
+type WorkspaceProps = { source: ResearchSource; positions: ReactNode; paperPositions?: readonly SpotPosition[] };
 const dexFresh = (asOf: number) => asOf > 0 && asOf <= Date.now() && Date.now() - asOf <= 4 * 60_000;
 
 export function ResearchWorkspace({ mind, ...props }: WorkspaceProps & { mind: Mind }) {
@@ -388,7 +388,7 @@ export function ResearchWorkspace({ mind, ...props }: WorkspaceProps & { mind: M
   </div>;
 }
 
-function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
+function FastWorkspace({ source, positions }: WorkspaceProps) {
   const command = useApi<ResearchSnapshot>(source === 'command' ? '/api/choice/dual/status' : null,
     { topics: ['bot', 'health'], every: 30_000 });
   const dex = useApi<DexSnapshot>(source ? '/api/dex' : null, { every: 45_000 });
@@ -450,7 +450,6 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
       <Freshness at={pair ? snapshot?.asOf : result?.sourceAsOf} label={pair ? 'Quote' : 'Discovery review'} />
     </Card>
     {positions}
-    {activity}
     <Card title="Deployment radar" className="mia-research" right={<Badge v="Research only" />}>
       <div role="region" aria-label="Deployment radar">
         <ErrorLine e={source === 'command' ? command.error : dex.error} />
@@ -475,7 +474,7 @@ function FastWorkspace({ source, positions, activity }: WorkspaceProps) {
 
 type MarketList = { tickers: { symbol: string; instrumentId: string }[]; universe: string[] };
 
-function DeepWorkspace({ source, positions, activity, paperPositions }: WorkspaceProps) {
+function DeepWorkspace({ source, positions, paperPositions }: WorkspaceProps) {
   const { preferences, update } = useWorkspacePreferences();
   const interval = preferences.researchTimeframe;
   const [symbol, setSymbol] = useState('BTCUSDT');
@@ -486,7 +485,7 @@ function DeepWorkspace({ source, positions, activity, paperPositions }: Workspac
   const command = useApi<ResearchSnapshot>(source === 'command' ? '/api/choice/dual/status' : null,
     { topics: ['bot', 'health'], every: 30_000 });
   return <DeepEvidenceWorkspace symbol={symbol} interval={interval}
-    positions={positions} activity={activity} paperPositions={paperPositions}
+    positions={positions} paperPositions={paperPositions}
     // useApi(null) keeps its last data; show command research only while the command source is active and healthy.
     research={source === 'command' && !command.error ? command.data : null} researchRequestedAt={command.requestedAt}
     marketPicker={<label className="mia-network-filter">Spot market
@@ -499,8 +498,8 @@ function DeepWorkspace({ source, positions, activity, paperPositions }: Workspac
     </div>} />;
 }
 
-function DeepEvidenceWorkspace({ symbol, interval, positions, activity, research, researchRequestedAt, marketPicker, timeframePicker, paperPositions }: {
-  symbol: string; interval: Timeframe; positions: ReactNode; activity: ReactNode; research: ResearchSnapshot | null; researchRequestedAt: number | null;
+function DeepEvidenceWorkspace({ symbol, interval, positions, research, researchRequestedAt, marketPicker, timeframePicker, paperPositions }: {
+  symbol: string; interval: Timeframe; positions: ReactNode; research: ResearchSnapshot | null; researchRequestedAt: number | null;
   marketPicker: ReactNode; timeframePicker: ReactNode; paperPositions?: readonly SpotPosition[];
 }) {
   const { data, loading, error } = useApi<InstrumentSnapshot>(`/api/instrument/${encodeURIComponent(symbol)}?interval=${interval}`,
@@ -522,7 +521,6 @@ function DeepEvidenceWorkspace({ symbol, interval, positions, activity, research
       <Link className="mia-panel-link" to={`/terminal/${encodeURIComponent(symbol)}`}>Market Terminal <Icon name="arrow" size={15} /></Link>
     </Card>
     {positions}
-    {activity}
     <Card title="Strategy architect" className="mia-research" right={<Badge v="Research only" />}>
       <div role="region" aria-label="Strategy architect">
         <SpotEvidence snapshot={error ? null : data} symbol={symbol} interval={interval} />

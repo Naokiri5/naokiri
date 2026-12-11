@@ -6,6 +6,7 @@ import { StepUp } from './Trading';
 import { LatencyReliabilityCockpit } from '../components/LatencyReliabilityCockpit';
 import { qhefBudgetSummary, qhefStageView } from '../qhefObservation';
 import { ConnectedAccounts } from '../privy/WalletLogin';
+import { SecurityCenter as PrivySecurityCenter } from '../privy/SecurityCenter';
 
 /** Asset Discovery — ranked lists from live feeds only. */
 export function Discover() {
@@ -68,7 +69,24 @@ export function Qhef() {
 }
 
 /** Security Center — live checks, sessions, auth events. Never shows secret values. */
-export function SecurityCenter({ walletOwnerId }: { walletOwnerId?: string }) {
+/** Server-derived MFA status for the identity workspace (#158); never computed in the browser. */
+export type IdentityMfa = { mfaEnabled: boolean; mfaEnrolled: boolean; mfaVerified: boolean };
+
+export function SecurityCenter({ identity, walletOwnerId }: { identity?: IdentityMfa & {
+  ownerId?: string; sessionDeadline?: number; activeSessions?: number; onSessionsChanged: () => void;
+}; walletOwnerId?: string } = {}) {
+  if (!identity) return <RuntimeSecurityCenter walletOwnerId={walletOwnerId} />;
+  const { ownerId, sessionDeadline, activeSessions, onSessionsChanged, mfaEnabled, mfaEnrolled, mfaVerified } = identity;
+  return <Page title="Security Center" sub="Owner identity, sign-in methods, and session permissions.">
+    {ownerId ? <PrivySecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: mfaEnabled && mfaVerified }}
+      mfaEnabled={mfaEnabled} mfaEnrolled={mfaEnrolled}
+      sessionRemainingMs={sessionDeadline === undefined ? undefined : Math.max(0, sessionDeadline - performance.now())}
+      activeSessions={Number.isSafeInteger(activeSessions) ? activeSessions : undefined} onSessionsChanged={onSessionsChanged} />
+      : <Card title="Session"><p className="muted">Linked accounts and session details appear on the canonical MIA domain.</p></Card>}
+  </Page>;
+}
+
+function RuntimeSecurityCenter({ walletOwnerId }: { walletOwnerId?: string }) {
   const { data, error, reload } = useApi('/api/security'); const [pw, setPw] = useState(''); const [area, setArea] = useState('All');
   const areas = ['All', ...new Set<string>((data?.checks ?? []).map((c: any) => c.area))];
   const checks = (data?.checks ?? []).filter((c: any) => area === 'All' || c.area === area);

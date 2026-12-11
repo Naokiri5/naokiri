@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ShellDto } from '../../status';
-import { EVENT_WINDOW_MS, joeEventFrom, mapJoeState, type JoeSignals } from './JoeStateMapper';
+import { mapJoeState, type JoeSignals } from './JoeStateMapper';
 
 const NOW = 1_800_000_000_000;
 function shell(over: Partial<ShellDto> = {}): ShellDto {
@@ -14,71 +14,52 @@ function shell(over: Partial<ShellDto> = {}): ShellDto {
     ...over,
   };
 }
-const base: JoeSignals = { shell: shell(), shellUnavailable: false, streamConnected: true, sessionState: 'CLOSED', openIncidents: 0, chat: 'idle', lastEvent: null, now: NOW };
-const state = (over: Partial<JoeSignals>) => mapJoeState({ ...base, ...over }).state;
+const base: JoeSignals = { shell: shell(), shellUnavailable: false, streamConnected: true, sessionState: 'CLOSED',
+  runtimeCurrent: true, protectionBlocked: false, chat: 'idle' };
+const view = (over: Partial<JoeSignals>) => mapJoeState({ ...base, ...over });
+const state = (over: Partial<JoeSignals>) => view(over).state;
 
 describe('Trader Joe state mapping', () => {
-  it('is on standby with no session and no recent event', () => {
-    expect(mapJoeState(base)).toEqual({ state: 'STANDBY', caption: expect.stringContaining('No paper session') });
+  it('is on standby when the observed session is closed', () => {
+    expect(mapJoeState(base)).toEqual({ state: 'STANDBY', caption: expect.stringContaining('No PAPER session') });
   });
   it('never looks busy when the status is missing, malformed or unreachable', () => {
     for (const over of [{ shell: null }, { shell: { mode: 'PAPER' } }, { shellUnavailable: true }] as Partial<JoeSignals>[]) {
-      expect(state({ ...over, sessionState: 'RUNNING', lastEvent: { kind: 'scan', at: NOW } })).toBe('SYSTEM_ERROR');
+      expect(state({ ...over, sessionState: 'RUNNING' })).toBe('SYSTEM_ERROR');
     }
   });
   it('follows the chat request', () => {
     expect(state({ chat: 'composing' })).toBe('LISTENING');
     expect(state({ chat: 'waiting' })).toBe('TYPING');
   });
-  it('puts safety states ahead of decoration', () => {
+  it('shows feed health and observed safety states ahead of chat reactions', () => {
     expect(state({ shell: shell({ control: { emergency: true, pausedNewOrders: true } }), sessionState: 'RUNNING' })).toBe('RISK_ALERT');
     expect(state({ sessionState: 'EMERGENCY_KILL_SWITCH' })).toBe('RISK_ALERT');
     expect(state({ streamConnected: false, sessionState: 'RUNNING' })).toBe('DISCONNECTED');
     expect(state({ shell: shell({ dataHealth: { stale: true, tickersAt: 0, scanAt: 0, live: 0, degraded: 1 } }) })).toBe('DISCONNECTED');
-    expect(state({ sessionState: 'CLOSING_DRAINING_ENTRIES', lastEvent: { kind: 'scan', at: NOW } })).toBe('SESSION_CLOSING');
+    expect(state({ sessionState: 'CLOSING_DRAINING_ENTRIES', chat: 'waiting' })).toBe('SESSION_CLOSING');
   });
-  it('reacts to recent recorded events only, then returns to the session state', () => {
-    const scan = { kind: 'scan', at: NOW - 1000 } as const;
-    expect(state({ lastEvent: scan, sessionState: 'RUNNING' })).toBe('SCANNING');
-    expect(state({ lastEvent: { ...scan, at: NOW - EVENT_WINDOW_MS - 1 }, sessionState: 'RUNNING' })).toBe('MONITORING');
-    expect(state({ lastEvent: { ...scan, at: NOW + 5000 } })).toBe('STANDBY'); // future-dated events are ignored
-    expect(state({ lastEvent: { kind: 'decision', at: NOW, rejected: true } })).toBe('REJECTION');
-    expect(state({ lastEvent: { kind: 'decision', at: NOW, rejected: false, asset: 'BTC' } })).toBe('RESEARCHING');
-    expect(state({ lastEvent: { kind: 'protection', at: NOW } })).toBe('RISK_ALERT');
-    expect(state({ lastEvent: { kind: 'position-closed', at: NOW } })).toBe('POSITION_REVIEW');
-  });
-  it('shows a running session as monitoring, and a risk halt as an alert', () => {
+  it('requires a current engine generation before showing the monitoring pose', () => {
     expect(state({ sessionState: 'RUNNING' })).toBe('MONITORING');
+    expect(view({ sessionState: 'RUNNING', runtimeCurrent: false })).toEqual({
+      state: 'SYSTEM_ERROR', caption: expect.stringContaining('Current engine activity is unverified'),
+    });
     expect(state({ sessionState: 'ENTRY_SUSPENDED_RISK_HALT' })).toBe('RISK_ALERT');
   });
-  it('keeps safety states above chat and events', () => {
+  it('keeps protective alerts above chat and disconnected data', () => {
     const emergency = shell({ control: { emergency: true, pausedNewOrders: true } });
     for (const chat of ['composing', 'waiting'] as const) {
       expect(state({ shell: emergency, chat })).toBe('RISK_ALERT');
       expect(state({ streamConnected: false, chat })).toBe('DISCONNECTED');
-      expect(state({ openIncidents: 1, chat })).toBe('RISK_ALERT');
+      expect(state({ protectionBlocked: true, streamConnected: false, chat })).toBe('RISK_ALERT');
     }
-    expect(state({ sessionState: 'ENTRY_SUSPENDED_RISK_HALT', lastEvent: { kind: 'scan', at: NOW } })).toBe('RISK_ALERT');
   });
-  it('keeps an open protection incident visible after the stream event window', () => {
-    expect(state({ openIncidents: 1, sessionState: 'RUNNING', lastEvent: { kind: 'protection', at: NOW - EVENT_WINDOW_MS - 1 } })).toBe('RISK_ALERT');
+  it('describes emergency and closing from the observed lifecycle', () => {
+    expect(view({ sessionState: 'EMERGENCY_KILL_SWITCH' }).caption).toBe('Emergency stop is active. New entries are blocked.');
+    expect(view({ sessionState: 'CLOSING_DRAINING_ENTRIES' }).caption).toBe('The PAPER session is closing. New entries are blocked.');
   });
   it('never claims there is no session when the session state is unknown or recovering', () => {
-    expect(mapJoeState({ ...base, sessionState: null })).toEqual({ state: 'SYSTEM_ERROR', caption: expect.stringContaining('could not be read') });
+    expect(view({ sessionState: null })).toEqual({ state: 'SYSTEM_ERROR', caption: expect.stringContaining('could not be verified') });
     expect(state({ sessionState: 'RECOVERING_ON_BOOT' })).toBe('RECOVERING');
-  });
-});
-
-describe('stream event mapping', () => {
-  it('maps the server payloads Joe reacts to and ignores the rest', () => {
-    expect(joeEventFrom('scan', { at: 1, universe: 10, candidates: 2 }, NOW)).toEqual({ kind: 'scan', at: NOW });
-    expect(joeEventFrom('decision', { decision: 'REJECTED', asset: 'ETH' }, NOW)).toEqual({ kind: 'decision', at: NOW, rejected: true, asset: 'ETH' });
-    expect(joeEventFrom('risk', { incident: 'i1', status: 'OPEN' }, NOW)).toEqual({ kind: 'protection', at: NOW });
-    expect(joeEventFrom('risk', { positionId: 'p', status: 'RECOVERED' }, NOW)).toBeNull();
-    expect(joeEventFrom('position', { positionId: 'p', closed: true }, NOW)).toEqual({ kind: 'position-closed', at: NOW });
-    expect(joeEventFrom('position', { positionId: 'p' }, NOW)).toBeNull();
-    expect(joeEventFrom('scan', null, NOW)).toBeNull(); // a resync carries no payload and is not a scan
-    expect(joeEventFrom('decision', { decision: 5 }, NOW)).toBeNull();
-    expect(joeEventFrom('ticker', { last: 1 }, NOW)).toBeNull();
   });
 });
