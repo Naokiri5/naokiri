@@ -74,6 +74,7 @@ type DeepResult = {
     relativeWeights: { bullish: number; sideways: number; bearish: number };
   } | null;
   directionForecasts?: Partial<Record<Timeframe, DirectionForecast>>;
+  adaptiveEvidence?: Partial<Record<Timeframe, AdaptiveEvidence>>;
   plan: {
     direction: string;
     entryTrigger: string;
@@ -91,6 +92,17 @@ type ResearchSnapshot = {
   fast: { stale: boolean; result: FastResult | null };
   deep: DeepStatus;
   deepInstruments?: readonly DeepInstrument[];
+};
+/** Server shapes: server/src/ditas/adaptiveEvidence.ts. Shadow research evidence only. */
+type AdaptiveEvidence = {
+  tradingAuthority: false;
+  shock: { shock: boolean; direction: 'UP' | 'DOWN' | null; returnZ: number } | null;
+  fallingKnife: { state: string; entryRestriction: string; barsSinceShock: number | null;
+    anchors: { origin: number; low: number; midpoint: number } | null } | null;
+  firstTouch: { status: 'SHADOW' | 'ABSTAIN'; abstainReasons: readonly string[]; horizonBars: number; targetAt: number;
+    tradingAuthority: false; barriers: { upper: number; lower: number };
+    probabilities: { upsideFirst: number; downsideFirst: number; neither: number };
+    historicalEvaluation: { sampleCount: number; model: { brierScore: number }; uniform: { brierScore: number } } } | null;
 };
 const reasonText = (reason: string) => reason.replaceAll('_', ' ').toLowerCase();
 const pairKey = (item: { chainId: string; pairAddress: string }) => item.chainId + ':' + item.pairAddress;
@@ -167,6 +179,7 @@ function DeepEvidence({ result, serverAsOf, requestedAt }: {
       <dt>Historical Brier score</dt><dd>{fmt.num(forecast.historicalEvaluation.model.brierScore, 3)} model / {fmt.num(forecast.historicalEvaluation.uniform.brierScore, 3)} uniform · {forecast.historicalEvaluation.sampleCount} observations</dd>
       <dt>Historical log loss</dt><dd>{fmt.num(forecast.historicalEvaluation.model.logLoss, 3)} model / {fmt.num(forecast.historicalEvaluation.uniform.logLoss, 3)} uniform</dd>
     </dl> : <div className="hint">Awaiting a current {horizon} direction forecast.</div>}
+    <AdaptiveEvidenceFacts horizon={horizon} evidence={result.adaptiveEvidence?.[horizon]} />
     {weights && <dl className="mia-facts">
       <dt>Scenario weights · Uncalibrated</dt><dd>Bullish {percentage(weights.bullish)} · Sideways {percentage(weights.sideways)} · Bearish {percentage(weights.bearish)}</dd>
     </dl>}
@@ -181,6 +194,24 @@ function DeepEvidence({ result, serverAsOf, requestedAt }: {
     </> : <p className="muted">{reasonText(result.reason)}</p>}
     <div className="hint">{result.source} · <Freshness at={result.asOf} /></div>
   </div>;
+}
+
+function AdaptiveEvidenceFacts({ horizon, evidence }: { horizon: Timeframe; evidence: AdaptiveEvidence | undefined }) {
+  if (!evidence || evidence.tradingAuthority !== false) return null;
+  const { shock, fallingKnife: knife } = evidence;
+  const touch = evidence.firstTouch?.tradingAuthority === false ? evidence.firstTouch : null;
+  return <dl className="mia-facts" aria-label={`${horizon} adaptive evidence`}>
+    <dt>{horizon} market shock - Shadow</dt>
+    <dd>{shock ? shock.shock ? `${shock.direction === 'DOWN' ? 'Downward' : 'Upward'} shock (return z ${fmt.num(shock.returnZ, 1)})` : 'None on the latest closed bar' : 'Not enough history'}</dd>
+    <dt>Falling-knife state</dt>
+    <dd>{knife ? <>{reasonText(knife.state)}{knife.entryRestriction !== 'NONE' && <> - <Badge v={knife.entryRestriction} /> (advisory, not enforced)</>}
+      {knife.anchors && <> - low {fmt.px(knife.anchors.low)}, midpoint {fmt.px(knife.anchors.midpoint)}</>}</> : 'Not enough history'}</dd>
+    <dt>First barrier touched in {touch?.horizonBars ?? 4} bars - Measured, uncertified</dt>
+    <dd>{!touch ? 'Awaiting a current forecast.' : touch.status === 'ABSTAIN'
+      ? `Abstaining: ${touch.abstainReasons.map(reasonText).join(', ')}`
+      : <>Upside {percentage(touch.probabilities.upsideFirst, 1)} - Downside {percentage(touch.probabilities.downsideFirst, 1)} - Neither {percentage(touch.probabilities.neither, 1)}
+        {' '}(barriers {fmt.px(touch.barriers.lower)} to {fmt.px(touch.barriers.upper)}, until {fmt.time(touch.targetAt)}; Brier {fmt.num(touch.historicalEvaluation.model.brierScore, 3)} vs {fmt.num(touch.historicalEvaluation.uniform.brierScore, 3)} uniform)</>}</dd>
+  </dl>;
 }
 
 function OrderFlowEvidence({ sample, skill, symbol, serverAsOf, requestedAt }: {

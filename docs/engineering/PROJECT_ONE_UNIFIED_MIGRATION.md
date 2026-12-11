@@ -136,6 +136,41 @@ Codex extends the existing Academy research endpoint and UI. Each comparison sha
 chronological test windows and cost assumptions. A single `research_experiments` transaction saves the report and its
 candidate trials. The existing qualification and PAPER execution paths keep their authority.
 
+**Track 1 independent protection dispatch rehearsal (R2/V1, Codex follow-on to #157 at
+`b15bf37`):** the shared-file scope is the existing `ops/postgresLaneTick.ts` transport and its
+PG16 evidence. One protection-only invocation shares the same group scheduling, attempt claim,
+runner fence, and completion as the combined tick. A separate PostgreSQL connection can finish that
+attempt while the combined tick awaits its book executor. The full tick still needs its own current
+protection completion before entries. Lost claim acknowledgement stays quarantined until a new fence.
+Claude retains the runner, financial writer, and hosted scheduling packages. A parked book executor
+with free database locks establishes transport progress. Process isolation, contention deadlines,
+fresh executable liquidity, and hosted protection remain release requirements.
+
+**Roadmap #7, #45 and #96 (Codex V1, #169):** a PostgreSQL 16 rehearsal now sends a
+triggered PAPER stop through the existing protection-only dispatch and canonical exit
+settlement while book refresh is parked. It verifies one protective fill, exact ledger
+effects, stop cancellation and reconciliation before releasing the combined tick. The
+test uses synthetic executable book data and isolated connections. Hosted market
+ingestion, protection deadlines and the canonical writer cutover remain release gates.
+
+**Track 1 protection under financial contention (Codex V1, #169):** an independent connection
+holds the PAPER position row until the database clock passes the protection lease expiry. The
+old attempt rolls back despite executable book pricing and loses settlement and dispatch authority.
+The successor records exactly one reconciled stop and completes a new protection checkpoint.
+This verifies takeover after the lock clears. Measuring a hosted deadline during contention still
+requires an approved runner and shared database test.
+
+**Foundation lock deadline verification (Codex V1, #169):** a separate PostgreSQL 16 test
+holds the actual PAPER position row through a fixture-configured `lock_timeout`. The failed
+checkpoint prevents new entry dispatch and leaves orders, fills, cash, and protection intact.
+After the lock is released, an independent pass completes one reconciled stop under the same
+lease generation. Duplicate delivery leaves financial state unchanged. Hosted protection
+still requires deployment-specific lock and scheduling budgets.
+
+The SYNAPSE dispatcher tests now use the canonical PAPER fill builder. This keeps the
+non-market sequence, priority, and retry assertions valid when #161's strict fill-event
+contract is combined with #157's dispatcher.
+
 | Package | Owner | Scope / files | Status |
 |---|---|---|---|
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |

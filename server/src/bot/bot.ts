@@ -17,7 +17,7 @@ import { journal } from '../journal/journal.js';
 import { refreshBrainSnapshot } from '../knowledge/brain.js';
 import { beginLearningCycle, completeLearningCycle, deferLearningCycle, failLearningCycle,
   internalProcessOverview, recordAutonomicObservation, resetInternalProcesses } from '../knowledge/cognitive/internalProcesses.js';
-import { recentInternalLearningEvidence, registerDirectionForecast } from '../ditas/service.js';
+import { recentInternalLearningEvidence, registerDirectionForecast, registerFirstTouchForecast } from '../ditas/service.js';
 import { verifyDueForecasts } from '../ditas/forecastVerifier.js';
 import { linkClosedTrades } from '../ditas/tradeOutcomes.js';
 import { refreshOutcomeHashCheck } from '../ditas/evidenceIntegrity.js';
@@ -427,9 +427,15 @@ function researchLane() {
   }
   return runLane('research', async (lease) => {
     lanes.research.deferReason = null;
-    const { directionForecastCaptures } = await runDualResearchPass(undefined, undefined, () => stillLeader(lease));
-    if (!stillLeader(lease) || !directionForecastCaptures.length || storageBlocksEntries(storageStatus())) return;
+    const startedAt = Date.now();
+    const { deep, directionForecastCaptures } = await runDualResearchPass(undefined, startedAt, () => stillLeader(lease));
+    if (!stillLeader(lease) || storageBlocksEntries(storageStatus())) return;
     for (const { forecast, inputLineage } of directionForecastCaptures) registerDirectionForecast(forecast, lease, inputLineage);
+    // First-touch shadow forecasts register only from a DEEP result that completed in this same pass.
+    if (deep.successAt !== startedAt || !deep.result) return;
+    for (const evidence of Object.values(deep.result.adaptiveEvidence)) {
+      if (evidence.firstTouch) registerFirstTouchForecast(evidence.firstTouch, lease);
+    }
   });
 }
 

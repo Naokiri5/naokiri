@@ -180,9 +180,9 @@ describe('durable fill replay boundary', () => {
 });
 
 describe('topic catalog', () => {
-  it('lists the 23 NEXUS V3 topics, each once, with a versioned name', () => {
-    expect(CATALOG).toHaveLength(23);
-    expect(new Set(CATALOG.map((t) => t.topic)).size).toBe(23);
+  it('lists the 23 NEXUS V3 topics plus 7 SYNAPSE V2 signal topics, each once, with a versioned name', () => {
+    expect(CATALOG).toHaveLength(30);
+    expect(new Set(CATALOG.map((t) => t.topic)).size).toBe(30);
     for (const t of CATALOG) expect(t.topic).toMatch(/^[a-z]+(\.[a-z]+)+\.v1$/);
   });
   it('every implemented topic names ONE existing owner file; reserved topics name none', () => {
@@ -273,7 +273,7 @@ describe('fabric catalog route', () => {
     expect((await app.inject({ url: '/api/fabric/catalog' })).statusCode).toBe(401);
     const j = (await app.inject({ url: '/api/fabric/catalog', headers: { cookie } })).json();
     expect(j.counts).toEqual(catalogSummary().counts);
-    expect(j.counts).toEqual({ total: 23, activeBestEffort: 2, activeDurable: 1, stateExistsNoEvent: 14, reserved: 6 });
+    expect(j.counts).toEqual({ total: 30, activeBestEffort: 4, activeDurable: 1, stateExistsNoEvent: 19, reserved: 6 });
     expect(j.note).toMatch(/sources of truth/);
     expect((await app.inject({ url: '/api/fabric/events' })).statusCode).toBe(401);
     expect((await app.inject({ url: '/api/fabric/events?limit=101', headers: { cookie } })).statusCode).toBe(400);

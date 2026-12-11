@@ -18,8 +18,9 @@ import type { DirectionInputLineage } from './directionInput.js';
 import { buildWorkingMemorySeed, captureF02Evidence, captureStrategyRegimePolicy, memoryEventContentHash } from './memoryEvidence.js';
 import { recallPriorOutcomes } from './recall.js';
 export { readVerifiedWorkerContextSnapshot, verifyWorkerContextSnapshot } from './memoryEvidence.js';
+import type { FirstTouchForecast } from './firstTouchForecast.js';
 
-export type MemoryKind = 'NO_SIGNAL' | 'REJECTED' | 'PROPOSAL' | 'DECISION' | 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST';
+export type MemoryKind = 'NO_SIGNAL' | 'REJECTED' | 'PROPOSAL' | 'DECISION' | 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST' | 'FIRST_TOUCH_FORECAST';
 export interface MemoryEvent {
   id: string; kind: MemoryKind; instrumentId: string; strategyId: string | null; decisionId: string | null;
   createdAt: number; snapshotId: string | null; parentEventId: string | null; payload: any; hash: string;
@@ -93,7 +94,7 @@ function eventRow(r: any): MemoryEvent {
 }
 const hashEvent = memoryEventContentHash;
 
-export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST'>; instrumentId: string; strategyId?: string; interval?: Interval; dedupeKey: string; reason: string; candidate?: Candidate; ctx?: WorkerContext; report?: DecisionReport; snapshotId?: string; proposalTicker?: ProposalTickerObservation }) {
+export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION' | 'CHOICE_SHADOW' | 'DIRECTION_FORECAST' | 'FIRST_TOUCH_FORECAST'>; instrumentId: string; strategyId?: string; interval?: Interval; dedupeKey: string; reason: string; candidate?: Candidate; ctx?: WorkerContext; report?: DecisionReport; snapshotId?: string; proposalTicker?: ProposalTickerObservation }) {
   return atomic(() => {
     const exists = get<any>('SELECT * FROM ditas_events WHERE dedupe_key=?', input.dedupeKey);
     if (exists) return eventRow(exists);
@@ -131,7 +132,13 @@ export function recordDirectionForecast(forecast: DirectionForecast, key: string
     { reason: 'PROSPECTIVE_RESEARCH_FORECAST', forecast, ...(inputLineage ? { inputLineage } : {}) }, at);
 }
 
-function appendResearchEvent(kind: 'CHOICE_SHADOW' | 'DIRECTION_FORECAST', key: string, instrument: string,
+export function recordFirstTouchForecast(forecast: FirstTouchForecast, key: string, at: number, fence: LeaseFence): MemoryEvent {
+  assertWriteFence(fence);
+  return appendResearchEvent('FIRST_TOUCH_FORECAST', 'first-touch:' + key, forecast.instrumentId,
+    { reason: 'PROSPECTIVE_RESEARCH_FORECAST', forecast }, at);
+}
+
+function appendResearchEvent(kind: 'CHOICE_SHADOW' | 'DIRECTION_FORECAST' | 'FIRST_TOUCH_FORECAST', key: string, instrument: string,
   evidence: object, at: number): MemoryEvent {
   const existing = get<any>('SELECT * FROM ditas_events WHERE dedupe_key=?', key);
   if (existing) return eventRow(existing);
