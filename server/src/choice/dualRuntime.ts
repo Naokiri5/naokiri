@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { bus } from '../core/bus.js';
 import { sampleFuturesMarketTruth, type FuturesTruthObservation } from '../providers/binanceFuturesMarketTruth.js';
 import { market } from '../market/store.js';
 import { projectOrderFlowEvidence, type OrderFlowEvidence } from '../market/orderFlowEvidence.js';
@@ -238,6 +239,7 @@ export async function runDualResearchPass(
         Number.isSafeInteger(sample.observedAt) && sample.startedAt >= now &&
         sample.observedAt >= sample.startedAt && sample.observedAt <= finishedAt &&
         Number.isSafeInteger(sample.expiresAt) ? sample : null;
+      let changed = false;
       try {
         if (!rest.ok) throw rest.error;
         const snapshot = rest.value;
@@ -248,6 +250,7 @@ export async function runDualResearchPass(
           const result = reconstructDeepFuturesResearch(snapshot);
           deepReadings.set(symbol, { result, attemptAt: now, successAt: now, error: null, consecutiveFailures: 0, marketTruth });
           latestDeepSymbol = symbol;
+          changed = true;
         }
       } catch (error: unknown) {
         // A failed refresh invalidates only this instrument's current evidence.
@@ -257,7 +260,16 @@ export async function runDualResearchPass(
             consecutiveFailures: previous.consecutiveFailures + 1,
           });
           latestDeepSymbol = symbol;
+          changed = true;
         }
+      }
+      // S51 has a maximum three-second lifetime. Notify the existing health-topic
+      // subscribers after the fenced state update, independently of the periodic
+      // dashboard poll. This is an invalidation, not an observation or authority;
+      // the authenticated read path still computes freshness at request time.
+      if (changed && stillCurrent()) {
+        try { bus.publish('health', { type: 'deep-research-refresh', instrumentId: futuresResearchInstrumentId(symbol), at: observedNow() }); }
+        catch { console.error('DEEP research telemetry publication failed'); }
       }
     }
   } finally {

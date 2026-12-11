@@ -192,23 +192,49 @@ test('DEEP switches between instrument evidence without granting execution autho
   }
 });
 
-test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser }) => {
+test('S51 refreshes on the existing health stream and withdraws bounded evidence at expiry', async ({ browser }) => {
   const context = await browser.newContext({ storageState: await page.context().storageState() });
   await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
   const view = await context.newPage();
   let publishSample = false;
+  let sampleAt = 0;
+  let streamSent = false;
+  let releaseStream!: () => void;
+  const streamGate = new Promise<void>(resolve => { releaseStream = resolve; });
   const sourceDigest = 'e'.repeat(64);
   const deep = { symbol: 'BTCUSDT', stale: true, error: null, result: null };
   try {
     await view.clock.install();
+    // Use real EventSource delivery from an intercepted offline SSE response.
+    // Observe delivery before advancing the paused clock through useApi's debounce.
+    await view.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      window.EventSource = class extends NativeEventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          this.addEventListener('health', event => {
+            if (JSON.parse((event as MessageEvent).data).type === 'deep-research-refresh') {
+              document.documentElement.dataset.e2eResearchSse = 'seen';
+            }
+          });
+        }
+      };
+    });
+    await view.route('**/api/stream', async route => {
+      await streamGate;
+      const body = streamSent ? ': connected\n\n' :
+        `event: health\ndata: ${JSON.stringify({ type: 'deep-research-refresh', instrumentId: 'futures:binance-usdm:BTCUSDT', at: sampleAt })}\n\n`;
+      streamSent = true;
+      return route.fulfill({ contentType: 'text/event-stream', headers: { 'cache-control': 'no-store' }, body });
+    });
     await view.route('**/api/choice/dual/status', async (route) => {
       const now = await view.evaluate(() => Date.now());
-      const expiresAt = now + 2800;
+      const expiresAt = sampleAt + 3000;
       const status = { asOf: now, tradingAuthority: false, fast: { stale: true, result: null }, deep };
       if (!publishSample) return route.fulfill({ json: status });
       return route.fulfill({ json: { ...status, deep: { ...deep,
         marketTruth: { symbol: 'BTCUSDT', tradingAuthority: false, source: 'binance-usdm-public-stream-sample',
-          status: 'OBSERVED', observedAt: now - 100, expiresAt,
+          status: 'OBSERVED', observedAt: sampleAt, expiresAt,
           evidence: { sourceDigest,
             depth: { bidLevels: 1, askLevels: 1, bidBaseFp: '2000000000', askBaseFp: '1000000000',
               imbalanceBps: 3333, spreadMilliBps: 100, micropriceFp: '100000000000' },
@@ -219,7 +245,7 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
         orderFlow: { skillId: 'S51', instrumentId: 'futures:binance-usdm:BTCUSDT', expiresAt, status: 'READY',
           stance: 'ABSTAIN', financialAuthority: false, integrity: { sourceDigest, coveredSeconds: 1, finalizedSeconds: 1 },
           features: { valueArea: { lowPriceFp: '100000000000', highPriceFp: '100000000000' },
-            sampleCvd: [{ startMs: now - 2000, endMs: now - 1000, cumulativeDeltaFp: '1000000000' }] },
+            sampleCvd: [{ startMs: sampleAt - 2000, endMs: sampleAt - 1000, cumulativeDeltaFp: '1000000000' }] },
         },
       } } });
     });
@@ -231,20 +257,23 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
     await expect(flow).toContainText('Awaiting a fresh Binance USD-M sample');
     const renderedAt = await view.evaluate(() => Date.now());
     await view.clock.pauseAt(renderedAt + 500);
+    sampleAt = await view.evaluate(() => Date.now());
     publishSample = true;
-    await view.clock.fastForward(30_000);
+    releaseStream();
+    await expect(view.locator('html')).toHaveAttribute('data-e2e-research-sse', 'seen');
+    await view.clock.runFor(601);
     await expect(flow).toContainText('1 of 1 seconds with prints');
     await expect(flow).toContainText('100–100 USDT');
     await expect(flow).toContainText('Research only · Abstains');
     await flow.getByText('Sample cumulative delta', { exact: true }).dispatchEvent('click');
     await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toBeVisible();
 
-    await view.clock.runFor(2801);
+    await view.clock.runFor(2400);
     await expect(flow).toContainText('Expired');
     await expect(flow).not.toContainText('100–100 USDT');
     await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toHaveCount(0);
     await expect(view.locator('.mode')).toHaveText('READ-ONLY');
-  } finally { await context.close(); }
+  } finally { releaseStream(); await context.close(); }
 });
 
 test('server readiness explains the disabled session controls and the Live lock', async () => {

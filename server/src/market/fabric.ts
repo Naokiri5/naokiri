@@ -4,8 +4,9 @@ import * as kraken from '../providers/kraken.js';
 import * as coingecko from '../providers/coingecko.js';
 import * as dexscreener from '../providers/dexscreener.js';
 import * as frankfurter from '../providers/frankfurter.js';
-import { market, type DeepState } from './store.js';
+import { market, type DeepState, type TickerState } from './store.js';
 import { validateCandles } from '../chart/analysis.js';
+import { validateTicker24 } from './quality.js';
 import { INTERVAL_MS, type Candle, type Instrument, type Interval } from './types.js';
 import { bus } from '../core/bus.js';
 import { FeatureEngine } from '../features/indicators.js';
@@ -53,18 +54,78 @@ export async function refreshRules() {
   rulesFetchedAt = Date.now();
 }
 
+export interface TickerIngressReport {
+  /** Distinct instruments with newly accepted observations still present after the entire batch. */
+  accepted: number;
+  rejected: number;
+  outOfOrder: number;
+  unknown: number;
+  duplicates: number;
+  conflicts: number;
+}
+
+/** Compare canonical ticker evidence, excluding receipt time (a replay must not freshen it). */
+function sameTickerObservation(a: TickerState, b: TickerState) {
+  return a.instrumentId === b.instrumentId && a.symbol === b.symbol && a.base === b.base && a.quote === b.quote &&
+    a.source === b.source && a.providerTs === b.providerTs && a.last === b.last && a.bid === b.bid && a.ask === b.ask &&
+    a.changePct === b.changePct && a.quoteVolume === b.quoteVolume && a.high === b.high && a.low === b.low &&
+    a.open === b.open && a.trades === b.trades;
+}
+
+/** Fail closed at the normalized source boundary. Invalid rows cannot replace a good quote; conflicting
+ * valid observations at the same source timestamp quarantine that quote until a strictly newer event. */
+export function ingestTickerSnapshot(tickers: readonly binance.Ticker24[], receivedAt: number): TickerIngressReport {
+  const report: TickerIngressReport = { accepted: 0, rejected: 0, outOfOrder: 0, unknown: 0, duplicates: 0, conflicts: 0 };
+  if (!Number.isSafeInteger(receivedAt) || receivedAt <= 0 || receivedAt < market.tickersFetchedAt) {
+    return { ...report, rejected: tickers.length };
+  }
+  const accepted = new Set<string>();
+  for (const t of tickers) {
+    if (!t || typeof t.symbol !== 'string' || !t.symbol) { report.rejected++; continue; }
+    const id = `crypto:binance:${t.symbol}`;
+    const inst = market.instruments.get(id);
+    if (!inst) { report.unknown++; continue; }
+    if (validateTicker24(t, inst, receivedAt) !== null) { report.rejected++; continue; }
+    const fence = market.tickerConflicts.get(id);
+    const prev = market.tickers.get(id);
+    if ((fence !== undefined && t.closeTime < fence) || (prev && t.closeTime < prev.providerTs)) {
+      report.outOfOrder++; continue;
+    }
+    if (fence === t.closeTime) { report.conflicts++; continue; }
+    const next: TickerState = {
+      instrumentId: id, symbol: t.symbol, base: inst.base, quote: inst.quote,
+      last: t.lastPrice, bid: t.bidPrice, ask: t.askPrice, changePct: t.priceChangePercent, quoteVolume: t.quoteVolume,
+      high: t.highPrice, low: t.lowPrice, open: t.openPrice, trades: t.count, providerTs: t.closeTime,
+      receivedAt, source: 'binance',
+    };
+    if (prev && t.closeTime === prev.providerTs) {
+      if (sameTickerObservation(prev, next)) { report.duplicates++; continue; }
+      market.tickers.delete(id);
+      market.tickerConflicts.set(id, t.closeTime);
+      accepted.delete(id);
+      report.conflicts++; continue;
+    }
+    if (prev && receivedAt < prev.receivedAt) { report.outOfOrder++; continue; }
+    market.tickers.set(id, next);
+    market.tickerConflicts.delete(id);
+    accepted.add(id);
+  }
+  report.accepted = accepted.size;
+  return report;
+}
+
 export async function refreshTickers() {
   const ts = await timed('fabric.tickers', () => binance.tickers24h());
   const recv = Date.now();
-  for (const t of ts) {
-    const id = `crypto:binance:${t.symbol}`; const inst = market.instruments.get(id);
-    if (!inst) continue;
-    // Out-of-order / replayed payload: never overwrite a newer exchange timestamp with an older one.
-    const prev = market.tickers.get(id);
-    if (prev && Number.isFinite(t.closeTime) && t.closeTime < prev.providerTs) continue;
-    if (!(t.lastPrice > 0)) continue;
-    market.tickers.set(id, { instrumentId: id, symbol: t.symbol, base: inst.base, quote: inst.quote, last: t.lastPrice, bid: t.bidPrice, ask: t.askPrice, changePct: t.priceChangePercent, quoteVolume: t.quoteVolume, high: t.highPrice, low: t.lowPrice, open: t.openPrice, trades: t.count, providerTs: t.closeTime, receivedAt: recv, source: 'binance' });
+  const ingest = ingestTickerSnapshot(ts, recv);
+  if (ingest.rejected || ingest.outOfOrder || ingest.conflicts || ingest.accepted === 0) {
+    // Summarize only counts, never raw provider frames; health is not a trading authorization.
+    bus.publish('health', {
+      type: 'market-ticker-ingress', source: 'binance', at: recv,
+      status: ingest.accepted === 0 ? 'FAIL' : 'WARN', ...ingest,
+    });
   }
+  if (ingest.accepted === 0) throw new Error('Binance ticker batch had no fresh validated tracked quotes');
   market.tickersFetchedAt = recv;
   if (recv - universeAt > 10 * 60_000 || !market.universe.length) selectUniverse();
   bus.publish('ticker', { count: market.tickers.size, at: recv });
