@@ -10,6 +10,7 @@ import { useRibbon, type ShellState } from '../StatusRibbon';
 import { AutopilotActivity, AutopilotSession, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
 import { PaperAllocationControls } from '../components/PaperAllocationControls';
+import { ConnectedWallets } from '../privy/WalletLogin';
 
 export const StepUp = ({ value, onChange }: { value: string; onChange: (v: string) => void }) =>
   authInfo.mode === 'privy'
@@ -370,7 +371,7 @@ export function Risk() {
   </Page>;
 }
 
-export function Portfolio() {
+export function Portfolio({ walletOwnerId }: { walletOwnerId?: string }) {
   const { data, error, reload } = useApi('/api/portfolio', { topics: ['position'], every: 20_000 });
   const a = data?.account;
   const { preferences, update } = useWorkspacePreferences();
@@ -378,6 +379,7 @@ export function Portfolio() {
   const curve = filterEquityCurve<{ t: number; equity: number }>(error ? [] : data?.equityCurve ?? [], range, Date.now());
   return <Page title="Smart Portfolio" sub="Track paper equity, exposure, and reconciled positions." right={<span className="mia-context-badge"><Icon name="flask" size={15} /> Paper account</span>}>
     <ErrorLine e={error} />
+    {walletOwnerId && <ConnectedWallets ownerId={walletOwnerId} />}
     <SectionIndex sections={portfolioSections} label="Portfolio sections" />
     {!!a?.marksMissing?.length && <div className="banner info" role="status">Missing market marks for {a.marksMissing.length} position(s). Equity includes estimated position values.</div>}
     <div id="portfolio-overview" tabIndex={-1} className="grid g4 mia-dashboard-section">

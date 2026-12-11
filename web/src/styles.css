@@ -206,6 +206,12 @@ pre { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; margin: 
 .mia-wallet-standalone .mia-wallet-eyebrow { font-size: 10px; font-weight: 700; letter-spacing: .18em; margin-bottom: 9px; }
 .mia-wallet-standalone .mia-wallet-card h1 { font-size: clamp(26px, 5vw, 32px); margin-bottom: 14px; letter-spacing: -.03em; }
 .mia-wallet-standalone .mia-wallet-button { min-height: 48px; font-weight: 650; margin-bottom: 9px; }
+.mia-owner-nav { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 16px; }
+.mia-owner-nav a[aria-current="page"] { font-weight: 750; }
+.mia-owner-status { display: grid; gap: 8px; margin: 14px 0; }
+.mia-owner-status div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; }
+.mia-owner-status dt { color: var(--muted); }
+.mia-owner-status dd { font-weight: 650; margin: 0; }
 @media (max-width: 480px) {
   .mia-wallet-standalone { padding: 12px; }
   .mia-wallet-standalone .mia-wallet-card { padding: 25px 21px; }

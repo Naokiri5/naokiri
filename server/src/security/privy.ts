@@ -21,11 +21,11 @@ import { audit } from '../core/audit.js';
 import { failureGate } from '../core/ratelimit.js';
 import { createSession, revokeAllSessions } from '../api/auth.js';
 import { AuthError } from './authSession.js';
-import { isPrivyUserId, privyAppId, privyEnabled, verifyPrivyAccessToken, type PrivyLink } from './privyToken.js';
+import { isPrivyUserId, privyClientConfig, privyEnabled, verifyPrivyAccessToken, type PrivyLink } from './privyToken.js';
 import { tx } from '../db/db.js';
 
 export { _setPrivyKeyForTests, PrivyVerificationUnavailable, privyAppId, privyConfigProblem,
-  privyEnabled, verifyPrivyAccessToken } from './privyToken.js';
+  privyEnabled, privySignInBody, verifyPrivyAccessToken } from './privyToken.js';
 
 /**
  * The browser CSP. Unchanged (strict, `connect-src 'self'`) unless Privy is enabled; then only Privy's sign-in iframe,
@@ -45,8 +45,8 @@ export function contentSecurityPolicy(): string {
 
 /** Public config for the login screen. The app id and the linked state are not secrets. */
 export function privyPublicConfig() {
-  const appId = privyAppId();
-  return { enabled: !!appId, appId, linked: !!getLink(), ownerConfigured: !!getLink() || !!privyOwnerFromEnv(), embeddedWallets: embeddedWalletsAllowed(), walletActions: 'LOCKED' as const };
+  const linked = !!getLink();
+  return privyClientConfig(linked, linked || !!privyOwnerFromEnv(), embeddedWalletsAllowed());
 }
 
 /**

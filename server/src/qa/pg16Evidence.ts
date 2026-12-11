@@ -5,7 +5,12 @@ export const PG16_SCHEMA = 'mia.pg16.rehearsal.v1';
 const shaPattern = /^[a-f0-9]{40}$/;
 const distributedCases = [
   'fences competing migration rehearsals before DDL and releases the transaction lock on rollback',
+  'grants the wallet preview role only owner session and redacted audit access',
+  'grants the wallet Privy One preview role only owner session and redacted audit access',
+  'grants the wallet production role only owner session and redacted audit access',
   'serializes a Privy login against owner rebinding and revokes the old identity across connections',
+  'shares Privy login lockouts and the in-flight global budget across PostgreSQL connections',
+  'rejects a Privy proof that expires while a second connection holds the audit lock',
   'serializes competing PAPER allocations across two independent connections',
   'preserves an imported PAPER allocation cancellation across independent connections',
   'serializes independent lease contenders and duplicate dispatch claims, then fences takeover',

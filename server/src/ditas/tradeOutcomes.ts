@@ -211,9 +211,9 @@ export function tradeOutcome(positionId: string): { outcome: TradeOutcome; intac
  */
 export function verifiedStrategyReturns(strategy: string, version: string, limit = 100): number[] {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('limit must be an integer from 1 to 1000');
-  return all<any>(`SELECT * FROM ditas_trade_outcomes WHERE settlement='VERIFIED' AND strategy=? AND strategy_version=? AND net_r IS NOT NULL
+  return all<StoredOutcomeEvidence>(`SELECT * FROM ditas_trade_outcomes WHERE settlement='VERIFIED' AND strategy=? AND strategy_version=? AND net_r IS NOT NULL
     ORDER BY closed_at DESC, position_id DESC LIMIT ?`, strategy, version, limit)
-    .filter((r) => storedContentHash(r) === r.hash && Number.isFinite(r.net_r))
+    .filter((r) => verifiedOutcomePayload(r) !== null)
     .map((r) => r.net_r as number).reverse();
 }
 

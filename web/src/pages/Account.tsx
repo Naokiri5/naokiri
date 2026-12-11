@@ -9,14 +9,14 @@ import { StepUp } from './Trading';
 import { Icon, type IconName } from '../brand';
 import { useMiaTheme } from '../theme';
 
-export function Wallet() {
+export function Wallet({ walletOwnerId }: { walletOwnerId?: string }) {
   const { data, error, reload } = useApi('/api/wallet');
   const [form, setForm] = useState({ label: '', network: 'ethereum', address: '' }); const [check, setCheck] = useState<any>(null);
   const [wd, setWd] = useState({ network: 'ethereum', asset: 'ETH', amount: '', addressId: '' }); const [pw, setPw] = useState(''); const [preview, setPreview] = useState<any>(null);
   const net = data?.networks.find((n: any) => n.id === wd.network);
   return <Page title="Wallet & Withdrawals" sub={data?.custody}>
     <ErrorLine e={error} />
-    {authInfo.mode === 'privy' && <><ConnectedWallets /><div style={{height:14}} /></>}
+    {authInfo.mode === 'privy' && <><ConnectedWallets ownerId={walletOwnerId} /><div style={{height:14}} /></>}
     <div className="banner stale">Withdrawals are BLOCKED BY RELEASE GATE: no isolated signing service exists in this build. The flow below validates and previews only, and records an audit entry. The trading bot and Trader Joe have no access to this workflow.</div>
     <div className="grid g2">
       <Card title="Verified address book"><div className="col">

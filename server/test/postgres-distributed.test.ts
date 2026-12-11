@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
@@ -28,8 +28,12 @@ import { updateControl } from '../src/core/mode.js';
 import { market } from '../src/market/store.js';
 import { bookFreshForExecution, walkBook } from '../src/market/quality.js';
 import type { DecisionReport } from '../src/decision/engine.js';
+import { issueSetupCode } from '../src/ops/privyMfaOperatorCli.js';
+import { base32Decode, totpAt } from '../src/security/totpCore.js';
 import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js';
+import { reservePrivyAttempt, settlePrivyAttempt } from '../src/security/postgresPrivyThrottle.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
+import { authFailurePolicy, RateLimitError } from '../src/core/ratelimit.js';
 
 /** Two actual PostgreSQL sessions, not two adapters over a single embedded connection.
  * Intentionally accept ONLY the ephemeral loopback CI fixture, never a remote/production DSN.
@@ -106,6 +110,69 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(await b('SELECT to_regnamespace($1)::text AS name', [target])).toEqual([{ name: null }]);
   }, 60_000);
 
+  it.each([
+    { label: 'preview', preview: 'mia_rehearsal_wallet_access', role: 'mia_wallet_preview', grants: 'privy-wallet-preview-grants.sql' },
+    { label: 'Privy One preview', preview: 'mia_rehearsal_privy_one_preview', role: 'mia_wallet_privy_one_preview', grants: 'privy-one-preview-grants.sql' },
+    { label: 'production', preview: 'mia_rehearsal_wallet_production', role: 'mia_wallet_production', grants: 'privy-wallet-production-grants.sql' },
+  ])('grants the wallet $label role only owner session and redacted audit access', async ({ preview, role, grants }) => {
+    const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
+    const appId = 'cmtestprivyapp00000000001';
+    const keys = await generateKeyPair('ES256');
+    const signed = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(appId).setSubject(owner.userId).setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
+    vi.stubEnv('MIA_PRIVY_APP_ID', appId);
+    _setPrivyKeyForTests({ keys: [await exportJWK(keys.publicKey)] });
+    let roleCreated = false;
+    let schemaCreated = false;
+    try {
+      await a(`CREATE ROLE ${role} NOLOGIN NOINHERIT NOBYPASSRLS`);
+      roleCreated = true;
+      await importPostgresSnapshot(join(root!, 'stage'), preview, a);
+      schemaCreated = true;
+      await a(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
+      const grantSql = readFileSync(new URL(`../../scripts/${grants}`, import.meta.url), 'utf8');
+      await a(grantSql);
+      await a(grantSql); // Re-runnable: an existing environment picks up grant changes by applying the same script.
+      await b(`SET ROLE ${role}`);
+      const sessions = new PostgresPrivySessions(new PostgresRehearsalSession(b, preview), owner.userId);
+      expect(await sessions.sessionState()).toEqual({ linked: true, expiresAt: null });
+      const token = await sessions.signIn(signed, '192.0.2.15');
+      expect((await sessions.sessionState(token)).expiresAt).toBeGreaterThan(Date.now());
+      expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.login');
+      await expect(b(`UPDATE ${preview}.settings SET value='fixture' WHERE key='privy_link'`)).rejects.toMatchObject({ code: '42501' });
+      await expect(b(`SELECT amount_units FROM ${preview}.ledger_entries`)).rejects.toMatchObject({ code: '42501' });
+      await b(`UPDATE ${preview}.audit_log SET action='fixture'`);
+      expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.login');
+      await expect(b(`DELETE FROM ${preview}.audit_log`)).rejects.toMatchObject({ code: '42501' });
+      // Security Center session controls work under the restricted grants: count and sign out other sessions.
+      const other = await sessions.signIn(signed, '192.0.2.16');
+      expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 2 });
+      expect(await sessions.revokeOtherSessions(token)).toBe(1);
+      expect(await sessions.sessionState(other)).toEqual({ linked: true, expiresAt: null });
+      expect(await sessions.sessionState(token)).toMatchObject({ activeSessions: 1 });
+      // Authenticator setup under RLS: only the operator (schema owner) can create a setup code; the runtime can
+      // consume it, enroll, verify, and never forge a new code.
+      const setup = await new PostgresRehearsalSession(a, preview).transaction(q => issueSetupCode(q));
+      await expect(b(`UPDATE ${preview}.settings SET value=$1 WHERE key='privy_mfa_enroll_v1'`,
+        [JSON.stringify({ codeHash: 'a'.repeat(64), expiresAt: Date.now() + 60_000 })])).rejects.toMatchObject({ code: '42501' });
+      await expect(b(`INSERT INTO ${preview}.settings(key,value,updated_at) VALUES('privy_mfa_enroll_v1','{}',0)`))
+        .rejects.toMatchObject({ code: '42501' });
+      const { secret } = await sessions.mfa.beginEnrollment(token, { enrollCode: setup }, '192.0.2.15');
+      await sessions.mfa.confirmEnrollment(token, totpAt(base32Decode(secret), Date.now()), '192.0.2.15');
+      expect((await sessions.sessionState(token) as { mfa?: { verified: boolean } }).mfa).toEqual({ enrolled: true, verified: true });
+      expect((await a(`SELECT action FROM ${preview}.audit_log ORDER BY id DESC LIMIT 1`))[0].action).toBe('auth.mfa.enrolled');
+      await sessions.logout(token);
+      expect(await sessions.sessionState(token)).toEqual({ linked: true, expiresAt: null });
+    } finally {
+      await a('ROLLBACK');
+      await b('RESET ROLE');
+      if (schemaCreated) await a(`DROP SCHEMA ${preview} CASCADE`);
+      if (roleCreated) await a(`DROP ROLE ${role}`);
+      _setPrivyKeyForTests(null);
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
   it('serializes a Privy login against owner rebinding and revokes the old identity across connections', async () => {
     const app = 'cmtestprivyapp00000000001';
     const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
@@ -113,8 +180,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const key = await generateKeyPair('ES256');
     vi.stubEnv('MIA_PRIVY_APP_ID', app);
     _setPrivyKeyForTests({ keys: [await exportJWK(key.publicKey)] });
-    const oldProof = await new SignJWT({}).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
-      .setAudience(app).setSubject(owner.userId).setExpirationTime('10m').sign(key.privateKey);
+    const oldProof = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setIssuedAt().setExpirationTime('10m').sign(key.privateKey);
     const settings = `"${schema}".settings`;
     const sessionTable = `"${schema}".sessions`;
     const activeRows = `SELECT token_hash FROM ${sessionTable}`;
@@ -123,7 +190,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       await a(`INSERT INTO ${settings}(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
       const first = new PostgresPrivySessions(new PostgresRehearsalSession(a, schema));
       const second = new PostgresPrivySessions(new PostgresRehearsalSession(b, schema));
-      const session = await first.signIn(oldProof);
+      const session = await first.signIn(oldProof, 'fixture-owner');
       expect(await second.activeSessionExpiry(session)).toBeGreaterThan(Date.now());
 
       await a('BEGIN'); changing = true;
@@ -137,7 +204,7 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
         return result;
       };
       const racing = new PostgresPrivySessions(new PostgresRehearsalSession(observed, schema));
-      const rejected = expect(racing.signIn(oldProof)).rejects.toMatchObject({ statusCode: 401 });
+      const rejected = expect(racing.signIn(oldProof, 'fixture-owner')).rejects.toMatchObject({ statusCode: 401 });
       await lockRequested;
       await a('COMMIT'); changing = false;
 
@@ -153,6 +220,97 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     } finally {
       if (changing) await a('ROLLBACK');
       await a(`DELETE FROM ${settings} WHERE key='privy_link'`);
+      _setPrivyKeyForTests(null);
+      vi.unstubAllEnvs();
+    }
+  }, 30_000);
+
+  it('shares Privy login lockouts and the in-flight global budget across PostgreSQL connections', async () => {
+    const key = 'privy_auth_throttle_v1';
+    const clear = () => a(`DELETE FROM "${schema}".settings WHERE key=$1`, [key]);
+    const first = new PostgresRehearsalSession(a, schema);
+    const second = new PostgresRehearsalSession(b, schema);
+    const layers = [new PostgresPrivySessions(first), new PostgresPrivySessions(second)];
+    const client = 'fixture-client-locked';
+    vi.stubEnv('MIA_PRIVY_APP_ID', 'cmtestprivyapp00000000001');
+    try {
+      await clear();
+      for (let i = 0; i < authFailurePolicy.perClient; i++)
+        await expect(layers[i % layers.length].signIn('invalid', client)).rejects.toMatchObject({ statusCode: 401 });
+      await expect(layers[1].signIn('invalid', client)).rejects.toBeInstanceOf(RateLimitError);
+      const throttle = await a(`SELECT value FROM "${schema}".settings WHERE key=$1`, [key]);
+      expect(throttle[0].value).not.toContain(client);
+      await clear();
+
+      async function attempts(db: PostgresRehearsalSession, prefix: string) {
+        const allowed: string[] = [];
+        let denied = 0;
+        for (let i = 0; i <= authFailurePolicy.global / 2; i++) {
+          try { allowed.push(await db.transaction(query => reservePrivyAttempt(query, prefix + i))); }
+          catch (error) { if (!(error instanceof RateLimitError)) throw error; denied++; }
+        }
+        return { allowed, denied };
+      }
+      const [left, right] = await Promise.all([attempts(first, 'a-'), attempts(second, 'b-')]);
+      expect(left.allowed.length + right.allowed.length).toBe(authFailurePolicy.global);
+      expect(left.denied + right.denied).toBe(2);
+      await second.transaction(query => settlePrivyAttempt(query, (left.allowed[0] ?? right.allowed[0])!, 'unavailable'));
+      await expect(first.transaction(query => reservePrivyAttempt(query, 'new-client'))).rejects.toBeInstanceOf(RateLimitError);
+    } finally { await clear(); vi.unstubAllEnvs(); }
+  });
+
+  it('rejects a Privy proof that expires while a second connection holds the audit lock', async () => {
+    const app = 'cmtestprivyapp00000000001';
+    const owner = { userId: 'did:privy:owner0000000001', linkedAt: 1_800_000_000_000 };
+    const key = await generateKeyPair('ES256');
+    const issuedAt = Date.now();
+    const proof = await new SignJWT({ sid: 'test-privy-session' }).setProtectedHeader({ alg: 'ES256' }).setIssuer('privy.io')
+      .setAudience(app).setSubject(owner.userId).setIssuedAt().setExpirationTime(Math.floor(issuedAt / 1000) + 5).sign(key.privateKey);
+    const settings = `"${schema}".settings`;
+    const audit = `"${schema}".audit_log`;
+    const sessions = () => a(`SELECT token_hash FROM "${schema}".sessions ORDER BY token_hash`);
+    const before = await sessions();
+    const holder = (await a('SELECT pg_backend_pid() AS pid'))[0].pid;
+    const waiter = (await b('SELECT pg_backend_pid() AS pid'))[0].pid;
+    let holding = false;
+    let auditAcquired = false;
+    let reportLockRequest!: () => void;
+    const lockRequested = new Promise<void>(resolve => { reportLockRequest = resolve; });
+    const observed: PgQuery = async (sql, params) => {
+      if (sql.includes('clock_timestamp()') && auditAcquired) return [{ now: String(issuedAt + 8_000) }];
+      const result = b(sql, params);
+      if (sql.startsWith('LOCK TABLE audit_log')) {
+        reportLockRequest();
+        await result;
+        auditAcquired = true;
+      }
+      return result;
+    };
+    vi.stubEnv('MIA_PRIVY_APP_ID', app);
+    _setPrivyKeyForTests({ keys: [await exportJWK(key.publicKey)] });
+    try {
+      await a(`INSERT INTO ${settings}(key,value,updated_at) VALUES('privy_link',$1,$2)`, [JSON.stringify(owner), owner.linkedAt]);
+      await a('BEGIN'); holding = true;
+      await a(`LOCK TABLE ${audit} IN SHARE ROW EXCLUSIVE MODE`);
+      const racing = new PostgresPrivySessions(new PostgresRehearsalSession(observed, schema));
+      const signIn = racing.signIn(proof, 'fixture-audit-wait').catch((error: unknown) => error);
+      try {
+        await Promise.race([lockRequested, signIn.then(() => { throw new Error('Sign-in did not reach the audit lock'); })]);
+        await vi.waitFor(async () => {
+          expect(await a('SELECT $1::int = ANY(pg_blocking_pids($2::int)) AS waiting', [holder, waiter]))
+            .toEqual([{ waiting: true }]);
+        });
+      } finally {
+        await a('ROLLBACK'); holding = false;
+        expect(await signIn).toMatchObject({ statusCode: 401, message: expect.stringContaining('expired') });
+      }
+      expect(await sessions()).toEqual(before);
+      const events = await a(`SELECT * FROM ${audit} ORDER BY id`);
+      expect(events.at(-1)).toMatchObject({ actor: 'anonymous', action: 'auth.login.failed' });
+      expect(verifyAuditChain(events).ok).toBe(true);
+    } finally {
+      if (holding) await a('ROLLBACK');
+      await a(`DELETE FROM ${settings} WHERE key IN ('privy_link','privy_auth_throttle_v1')`);
       _setPrivyKeyForTests(null);
       vi.unstubAllEnvs();
     }

@@ -8,6 +8,7 @@ import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js
 import { fromUnits } from '../src/portfolio/money.js';
 import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
+import { intelligenceEvaluation } from '../src/ditas/evaluation.js';
 import { all, get, run, J, closeDb } from '../src/db/db.js';
 import { migrate, SCHEMA_VERSION } from '../src/db/migrations.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -120,13 +121,16 @@ describe('closed-trade learning linker', () => {
     expect(tradeOutcomes()[0].payload.settlement.issues).toContain('LEDGER_SELL_MISMATCH');
   });
 
-  it('detects a record altered after linking', () => {
+  it('detects a record altered after linking', async () => {
     const { positionId } = closedTrade(id, last);
-    linkClosedTrades();
+    linkClosedTrades(Date.now() + 1);
+    const performance = async () => (await intelligenceEvaluation()).areas.find((area) => area.area === 'PERFORMANCE');
+    expect(await performance()).toMatchObject({ sample: 1 });
     run('DROP TRIGGER ditas_trade_outcomes_no_update');
     run('UPDATE ditas_trade_outcomes SET net_pnl=net_pnl+100 WHERE position_id=?', positionId);
     expect(verifyTradeOutcomes()).toEqual({ ok: false, checked: 1, tampered: [positionId] });
     expect(strategyOutcomeSummary()).toMatchObject({ strategies: [], excludedUntrustedRecords: 1 });
+    expect(await performance()).toMatchObject({ sample: 0, status: 'NEEDS_EVIDENCE', metrics: null });
   });
 
   it('writes nothing without the engine lease', () => {
