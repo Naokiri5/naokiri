@@ -1,5 +1,5 @@
-// ADR-INFRA-001: the canonical Vercel project builds and serves the interface, with a preview-only wallet gateway
-// and a fail-closed API gate for the rest of the runtime. Offline checks only; no network or deployment.
+// The canonical Vercel project builds and serves the interface and proxies /api/* to the always-on engine host
+// (owner decision 2026-12-11). Offline checks only; no network or deployment.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -39,23 +39,18 @@ test('ignored builds use only the verified documentation-only preview helper', (
   assert.match(config.ignoreCommand, /exit 1/);
 });
 
-test('only the eight exact identity routes precede the API fallback', () => {
-  const identity = config.rewrites.slice(0, 8);
-  const [api, spa, ...rest] = config.rewrites.slice(8);
-  assert.deepEqual(identity,
-    ['/api/auth/state', '/api/auth/privy/config', '/api/auth/privy/login', '/api/auth/logout', '/api/auth/health',
-      '/api/auth/sessions/revoke-others', '/api/auth/mfa/enroll', '/api/auth/mfa/verify']
-      .map(source => ({ source, destination: '/api/auth-gateway' })));
-  assert.deepEqual(api, { source: '/api/:path*', destination: '/api/runtime-gate' });
+test('every API path is proxied to the always-on engine host, then the SPA fallback', () => {
+  // Owner decision 2026-12-11: the engine runs as one always-on process on Fly.io; Vercel serves the UI and
+  // proxies /api/* (sign-in included) so the browser stays same-origin with https://www.miaai.trade.
+  const [api, spa, ...rest] = config.rewrites;
+  assert.deepEqual(api, { source: '/api/:path*', destination: 'https://miaai-engine.fly.dev/api/:path*' });
   assert.equal(spa.destination, '/index.html');
   assert.equal(rest.length, 0);
   const spaPattern = new RegExp(`^${spa.source}$`);
-  for (const path of ['/', '/autopilot', '/smart-portfolio', '/joe']) assert.ok(spaPattern.test(path), path);
+  for (const path of ['/', '/app', '/autopilot', '/smart-portfolio', '/joe']) assert.ok(spaPattern.test(path), path);
   for (const path of ['/api/stream', '/api/auth/session', '/api/session/paper-spot/run', '/assets/old-hash.js']) assert.ok(!spaPattern.test(path), path);
-  // `/api` alone is safe only because the API rewrite is first and `:path*` accepts zero segments (queries are ignored).
   const apiPattern = /^\/api(?:\/.*)?$/;
   for (const path of ['/api', '/api/', '/api/a/b']) assert.ok(apiPattern.test(path), path);
-  assert.equal(config.rewrites.indexOf(api), 8);
   const apiHeaders = config.headers.find((entry) => entry.source === '/api/(.*)').headers;
   assert.ok(apiHeaders.some(({ key, value }) => key === 'Cache-Control' && /no-store/.test(value)));
 });

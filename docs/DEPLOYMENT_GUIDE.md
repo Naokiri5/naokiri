@@ -9,6 +9,18 @@
 - Set `MIA_PUBLIC_ORIGIN` to the canonical HTTPS origin when a proxy rewrites the request's Host. Serve the UI and API on that origin and redirect alternate hostnames at the edge. Browser API requests with a foreign origin are refused. The app derives browser authority from this configuration or the request's Host and TLS settings. Origin-absent health and command-line requests still use the existing route access rules.
 - Secrets only via environment variables (`.env.example`). They never reach the browser, logs (redacted), or LLM prompts.
 
+## Always-on engine host (owner decision 2026-12-11)
+
+The owner chose a small always-on server for the BrainOS engine so that `https://www.miaai.trade` works while the
+Vercel-native runtime below is unfinished. This overrides the Vercel-only part of ADR-INFRA-001 for the backend only;
+Vercel still serves the interface and Railway remains retired.
+
+- Host: Fly.io app `miaai-engine` (`fly.toml`, `Dockerfile`), exactly one machine, SQLite on the `mia_data` volume at `/data`.
+- `web/vercel.json` proxies every `/api/*` request (sign-in included) to `https://miaai-engine.fly.dev`, so the browser
+  stays same-origin and the engine checks `MIA_PUBLIC_ORIGIN=https://www.miaai.trade`.
+- Privy sign-in runs in the engine with the public app id; set the owner with `fly secrets set MIA_PRIVY_OWNER_ID=...`.
+- PAPER only; LIVE stays locked. Back up `/data` before any machine or volume change.
+
 ## Operation One: Vercel target, cutover blocked (ADR-INFRA-001)
 
 Owner directive (2026-11-29): consolidate toward one Vercel production project and one public origin,

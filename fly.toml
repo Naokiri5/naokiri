@@ -9,6 +9,11 @@ primary_region = "iad"
 [env]
   MIA_PUBLIC_ORIGIN = "https://www.miaai.trade"
   MIA_SECURE_COOKIE = "1"
+  # Public Privy identifiers (not secrets). The token key comes from the app's public JWKS.
+  MIA_AUTH_MODE = "privy"
+  MIA_PRIVY_APP_ID = "cmwns1pns00iy0gjpy520hbpj"
+  MIA_PRIVY_LOGIN_METHODS = "wallet,email,google"
+  # MIA_PRIVY_OWNER_ID is set with `fly secrets set` (the owner's Privy user id).
 
 [mounts]
   source = "mia_data"

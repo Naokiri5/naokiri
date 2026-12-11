@@ -7,40 +7,8 @@
   "ignoreCommand": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 1; [ -n \"$root\" ] && [ -f \"$root/scripts/vercel-ignore-build.sh\" ] || exit 1; exec sh \"$root/scripts/vercel-ignore-build.sh\"'",
   "rewrites": [
     {
-      "source": "/api/auth/state",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/privy/config",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/privy/login",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/logout",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/health",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/sessions/revoke-others",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/mfa/enroll",
-      "destination": "/api/auth-gateway"
-    },
-    {
-      "source": "/api/auth/mfa/verify",
-      "destination": "/api/auth-gateway"
-    },
-    {
       "source": "/api/:path*",
-      "destination": "/api/runtime-gate"
+      "destination": "https://miaai-engine.fly.dev/api/:path*"
     },
     {
       "source": "/((?!api/|assets/).*)",
