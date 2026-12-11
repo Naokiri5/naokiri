@@ -44,6 +44,38 @@ function parseIncident(raw: Record<string, unknown> | undefined): Incident | nul
 
 export interface ReportResult { id: string; alert: boolean; at: number }
 
+/** Lock the active (OPEN or RECOVERED) incident row for a position, under the caller's engine fence. */
+export async function lockActiveIncident(query: PgQuery, positionId: string): Promise<Incident | null> {
+  return parseIncident((await query(`SELECT ${PROJECTION} FROM protection_incidents i
+    WHERE i.position_id=$1 AND i.status IN ('OPEN','RECOVERED') FOR UPDATE`, [positionId]))[0]);
+}
+
+/**
+ * Open or refresh the incident inside the caller's fenced transaction, given the active row the caller locked.
+ * Shared by the standalone latch and the protected exit (exec/postgresProtectedExit.ts), so both apply the same rules.
+ */
+export async function reportIncidentUnit(query: PgQuery, active: Incident | null, position: { id: string; instrument: string },
+  reason: string, now: number): Promise<ReportResult> {
+  const plan = planReport(active, now);
+  if (plan.kind === 'open') {
+    const id = uid('inc');
+    await query(`INSERT INTO protection_incidents(id,position_id,instrument,status,reason,opened_at,last_seen_at,last_notified_at,occurrences)
+      VALUES($1,$2,$3,'OPEN',$4,$5,$5,$5,1)`, [id, position.id, position.instrument, incidentReason(reason), now]);
+    return { id, alert: true, at: now };
+  }
+  const rows = await query(`UPDATE protection_incidents SET status='OPEN',reason=$1,last_seen_at=$2,occurrences=occurrences+1,
+    recovered_at=NULL,last_notified_at=$3 WHERE id=$4 AND status IN ('OPEN','RECOVERED') RETURNING id`,
+  [incidentReason(reason), now, plan.lastNotifiedAt, plan.id]);
+  if (rows.length !== 1) throw new Error('PROTECTION_INCIDENT_CONFLICT');
+  return { id: plan.id, alert: plan.alert, at: now };
+}
+
+/** OPEN -> RECOVERED inside the caller's fenced transaction. Returns whether a row changed. */
+export async function recoverIncidentUnit(query: PgQuery, positionId: string, now: number): Promise<boolean> {
+  return (await query(`UPDATE protection_incidents SET status='RECOVERED',recovered_at=$1
+    WHERE position_id=$2 AND status='OPEN' RETURNING id`, [now, positionId])).length > 0;
+}
+
 export class PostgresProtectionIncidents {
   constructor(private readonly session: PostgresRehearsalSession) {}
 
@@ -59,29 +91,13 @@ export class PostgresProtectionIncidents {
 
   /** Record (or refresh) the incident for a position that cannot currently be protected. Idempotent per position. */
   async report(fence: LeaseFence, position: { id: string; instrument: string }, reason: string): Promise<ReportResult> {
-    return this.fenced(fence, async (query, now) => {
-      const active = parseIncident((await query(`SELECT ${PROJECTION} FROM protection_incidents i
-        WHERE i.position_id=$1 AND i.status IN ('OPEN','RECOVERED') FOR UPDATE`, [position.id]))[0]);
-      const plan = planReport(active, now);
-      if (plan.kind === 'open') {
-        const id = uid('inc');
-        await query(`INSERT INTO protection_incidents(id,position_id,instrument,status,reason,opened_at,last_seen_at,last_notified_at,occurrences)
-          VALUES($1,$2,$3,'OPEN',$4,$5,$5,$5,1)`, [id, position.id, position.instrument, incidentReason(reason), now]);
-        return { id, alert: true, at: now };
-      }
-      const rows = await query(`UPDATE protection_incidents SET status='OPEN',reason=$1,last_seen_at=$2,occurrences=occurrences+1,
-        recovered_at=NULL,last_notified_at=$3 WHERE id=$4 AND status IN ('OPEN','RECOVERED') RETURNING id`,
-      [incidentReason(reason), now, plan.lastNotifiedAt, plan.id]);
-      if (rows.length !== 1) throw new Error('PROTECTION_INCIDENT_CONFLICT');
-      return { id: plan.id, alert: plan.alert, at: now };
-    });
+    return this.fenced(fence, async (query, now) =>
+      reportIncidentUnit(query, await lockActiveIncident(query, position.id), position, reason, now));
   }
 
   /** Executable data is back: OPEN -> RECOVERED. Returns whether a row changed. */
   async markRecovered(fence: LeaseFence, positionId: string): Promise<boolean> {
-    return this.fenced(fence, async (query, now) =>
-      (await query(`UPDATE protection_incidents SET status='RECOVERED',recovered_at=$1
-        WHERE position_id=$2 AND status='OPEN' RETURNING id`, [now, positionId])).length > 0);
+    return this.fenced(fence, async (query, now) => recoverIncidentUnit(query, positionId, now));
   }
 
   /** Positions that closed cannot stay unprotected. Returns the number of recovered incidents. */
