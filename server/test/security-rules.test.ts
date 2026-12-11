@@ -18,7 +18,7 @@ const WEB = fileURLToPath(new URL('../../web/src/', import.meta.url));
 
 /** Functions that place, change or settle orders, move money, or change risk, policy, strategy or mode authority. */
 const MUTATORS = ['submitEntry', 'submitPaperBundle', 'executeExit', 'closePosition', 'closeAllPositions', 'emergencyStop', 'queueForApproval',
-  'decideApproval', 'cancelPendingEntries', 'ledger', 'appendLedgerEntry', 'changePaperAllocation', 'PostgresPaperAllocation', 'acceptPolicy', 'setStrategyStatus', 'updateControl', 'monitorPositions'];
+  'decideApproval', 'cancelPendingEntries', 'ledger', 'appendLedgerEntry', 'changePaperAllocation', 'PostgresPaperAllocation', 'acceptPolicy', 'setStrategyStatus', 'updateControl', 'monitorPositions', 'pauseNewOrders'];
 const SIGNERS = ['Keypair', 'signTransaction', 'signAllTransactions', 'sendTransaction', 'sendRawTransaction', 'signMessage', 'signTypedData', 'mnemonicToSeed', 'fromSecretKey'];
 const SIGNING_PACKAGES = ['@solana/web3.js', 'ethers', 'viem', 'web3', 'tweetnacl', 'bip39', '@privy-io/server-auth', '@privy-io/node'];
 
@@ -32,10 +32,10 @@ export const RULES = {
     ...SIGNERS.filter((n) => f.identifiers.has(n)).map((n) => `${f.file} references ${n}`),
     ...f.imports.filter((i) => SIGNING_PACKAGES.some((p) => i === p || i.startsWith(p + '/'))).map((i) => `${f.file} imports ${i}`),
   ]),
-  /** MIA-SEC-002: Trader Joe reads evidence. Only the standalone owner command can pause entries. */
+  /** MIA-SEC-002: Trader Joe only reads evidence. */
   'MIA-SEC-002': (t: Tree) => under(t, 'joe/').flatMap((f) => [
     ...importsOf(f, MUTATORS),
-    ...[...(f.importedNames.get('exec/oms.ts') ?? [])].filter((n) => !['listPositions', 'pauseNewOrders'].includes(n)).map((n) => `${f.file} imports ${n} from exec/oms.ts`),
+    ...[...(f.importedNames.get('exec/oms.ts') ?? [])].filter((n) => n !== 'listPositions').map((n) => `${f.file} imports ${n} from exec/oms.ts`),
   ]),
   /** MIA-SEC-003 / 005: every entry goes through one path: the gated bot lane or the OMS owner-approval path. */
   'MIA-SEC-003': (t: Tree) => [...t.values()].filter(f => !['bot/bot.ts', 'exec/oms.ts'].includes(f.file))
@@ -119,6 +119,7 @@ describe('each rule catches a deliberate violation', () => {
   it.each([
     ['MIA-SEC-001', { 'exec/venue.ts': "import { Keypair } from '@solana/web3.js';\nexport const k = Keypair.generate();" }],
     ['MIA-SEC-002', { 'joe/joe.ts': "import { submitEntry } from '../exec/oms.js';\nexport const x = submitEntry;", 'exec/oms.ts': 'export function submitEntry() {}' }],
+    ['MIA-SEC-002', { 'joe/joe.ts': "import { pauseNewOrders } from '../exec/oms.js';", 'exec/oms.ts': 'export function pauseNewOrders() {}' }],
     ['MIA-SEC-003', { 'choice/fast.ts': "import { submitEntry } from '../exec/oms.js';\nsubmitEntry();", 'exec/oms.ts': 'export function submitEntry() {}' }],
     ['MIA-SEC-003', { 'choice/bundle.ts': "import { submitPaperBundle } from '../exec/oms.js';\nsubmitPaperBundle();", 'exec/oms.ts': 'export function submitPaperBundle() {}' }],
     ['MIA-SEC-013', { 'joe/fixture.ts': 'const query = `DELETE FROM paper_bundle_legs WHERE bundle_id=?`; export { query };' }],

@@ -18,6 +18,8 @@ import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
 import { ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
 import { PostgresPaperAllocation } from '../src/portfolio/postgresAllocation.js';
+import { finalizePaperAllocation } from '../src/portfolio/allocation.js';
+import { ALLOCATION_CANCEL_ACTION } from '../src/portfolio/allocationContract.js';
 import { verifyAuditChain } from '../src/core/audit.js';
 import { parseDecimal, formatDecimal, toUnits } from '../src/portfolio/money.js';
 import { PostgresEntrySettlement, PostgresExitSettlement, type PostgresExitRequest } from '../src/exec/postgresSettlement.js';
@@ -182,6 +184,61 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(await new PostgresPaperReconciliation(reader).check()).toMatchObject({ ok:true, ledger:{ cash:44.45 } });
 
   });
+
+  it('preserves an imported PAPER allocation cancellation across independent connections', async () => {
+    const target = 'mia_rehearsal_cancel_' + randomUUID().replace(/-/g, '').slice(0, 20);
+    const dir = mkdtempSync(join(tmpdir(), 'mia-pg-allocation-cancel-'));
+    const requestId = 'a0000000-0000-4000-8000-000000000013';
+    const newRequestId = 'a0000000-0000-4000-8000-000000000014';
+    try {
+      freshDb(false);
+      ledger(PAPER_ACCOUNT, 'DEPOSIT', 123.45, 'synthetic-cancellation-fixture');
+      expect(finalizePaperAllocation(requestId.toUpperCase())).toEqual({ status: 'CANCELLED', requestId });
+      const key = Buffer.alloc(32, 51), evidence = Buffer.alloc(32, 52);
+      const backup = createBackup({ dir, key, nowTs: 1_800_000_000_000 });
+      const stage = join(dir, 'stage');
+      stageBackupRestore(join(dir, backup.file), stage, key, evidence);
+      expect(await importPostgresSnapshot(stage, target, a)).toMatchObject({
+        destinationVerified: true, persisted: true, runtimeActivated: false,
+      });
+
+      const sessionA = new PostgresRehearsalSession(a, target);
+      const ownerA = new PostgresPaperAllocation(sessionA);
+      const ownerB = new PostgresPaperAllocation(new PostgresRehearsalSession(b, target));
+      const readState = () => sessionA.readSnapshot(async query => ({
+        cash: (await query('SELECT SUM(amount_units)::text AS value FROM ledger_entries WHERE account=$1', [PAPER_ACCOUNT]))[0].value,
+        ledger: await query('SELECT * FROM ledger_entries ORDER BY id'),
+        audit: await query('SELECT * FROM audit_log ORDER BY id'),
+      }));
+      const before = await readState();
+      expect(before.cash).toBe('12345000000');
+      expect(before.audit).toMatchObject([{ actor: 'owner', action: ALLOCATION_CANCEL_ACTION, detail: JSON.stringify({ requestId }) }]);
+      const cancelled = await Promise.allSettled([
+        ownerA.change({ direction: 'DEPOSIT', amount: 25, requestId }),
+        ownerB.change({ direction: 'WITHDRAW', amount: 1, requestId: requestId.toUpperCase() }),
+      ]);
+      expect(cancelled).toEqual(Array.from({ length: 2 }, () => ({ status: 'rejected', reason: expect.objectContaining({
+        statusCode: 409, message: 'This PAPER allocation request was cancelled',
+      }) })));
+      expect(await readState()).toEqual(before);
+
+      const next = { direction: 'DEPOSIT' as const, amount: 25, requestId: newRequestId };
+      const receipt = await ownerB.change(next);
+      expect(receipt).toEqual({ ledgerId: `allocation_${newRequestId}`, replayed: false });
+      expect(await ownerA.change(next)).toEqual({ ...receipt, replayed: true });
+      const after = await readState();
+      expect(after.cash).toBe('14845000000');
+      expect(after.ledger).toHaveLength(before.ledger.length + 1);
+      expect(after.audit).toHaveLength(before.audit.length + 1);
+      expect(after.audit[0]).toEqual(before.audit[0]);
+      expect(verifyAuditChain(after.audit).ok).toBe(true);
+      expect(await new PostgresPaperReconciliation(sessionA).check()).toMatchObject({ ok: true, ledger: { cash: 148.45 } });
+    } finally {
+      try { await a(`DROP SCHEMA IF EXISTS "${target}" CASCADE`); }
+      finally { closeDb(); rmSync(dir, { recursive: true, force: true }); }
+    }
+  }, 60_000);
+
   it('serializes independent lease contenders and duplicate dispatch claims, then fences takeover', async () => {
     const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
     const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);

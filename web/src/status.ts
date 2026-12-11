@@ -119,7 +119,7 @@ export function deriveStatus({ shell: raw, requestedAt, error, streamConnected, 
   else if (!dataFresh) risk(nums, 'unknown', 'Marks are based on stale or missing market data, so open risk and drawdown cannot be confirmed.');
   else if (a.consecutiveLosses >= lim.maxConsecutiveLosses) risk(`LOSS STREAK · ${a.consecutiveLosses}`, 'warn', `${a.consecutiveLosses} consecutive losses (limit ${lim.maxConsecutiveLosses}): the risk gate applies a cooldown, then requires review.`);
   else if (c.pausedNewOrders || a.drawdownPct >= lim.drawdownWarnPct || a.openRiskPct >= lim.maxOpenRiskPct)
-    risk(nums, 'warn', c.pausedNewOrders ? 'New orders paused by the owner or Trader Joe.' : `Near a limit: drawdown warn ${lim.drawdownWarnPct}%, max open risk ${lim.maxOpenRiskPct}%.`);
+    risk(nums, 'warn', c.pausedNewOrders ? 'New orders are paused.' : `Near a limit: drawdown warn ${lim.drawdownWarnPct}%, max open risk ${lim.maxOpenRiskPct}%.`);
   else risk(nums, 'ok', `Account-wide limits not reached (max open risk ${lim.maxOpenRiskPct}%, drawdown halt ${lim.drawdownHaltPct}%). Each new entry is still checked by the risk gate.`);
 
   if (stale) segs.push({ id: 'link', label: 'Link', value: `LOST · ${confirmed}`, tone: 'bad', detail: `No status response for ${confirmed}${error ? ` (${error})` : ''}. Click to retry.`, to: null });
