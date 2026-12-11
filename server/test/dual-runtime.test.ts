@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { FuturesMarketTruthWindow } from '../src/providers/binanceFuturesMarketTruth.js';
+import { telemetry } from '../src/core/telemetry.js';
 import { market } from '../src/market/store.js';
 import type { DexPair } from '../src/providers/dexscreener.js';
 import {
@@ -252,6 +253,31 @@ describe('running dual-intelligence background research', () => {
     expect(FUTURES_RESEARCH_SYMBOLS).toContain(next.deep.symbol);
   });
 
+  it('invalidates the existing health stream once, after each committed DEEP refresh, without carrying trading evidence', async () => {
+    const poll = 5 * 60_000;
+    const received: { payload: unknown; symbol: FuturesResearchSymbol | null; error: string | null }[] = [];
+    const stop = telemetry.subscribe(event => {
+      if (event.topic !== 'health' || typeof event.payload !== 'object' || event.payload === null ||
+          !('type' in event.payload) || event.payload.type !== 'deep-research-refresh') return;
+      const { deep } = dualResearchStatus(NOW);
+      received.push({ payload: event.payload, symbol: deep.symbol, error: deep.error });
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    try {
+      await runDualResearchPass(async symbol => snapshot(symbol), NOW);
+      expect(received).toEqual([{ payload: { type: 'deep-research-refresh', instrumentId: 'futures:binance-usdm:BTCUSDT', at: NOW },
+        symbol: 'BTCUSDT', error: null }]);
+      await runDualResearchPass(async symbol => snapshot(symbol), NOW + 60_000);
+      expect(received).toHaveLength(1);
+      vi.setSystemTime(NOW + poll);
+      await runDualResearchPass(async () => { throw new Error('PROVIDER_DOWN'); }, NOW + poll);
+      expect(received[1]).toEqual({ payload: { type: 'deep-research-refresh', instrumentId: 'futures:binance-usdm:ETHUSDT', at: NOW + poll },
+        symbol: 'ETHUSDT', error: 'PROVIDER_DOWN' });
+      expect(received).toHaveLength(2);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
   it('retains one result per contract and isolates a failed refresh from the other instruments', async () => {
     const poll = 5 * 60_000;
     const reader = vi.fn(async (symbol: FuturesResearchSymbol, cutoff = NOW) => snapshot(symbol, cutoff));
@@ -327,17 +353,25 @@ describe('running dual-intelligence background research', () => {
     let release!: (value: Snapshot) => void;
     let stillLeader = true;
     const reader = vi.fn((_symbol: FuturesResearchSymbol) => new Promise<Snapshot>((resolve) => { release = resolve; }));
-    const pending = runDualResearchPass(reader, at, () => stillLeader);
-    expect(reader).toHaveBeenCalledWith('ETHUSDT', at - 2000);
-    stillLeader = false;
-    release(snapshot('ETHUSDT', at - 2000));
-
-    const status = await pending;
-    expect(status.backgroundRunning).toBe(false);
-    expect(status.deep).toMatchObject({ symbol: 'BTCUSDT', successAt: NOW, stale: false });
-    expect(status.deepInstruments.find(({ symbol }) => symbol === 'ETHUSDT')).toMatchObject({
-      attemptAt: 0, successAt: 0, stale: true, result: null,
+    const updates = vi.fn();
+    const unsubscribe = telemetry.subscribe(event => {
+      if (event.topic === 'health' && typeof event.payload === 'object' && event.payload !== null &&
+          'type' in event.payload && event.payload.type === 'deep-research-refresh') updates(event.payload);
     });
+    try {
+      const pending = runDualResearchPass(reader, at, () => stillLeader);
+      expect(reader).toHaveBeenCalledWith('ETHUSDT', at - 2000);
+      stillLeader = false;
+      release(snapshot('ETHUSDT', at - 2000));
+
+      const status = await pending;
+      expect(status.backgroundRunning).toBe(false);
+      expect(status.deep).toMatchObject({ symbol: 'BTCUSDT', successAt: NOW, stale: false });
+      expect(status.deepInstruments.find(({ symbol }) => symbol === 'ETHUSDT')).toMatchObject({
+        attemptAt: 0, successAt: 0, stale: true, result: null,
+      });
+      expect(updates).not.toHaveBeenCalled();
+    } finally { unsubscribe(); }
   });
 });
 
