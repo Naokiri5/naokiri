@@ -108,6 +108,13 @@ stabilization-only); QCI capacity-quarantine fix; in-process bounded lane tick (
 explicit `attachBoundedRuntime`). Full local gate on `8adae56`: typecheck, build, server 1860 passed /
 14 skipped, web 89, three shuffled P0 runs, browser 76, infrastructure, secret scan, audit 0.
 
+**BRAINOS-SMC-V1 (Codex, stacked increment, 2026-12-05):** the owner supplied 17 PDF specifications and an
+illustrative six-stage HTML. See the [SMC traceability/disposition](BRAINOS_SPEC_TRACEABILITY.md#brainos-smc-v1--smart-money-concepts-research-integration).
+The package is scoped to existing DEEP background research and authenticated telemetry, not a second decision engine,
+OMS, worker, financial writer, database migration or promotion gate. F1/F2/R1/R2 remain Claude-owned. #156 and #157
+share research files: test-merge and preserve their ingress/forecast/protection guards at integration. SMC persistence,
+qualified execution, TESTNET funding and LIVE certification remain blocked on the existing prerequisites.
+
 **Working rules for both agents**
 - Never push to another agent's branch. Codex works on its own branches stacked on
   `naokiri/jolly-wozniak-8q7ial` and opens stacked draft PRs (as #145/#146 did). Claude integrates a

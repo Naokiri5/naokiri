@@ -157,8 +157,9 @@ describe('fenced PAPER soak observation writer', () => {
     stageBackupRestore(join(dir, backup.file), staged, key, evidence);
     return staged;
   }
-  function verifyStage(staged: string) {
-    return spawnSync(process.execPath, ['--import','tsx','server/src/qa/verify-paper-soak.ts',staged,SHA,'1'],
+  function verifyStage(staged: string, smcResearch = false) {
+    return spawnSync(process.execPath, ['--import','tsx','server/src/qa/verify-paper-soak.ts',staged,SHA,'1',
+      ...(smcResearch ? ['--smc-research'] : [])],
       { cwd:REPO_ROOT, encoding:'utf8', env:{PATH:process.env.PATH, MIA_OFFLINE:'1', MIA_AUTH_MODE:'passphrase'}, timeout:15_000 });
   }
   // These are synthetic time fixtures in a real isolated SQLite database, not an actual 14-day run.
@@ -181,6 +182,14 @@ describe('fenced PAPER soak observation writer', () => {
       mandateMatched:true, paperControl:true, snapshotIntegrity:{ok:true}, evidenceAccepted:false});
     expect(readFileSync(join(staged, 'mia.db'))).toEqual(before);
     expect(samples()).toHaveLength(1);
+    const diagnostic = verifyStage(staged, true);
+    expect(diagnostic.status).toBe(result.status);
+    expect(diagnostic.stdout).toBe(result.stdout);
+    const diagnosticLine = diagnostic.stderr.split('\n').find(line => line.startsWith('{"schema":"mia.smc.research-soak.v1"'));
+    expect(diagnosticLine).toBeDefined();
+    expect(JSON.parse(diagnosticLine!)).toMatchObject({ baselineMarket: 'BINANCE_SPOT', qualification: 'NEEDS_EVIDENCE',
+      smcClosedTrades: null, performance: null, certified: false, liveAllowed: false });
+    expect(readFileSync(join(staged, 'mia.db'))).toEqual(before);
   });
   it('emits a bit-for-bit reproducible non-authorizing manifest from the same complete synthetic snapshot', () => {
     seedCompleteFixture();
@@ -190,6 +199,13 @@ describe('fenced PAPER soak observation writer', () => {
     expect(first.status).toBe(0);
     expect(second.status).toBe(0);
     expect(first.stdout).toBe(second.stdout);
+    const research = verifyStage(staged, true);
+    expect(research.status).toBe(first.status);
+    expect(research.stdout).toBe(first.stdout);
+    const researchLine = research.stderr.split('\n').find(line => line.startsWith('{"schema":"mia.smc.research-soak.v1"'));
+    expect(researchLine).toBeDefined();
+    expect(JSON.parse(researchLine!)).toMatchObject({ canonicalPaperSoak: { sampledWindowComplete: true, certified: false },
+      qualification: 'NEEDS_EVIDENCE', smcObservation: null, certified: false, liveAllowed: false });
     const { manifestSha256, ...body } = JSON.parse(first.stdout);
     expect(manifestSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(manifestSha256).toBe(payloadHash(body));

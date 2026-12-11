@@ -59,17 +59,23 @@ function deepReading(symbol: FuturesResearchSymbol | null): DeepReading {
 
 function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol, now: number) {
   const reading = deepReading(symbol);
-  const { result, successAt } = reading;
-  const stale = !result || !successAt || now < successAt || now < result.asOf
-    || now - result.asOf > DEEP_RESEARCH_MAX_AGE_MS
-    || (result.plan !== null && now >= result.plan.expiresAt);
+  const { result: cached, successAt } = reading;
+  const stale = !cached || !successAt || now < successAt || now < cached.asOf
+    || now - cached.asOf > DEEP_RESEARCH_MAX_AGE_MS
+    || (cached.plan !== null && now >= cached.plan.expiresAt);
   const sample = reading.marketTruth;
   // A previous stream sample is never a current book, including after a restart
   // or on a read while the next research pass is running.
   const marketTruth = sample?.status === 'OBSERVED' && (now < sample.observedAt || now >= sample.expiresAt)
     ? { ...sample, status: 'STALE' as const, reason: 'SAMPLE_EXPIRED', evidence: null } : sample;
   const orderFlow = symbol === null ? null : projectOrderFlowEvidence(symbol, sample, now);
-  if (!result) return { ...reading, symbol, stale, marketTruth, orderFlow };
+  if (!cached) return { ...reading, symbol, stale, marketTruth, orderFlow };
+  // SMC evidence is tied to the closed 15m bar, not the polling clock or
+  // the longer DEEP runtime freshness window. Do not re-time it on reads.
+  const smc = cached.smcEvidence;
+  const smcEvidence = !stale && Number.isSafeInteger(now) && smc &&
+    (smc.expiresAt === null ? smc.status === 'INVALID' : now < smc.expiresAt) ? smc : null;
+  const result = { ...cached, smcEvidence };
   const freshContext = <T extends { localAt: number }>(item: T | null) =>
     item && item.localAt <= now && now - item.localAt <= FUTURES_CONTEXT_MAX_AGE_MS ? item : null;
   const directionForecasts = Object.fromEntries(Object.entries(result.directionForecasts)
