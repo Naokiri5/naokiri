@@ -28,6 +28,9 @@ export interface PostgresProtectedExitResult {
  * Lock order: engine fence -> position -> incident -> ledger -> audit, compatible with the standalone latch
  * (fence -> incident) and owner acknowledgement (incident -> audit). The incident uses the database clock. Alerts are
  * returned, not sent: no network I/O inside a transaction; durable delivery stays F6.06.
+ * An exit that throws (unverified request clock or exit policy, lost lease, database fault) rolls back whole, incident
+ * included: the caller must then record the incident through the standalone fenced latch, as oms.ts executeExit does.
+ * A sub-lot slice sells nothing and leaves the incident unchanged.
  */
 export class PostgresProtectedExit {
   constructor(private readonly session: PostgresRehearsalSession) {}

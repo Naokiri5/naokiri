@@ -188,11 +188,12 @@ describe('PAPER bundles: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const reduction = { maxCost: fromUnits(Math.floor(capitalUnits / 2)), maxLoss: fromUnits(Math.floor(riskUnits / 2)) };
     return {
       fence, at: now, plan,
-      riskBudget: { riskBudget: sizing.riskBudget, remainingOpenRisk: sizing.remainingOpenRisk },
+      riskBudget: { riskBudget: sizing.riskBudget, remainingOpenRisk: sizing.remainingOpenRisk, decisionId: decisions[0].id,
+        policyVersion: gate(decisions[0], now).policyVersion!, evaluatedAt: now },
       legs: decisions.map(report => ({
         authorization: authorizationFor(report, gate(report, now, reduction), now),
         admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
-        priceEntry: bookPrice(report), exitDepthVerified: exitDepth(report),
+        priceEntry: bookPrice(report), exitDepthVerified: exitDepth(report), quoteFresh: () => true,
         lastCandleAt: market.deep.get(report.instrumentId)?.engines['1h'].last?.t,
       })),
       ...overrides,
@@ -274,7 +275,17 @@ describe('PAPER bundles: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const unreduced = decisions.map(report => authorizationFor(report, gate(report, now), now));
     expect(await settle({ ...base, plan: { ...plan, capitalUnits: toUnits(300) },
       legs: base.legs.map((leg, i) => ({ ...leg, authorization: unreduced[i] })) })).toEqual({ ok: false, reason: 'BUNDLE_ALLOCATION_EXCEEDED' });
-    expect(await settle({ ...base, riskBudget: { riskBudget: 0, remainingOpenRisk: 1 } })).toEqual({ ok: false, reason: 'BUNDLE_RISK_BUDGET_UNAVAILABLE' });
+    for (const riskBudget of [{ ...base.riskBudget, riskBudget: 0 }, { ...base.riskBudget, decisionId: plan.decisionIds[1] },
+      { ...base.riskBudget, policyVersion: base.riskBudget.policyVersion + 1 }, { ...base.riskBudget, evaluatedAt: now - 10 * 60_000 },
+      { ...base.riskBudget, evaluatedAt: now + 60_000 }])
+      expect(await settle({ ...base, riskBudget })).toEqual({ ok: false, reason: 'BUNDLE_RISK_BUDGET_UNAVAILABLE' });
+    // A stale ticker at commit refuses the bundle even when every book is fresh (oms.ts quoteAgeOk).
+    expect(await settle({ ...base, legs: [base.legs[0], { ...base.legs[1], quoteFresh: () => false }] }))
+      .toEqual({ ok: false, reason: 'BUNDLE_MARKET_EXPIRED_BEFORE_COMMIT' });
+    // The scope is judged from the stored decision: a caller cannot relabel a non-Binance-spot decision.
+    await query(`UPDATE decisions SET report=jsonb_set(report::jsonb, '{venue}', '"binance-usdm"')::text WHERE id=$1`, [plan.decisionIds[1]]);
+    expect(await settle(base)).toEqual({ ok: false, reason: 'BUNDLE_DECISION_INVALID_OR_EXPIRED' });
+    await query(`UPDATE decisions SET report=jsonb_set(report::jsonb, '{venue}', '"binance"')::text WHERE id=$1`, [plan.decisionIds[1]]);
     await query(`UPDATE settings SET value=jsonb_set(value::jsonb, '{mode}', '"APPROVAL"')::text WHERE key='control'`);
     expect(await settle(base)).toEqual({ ok: false, reason: 'BUNDLE_PAPER_AUTHORITY_REQUIRED' });
     expect(await pgFinancialRows()).toEqual(before);

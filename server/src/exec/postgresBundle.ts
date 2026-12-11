@@ -24,6 +24,8 @@ export interface PostgresBundleLeg extends Omit<PostgresEntryRequest, 'fence' | 
   lastCandleAt: number | undefined;
   /** Pure, synchronous: the full quantity has fresh executable sell depth at `nowTs` (database clock). */
   exitDepthVerified: (qty: number, nowTs: number) => boolean;
+  /** Pure, synchronous: the instrument's executable quote is still fresh at `nowTs` (oms.ts quoteAgeOk at commit). */
+  quoteFresh: (nowTs: number) => boolean;
 }
 
 export interface PostgresBundleRequest {
@@ -37,11 +39,18 @@ export interface PostgresBundleRequest {
    * The canonical gate's per-trade risk budget and remaining open-risk headroom for the first leg (oms.ts derives the
    * same from evaluateRisk). One bundle may never multiply the per-trade budget by its number of legs.
    */
-  riskBudget: { riskBudget: number; remainingOpenRisk: number };
+  riskBudget: {
+    riskBudget: number; remainingOpenRisk: number;
+    /** Bound to the first leg's decision, the policy version it was evaluated under and when, like an authorization. */
+    decisionId: string; policyVersion: number; evaluatedAt: number;
+  };
 }
 export type PostgresBundleResult = { ok: true; replayed: boolean; receipt: PaperBundleReceipt } | { ok: false; reason: string };
 
 class BundleDenied extends Error {}
+/** Pure form of classifyEntryScope's BINANCE_SPOT rule on the stored decision (no in-memory instrument registry). */
+const binanceSpotDecision = (r: DecisionReport) =>
+  r.market === 'crypto' && r.venue === 'binance' && /^crypto:binance:[A-Z0-9]+$/.test(r.instrumentId);
 const integer = (value: unknown) => postgresInteger(String(value));
 
 /** The committed receipt, verified against the canonical order/position/fill/ledger rows, or null when absent. */
@@ -125,7 +134,8 @@ export class PostgresBundleSettlement {
       const [raw] = await query('SELECT report, decision, candidate_id, instrument, created_at::text AS created_at FROM decisions WHERE id=$1', [id]);
       const row = raw && { report: String(raw.report), decision: String(raw.decision), candidate_id: String(raw.candidate_id),
         instrument: String(raw.instrument), created_at: Number(raw.created_at) };
-      const report = bundleDecision(id, row, startedAt, () => leg.admission.scope);
+      // The scope comes from the stored decision itself; the caller's admission scope must agree with it.
+      const report = bundleDecision(id, row, startedAt, r => (leg.admission.scope === 'BINANCE_SPOT' && binanceSpotDecision(r) ? 'BINANCE_SPOT' : 'UNSUPPORTED'));
       if (!report) throw new BundleDenied('BUNDLE_DECISION_INVALID_OR_EXPIRED');
       if (bundleDecisionSuperseded(report, leg.lastCandleAt)) throw new BundleDenied('BUNDLE_DECISION_SUPERSEDED');
       reports.push(report);
@@ -134,8 +144,14 @@ export class PostgresBundleSettlement {
         new Set(reports.map(r => r.candidateId)).size !== reports.length)
       throw new BundleDenied('BUNDLE_DUPLICATE_INSTRUMENT_OR_CANDIDATE');
 
-    const { riskBudget, remainingOpenRisk } = request.riskBudget;
-    if (![riskBudget, remainingOpenRisk].every(x => Number.isFinite(x) && x > 0)) throw new BundleDenied('BUNDLE_RISK_BUDGET_UNAVAILABLE');
+    const { riskBudget, remainingOpenRisk, decisionId, policyVersion, evaluatedAt } = request.riskBudget;
+    const [policyRow] = await query('SELECT version::text AS version FROM risk_policy_versions ORDER BY version DESC LIMIT 1');
+    const currentPolicyVersion = policyRow ? integer(policyRow.version) : null;
+    // A stale, foreign or differently governed budget cannot widen the bundle's risk share.
+    if (![riskBudget, remainingOpenRisk].every(x => Number.isFinite(x) && x > 0) || decisionId !== plan.decisionIds[0] ||
+        policyVersion !== currentPolicyVersion || !Number.isSafeInteger(evaluatedAt) || evaluatedAt > startedAt ||
+        startedAt - evaluatedAt > QUALITY_LIMITS.maxExecQuoteAgeMs || request.legs.some(leg => leg.authorization.policyVersion !== policyVersion))
+      throw new BundleDenied('BUNDLE_RISK_BUDGET_UNAVAILABLE');
     const [balance] = await query(`SELECT s::text, missing::text, diverged::text FROM (SELECT ${LEDGER_BALANCE_PROJECTION}
       FROM ledger_entries WHERE account=$1) balance`, [PAPER_ACCOUNT]);
     if (!balance || integer(balance.missing) !== 0 || integer(balance.diverged) !== 0) throw new BundleDenied('CASH_UNITS_UNVERIFIED');
@@ -173,7 +189,7 @@ export class PostgresBundleSettlement {
     if (bundleExpiredAtCommit(plan, reports, startedAt, commitAt)) throw new BundleDenied('BUNDLE_EXPIRED_BEFORE_COMMIT');
     const mandate = locked ? completeMandate(locked) : null;
     if (!mandate || commitAt >= mandate.expires_at) throw new BundleDenied('SESSION_MANDATE_EXPIRED');
-    if (request.legs.some((leg, i) => leg.authorization.expiresAt <= commitAt ||
+    if (request.legs.some((leg, i) => leg.authorization.expiresAt <= commitAt || !leg.quoteFresh(commitAt) ||
         !(bookAt[i] + QUALITY_LIMITS.maxExecBookAgeMs >= commitAt)))
       throw new BundleDenied('BUNDLE_MARKET_EXPIRED_BEFORE_COMMIT');
 

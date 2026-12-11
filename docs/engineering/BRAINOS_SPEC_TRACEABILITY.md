@@ -563,6 +563,12 @@ share of the bundle's cost and risk budgets and needs full-size exit depth; any 
 no REJECTED order. The protected exit takes the incident row after the position and before the ledger and audit
 (fence, position, incident, ledger, audit), compatible with the standalone latch and owner acknowledgement.
 
+An independent trading-risk review (project subagent) found no blockers. Its three should-fix items are closed in
+this slice: the bundle scope is judged from the stored decision, the caller's risk budget is bound to the first
+decision, the current policy version and a bounded evaluation age, and a stale ticker at commit refuses the bundle as
+in SQLite. A protected exit that throws rolls back whole, so the caller records the incident through the standalone
+fenced latch, as `oms.ts executeExit` does.
+
 Open before the switch: the risk gate and admission evaluated on PostgreSQL state (the ports still take the incumbent
 gate's authorization), the shared account-row lock (F6.03), durable reservation, durable alert delivery (F6.06), a
 real PG16 two-connection race for bundles and protected exits in the exact-revision suite, the runtime wiring, a
