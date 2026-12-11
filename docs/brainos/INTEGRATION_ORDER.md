@@ -33,8 +33,9 @@ listed in the table. It ran locally; the integrated tree has not been pushed.
 | 6 | #169 (contains #157) | `codex/brainos-protection-only-dispatch` @ `02e303ea6` | 7 files | See R2 |
 | 7 | #160 | `codex/brainos-smc-integrated` @ `de79e1658` | 3 files + 1 type fix | See R3 |
 | 8 | #162 (contains #154, #155, #158) | `codex/mia-aegis-omega-automatic-defense` @ `7d1e2fb2b` | 5 files | See R4; run `npm ci` afterwards (Privy dependencies) |
-| — | #166 | `codex/atelier-v22-restoration` @ `44bcddfe6` | 16 files, about 49 hunks | **Stopped.** See "Blocked" |
-| — | #167 | `codex/mia-auth-atelier-recovery` @ `814ac4060` | 8 files, about 29 hunks | **Stopped.** See "Blocked" |
+| 9 | #163 | `codex/mia-wallet-dashboard-recovery` | 6 files | See R5 |
+| 10 | #171 (contains #166) | `codex/mia-session-evidence-enhancement` | 18 files | See R5 |
+| 11 | #167 | `codex/mia-auth-atelier-recovery` @ `814ac4060` | 10 files | Superseded by #166/#171; merge keeps the current tree |
 
 Merging #169 brings in #157, so merge #157 through it or before it, never both. #163 is the base of #166
 and #167, so it goes with them.
@@ -80,26 +81,19 @@ side's features on top of it.
 - `intelligenceEvaluation` stays async. #162's performance-sample assertions are kept and awaited.
 - `web/src/api.ts` keeps the spine's JSON response boundary and adds #162's `cache` option.
 
-## Blocked: #166 and #167 against #158 (owner decision required)
+## R5: sign-in drafts ported onto #158 (owner decision, 2026-12-11)
 
-Two independent sign-in designs grew from #155:
-- **#158**, the owner's PR: owner MFA and passkeys, the `postgresPrivyOwner` module, public-probe
-  throttling and per-client session-read limits. Its production release is paused until the owner says
-  "release".
-- **#163 → #166 / #167**: `walletDatabase` failure categories, `@mia/contracts/workspace-access`,
-  `PrivyVerificationUnavailable`, an owner workspace and Atelier UI restoration.
-
-Their conflicts are in `security/privyWalletPreview.ts`, `privyToken.ts`, `postgresPrivySessions.ts`,
-`ProtectedApp.tsx`, `WalletLogin.tsx` and `api.ts`, and in the e2e wallet spec. These are design
-conflicts, not textual ones. Picking a side line by line would silently drop MFA or the failure
-categories. Required next step, after the owner chooses the base:
-1. Rebase #163, #166 and #167 onto #158. This is the recommended order, because #158 holds the owner
-   identity and MFA invariants.
-2. Port the failure categories and the workspace contract on top of #158, without weakening:
-   - MFA;
-   - the never-auto-enroll-the-first-visitor rule;
-   - probe throttling.
-3. Re-run the full gate above, then a security review of the merged auth path.
+The owner chose #158 as the sign-in base. #163, #166/#171 and #167 were merged on top of it:
+- Kept from #158: MFA routes and UI (Security Center), passkeys, `postgresPrivyOwner`, the
+  never-auto-enroll rule, anonymous probe throttling, per-client session-read limits, and a health
+  check that requires a linked owner and does not answer on unapproved hosts.
+- Added from #163/#166/#171: `withWalletDatabase` failure categories and `mia.auth` logs (now also on the
+  anonymous probe and owner session reads), `@mia/contracts/workspace-access`,
+  `PrivyVerificationUnavailable`, the identity-only Atelier shell, the OAuth redirect to `/app/wallet`,
+  and the event coalescer in `useApi`.
+- `OwnerWorkspace.tsx` is removed: the identity-only shell replaces it.
+- #167 is an earlier form of the same work; every conflict keeps the current tree.
+- Where tests from the two lines disagreed, the stricter expectation was kept and the other test updated.
 
 ## What this does not unblock
 

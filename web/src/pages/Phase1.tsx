@@ -78,11 +78,11 @@ export function SecurityCenter({ identity, walletOwnerId }: { identity?: Identit
   if (!identity) return <RuntimeSecurityCenter walletOwnerId={walletOwnerId} />;
   const { ownerId, sessionDeadline, activeSessions, onSessionsChanged, mfaEnabled, mfaEnrolled, mfaVerified } = identity;
   return <Page title="Security Center" sub="Owner identity, sign-in methods, and session permissions.">
-    {ownerId ? <PrivySecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: mfaEnabled && mfaVerified }}
+    {/* Preview deployments omit the owner id; MFA setup and session revocation must still be available there. */}
+    <PrivySecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: mfaEnabled && mfaVerified }}
       mfaEnabled={mfaEnabled} mfaEnrolled={mfaEnrolled}
       sessionRemainingMs={sessionDeadline === undefined ? undefined : Math.max(0, sessionDeadline - performance.now())}
       activeSessions={Number.isSafeInteger(activeSessions) ? activeSessions : undefined} onSessionsChanged={onSessionsChanged} />
-      : <Card title="Session"><p className="muted">Linked accounts and session details appear on the canonical MIA domain.</p></Card>}
   </Page>;
 }
 

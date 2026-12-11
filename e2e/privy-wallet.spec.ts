@@ -176,6 +176,10 @@ test('restores Atelier for a verified wallet-only owner without requesting tradi
   await page.goto('/app/security');
   await expect(page.getByRole('heading', { name: 'Security Center' })).toBeVisible();
   await expect(mainNav.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
+  // Without a returned owner id (preview), the session controls and MFA status still render.
+  await expect(page.getByText('Verified by MIA')).toBeVisible();
+  await expect(page.getByText('Unavailable on this deployment')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out other sessions', exact: true })).toBeVisible();
   await page.goto('/dashboard');
   await expect(page.getByRole('heading', { name: 'Autopilot' })).toBeVisible();
   await page.reload();
