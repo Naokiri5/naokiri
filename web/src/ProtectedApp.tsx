@@ -5,9 +5,8 @@ import { WalletAccess } from './privy/WalletAccess';
 import { requirePrivyLogout, completePrivyLogout } from './privy/browserSession';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, ApiError, authInfo, connectStream, disconnectStream, useApi, fmt } from './api';
-import { ErrorLine } from './ui';
-import { JoeDrawer } from './pages/Joe';
-import * as P from './pages';
+import { ErrorLine, LazyView } from './ui';
+import * as P from './pages/lazy';
 import { CommandPalette } from './palette';
 import { StaleBanner, StatusRibbon } from './StatusRibbon';
 import type { ShellDto } from './status';
@@ -145,7 +144,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       </div>
       <ErrorLine e={shell.error} />
       {!cockpit && <GroupTabs />}
-      <Routes location={routeLocation}>
+      <LazyView resetKey={routeLocation.pathname}><Routes location={routeLocation}>
         <Route path="/" element={<P.Bot shell={shell} />} />
         <Route path="/overview" element={<P.Overview />} />
         <Route path="/ditas" element={<P.Ditas />} />
@@ -164,7 +163,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
         <Route path="/discover" element={<P.Discover />} /><Route path="/qhef" element={<P.Qhef />} /><Route path="/security" element={<P.SecurityCenter />} />
         <Route path="/copy" element={<P.CopyTrading />} /><Route path="/history" element={<P.History />} /><Route path="/decision/:id" element={<P.DecisionPage />} />
         <Route path="*" element={<div className="empty">Not found</div>} />
-      </Routes>
+      </Routes></LazyView>
     </main>
     {palette && <CommandPalette pages={ALL_PAGES} onClose={() => setPalette(false)} extra={[
       { id: 'act:pause', label: 'Pause new orders', hint: 'risk-reducing', group: 'Action', run: async () => { await api('/api/emergency/pause', { body: {} }); shell.reload(); } },
@@ -173,7 +172,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       { id: 'act:joe', label: 'Ask Trader Joe', group: 'Action', run: () => setJoe(true) },
       { id: 'act:theme', label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, group: 'Action', run: toggleTheme },
     ]} />}
-    {joe && <JoeDrawer context={loc.pathname} onClose={() => setJoe(false)} />}
+    {joe && <LazyView label="Trader Joe"><P.JoeDrawer context={loc.pathname} onClose={() => setJoe(false)} /></LazyView>}
   </div>;
 }
 
