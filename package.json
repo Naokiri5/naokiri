@@ -12,11 +12,17 @@
     "prestart": "node server/scripts/ensure-build.mjs",
     "start": "npm run start -w server",
     "backup": "npm run backup -w server --",
+    "simulate": "npm run simulate -w server --",
     "test": "npm test -w server && npm test -w web",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
     "test:e2e": "npm run build -w web && playwright test -c e2e/playwright.config.ts",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
-    "scan:secrets": "node scripts/secret-scan.mjs"
+    "scan:secrets": "node scripts/secret-scan.mjs",
+    "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs scripts/vercel-ignore-build.test.mjs scripts/vercel-config.test.mjs && node scripts/check-infrastructure-policy.mjs",
+    "test:pg16": "bash scripts/verify-postgres16.sh",
+    "verify:post-deploy": "node --import tsx server/src/qa/verify-post-deploy.ts",
+    "verify:engineering-evidence": "node --import tsx server/src/qa/verify-engineering-evidence.ts",
+    "test:qif-all": "npm run test:pg16 && bash scripts/verify-brainos-phases.sh --full"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
@@ -26,6 +32,9 @@
     "node": ">=22.13"
   },
   "overrides": {
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "viem": {
+      "ws": "8.23.1"
+    }
   }
 }

@@ -1,0 +1,132 @@
+// ADR-INFRA-001: the canonical Vercel project builds the existing workspaces, serves the static interface and
+// answers every /api request with a fail-closed 503. Offline checks only; no network or deployment.
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { test } from 'node:test';
+import handler, { RUNTIME_GATE_STATUS, runtimeGateBody } from '../web/api/runtime-gate.mjs';
+
+const root = new URL('..', import.meta.url);
+const read = (path) => readFileSync(new URL(path, root), 'utf8');
+// The miaai project's Root Directory is `web`, so Vercel reads web/vercel.json and web/api only.
+const config = JSON.parse(read('web/vercel.json'));
+
+test('builds both workspaces from the monorepo root and serves the Vite output', () => {
+  assert.equal(config.framework, null);
+  assert.equal(config.installCommand, 'cd .. && npm ci');
+  assert.equal(config.buildCommand, 'cd .. && npm run build');
+  const rootScripts = JSON.parse(read('package.json')).scripts;
+  assert.match(rootScripts.build, /-w web/);
+  assert.match(rootScripts.build, /-w server/);
+  assert.equal(config.outputDirectory, 'dist');
+});
+
+test('no repository-root config that the web-rooted project would silently ignore', () => {
+  assert.throws(() => read('vercel.json'), /ENOENT/);
+  // A root-level BFF can look complete in a diff yet never deploy from the web-rooted project.
+  assert.throws(() => readdirSync(new URL('api/', root)), /ENOENT/);
+});
+
+test('the inert deployment exposes exactly one API function until the runtime gate is deliberately replaced', () => {
+  // A second filesystem function may receive requests independently of rewrites. Do not
+  // introduce BFF/command endpoints into this preview before the runtime is qualified.
+  const files = readdirSync(new URL('web/api/', root), { withFileTypes: true });
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'runtime-gate.mjs');
+  assert.ok(files[0].isFile());
+});
+
+test('ignored builds use only the verified documentation-only preview helper', () => {
+  assert.match(config.ignoreCommand, /git rev-parse --show-toplevel/);
+  assert.match(config.ignoreCommand, /exec sh .*scripts\/vercel-ignore-build\.sh/);
+  assert.match(config.ignoreCommand, /exit 1/);
+});
+
+test('every API path reaches the fail-closed gate and the SPA fallback never captures /api', () => {
+  const [api, spa, ...rest] = config.rewrites;
+  assert.deepEqual(api, { source: '/api/:path*', destination: '/api/runtime-gate' });
+  assert.equal(spa.destination, '/index.html');
+  assert.equal(rest.length, 0);
+  const spaPattern = new RegExp(`^${spa.source}$`);
+  for (const path of ['/', '/autopilot', '/smart-portfolio', '/joe']) assert.ok(spaPattern.test(path), path);
+  for (const path of ['/api/stream', '/api/auth/session', '/api/session/paper-spot/run', '/assets/old-hash.js']) assert.ok(!spaPattern.test(path), path);
+  // `/api` alone is safe only because the API rewrite is first and `:path*` accepts zero segments (queries are ignored).
+  const apiPattern = /^\/api(?:\/.*)?$/;
+  for (const path of ['/api', '/api/', '/api/a/b']) assert.ok(apiPattern.test(path), path);
+  assert.equal(config.rewrites.indexOf(api), 0);
+  const apiHeaders = config.headers.find((entry) => entry.source === '/api/(.*)').headers;
+  assert.ok(apiHeaders.some(({ key, value }) => key === 'Cache-Control' && /no-store/.test(value)));
+});
+
+test('grants no runtime authority: no schedules, functions into server/, env or secrets', () => {
+  for (const key of ['crons', 'schedules', 'functions', 'env', 'build', 'routes', 'redirects']) assert.ok(!(key in config), key);
+  assert.doesNotMatch(read('web/vercel.json'), /server\/src|server\/dist/);
+  const gate = read('web/api/runtime-gate.mjs');
+  // Self-contained: importing the server would trip its serverless refusal guard; reading env beyond the commit SHA is forbidden.
+  assert.doesNotMatch(gate, /^\s*import\s|\brequire\(|\bimport\(/m);
+  assert.deepEqual([...gate.matchAll(/env\.([A-Z0-9_]+)/g)].map((m) => m[1]).filter((n) => n !== 'VERCEL_GIT_COMMIT_SHA'), []);
+  assert.doesNotMatch(read('web/vercel.json') + gate, /MIA_PRIVY|MIA_BACKUP_KEY|MIA_EVIDENCE_KEY|[A-Z_]*(?:SECRET|TOKEN|PRIVATE_KEY)[A-Z_]*/);
+});
+
+function invoke(method, url = '/api/anything') {
+  const headers = {};
+  const res = {
+    statusCode: 0, body: '',
+    setHeader(name, value) { headers[name.toLowerCase()] = value; },
+    end(chunk) { this.body = chunk; },
+  };
+  handler({ method, url, headers: { cookie: 'mia_session=private' } }, res);
+  return { status: res.statusCode, headers, body: JSON.parse(res.body), raw: res.body };
+}
+
+test('the gate answers every method with an uncacheable 503 that echoes nothing', () => {
+  for (const method of ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
+    const out = invoke(method);
+    assert.equal(out.status, RUNTIME_GATE_STATUS);
+    assert.equal(out.status, 503);
+    assert.match(out.headers['cache-control'], /no-store/);
+    assert.match(out.headers['content-type'], /application\/json/);
+    assert.equal(out.body.ok, false);
+    assert.equal(out.body.status, 'runtime_not_certified');
+    assert.equal(out.body.executionMode, 'PAPER');
+    assert.equal(out.body.live, 'LOCKED');
+    assert.equal(out.body.gateState, 'INERT_503');
+    assert.equal(out.body.liveLocked, true);
+    assert.match(out.body.error, /not available/);
+    assert.doesNotMatch(out.raw, /private|cookie/i);
+  }
+});
+
+test('proposed TITAN BFF command and projection paths remain inert, including direct mutations', () => {
+  for (const [method, path] of [
+    ['POST', '/api/v1/command/dispatch'],
+    ['GET', '/api/v1/command/status/synthetic-command'],
+    ['GET', '/api/v1/command/overview'],
+    ['GET', '/api/v1/command/execution'],
+    ['GET', '/api/v1/command/reflex'],
+    ['POST', '/api/session/paper-spot/run'],
+    ['POST', '/api/session/paper-spot/close'],
+  ]) {
+    const out = invoke(method, path);
+    assert.equal(out.status, 503, path);
+    assert.equal(out.body.gateState, 'INERT_503', path);
+    assert.equal(out.body.liveLocked, true, path);
+    assert.match(out.headers['cache-control'], /no-store/, path);
+    assert.doesNotMatch(out.raw, /synthetic-command|mia_session/);
+  }
+});
+
+test('commit identity is reported only when it is a well-formed SHA', () => {
+  assert.equal(runtimeGateBody({ VERCEL_GIT_COMMIT_SHA: 'a'.repeat(40) }).commit, 'a'.repeat(40));
+  assert.equal(runtimeGateBody({ VERCEL_GIT_COMMIT_SHA: '<script>' }).commit, null);
+  assert.equal(runtimeGateBody({}).commit, null);
+});
+
+test('the static app carries a CSP and an uncached shell document', () => {
+  const all = config.headers.find((entry) => entry.source === '/(.*)').headers;
+  const csp = all.find(({ key }) => key === 'Content-Security-Policy').value;
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.doesNotMatch(csp, /unsafe-eval/);
+  const shell = config.headers.find((entry) => entry.source === '/index.html').headers;
+  assert.deepEqual(shell, [{ key: 'Cache-Control', value: 'no-cache' }]);
+});

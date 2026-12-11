@@ -1,3 +1,4 @@
+import { submitFixtureEntry } from './entryFixtures.js';
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { freshDb, seedInstrument, setBook } from './helpers.js';
 import { closeDb, openDb, get, all, run, tx, inTransaction } from '../src/db/db.js';
@@ -6,7 +7,7 @@ import { market } from '../src/market/store.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { updateControl } from '../src/core/mode.js';
 import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js';
-import { submitEntry, monitorPositions, executeExit, protectPositions } from '../src/exec/oms.js';
+import { monitorPositions, executeExit, protectPositions } from '../src/exec/oms.js';
 import { reconcile } from '../src/portfolio/calendar.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 
@@ -27,12 +28,12 @@ describe('R-OMS: order-book freshness', () => {
   });
   it('R-OMS-1 refuses an entry when the order book is stale even if the ticker is fresh', () => {
     market.deep.get(id)!.book!.ts = Date.now() - 10 * 60_000; // 10-minute-old book, ticker still fresh
-    const r = submitEntry(report(id, last), 'bot');
+    const r = submitFixtureEntry(report(id, last), 'bot');
     expect(r.ok).toBe(false); expect(r.reason).toMatch(/STALE|book/i);
     expect(openPositions()).toHaveLength(0);
   });
   it('R-OMS-2 does not exit at a stale price; keeps the position and flags it', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0];
     market.deep.get(id)!.book!.ts = Date.now() - 10 * 60_000; market.tickers.get(id)!.receivedAt = Date.now() - 10 * 60_000;
     expect(executeExit(pos.id, pos.qty, 'MANUAL_CLOSE')).toBeNull();
@@ -40,7 +41,7 @@ describe('R-OMS: order-book freshness', () => {
     expect(get<{ n: number }>("SELECT COUNT(*) n FROM journal WHERE kind='RISK'")!.n).toBeGreaterThan(0);
   });
   it('R-OMS-3 partial take-profit then stop keeps ledger, positions and stop order consistent', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     setBook(id, last * 1.05); monitorPositions(); // T1 partial
     const p = openPositions()[0];
     const stop = get<any>("SELECT qty FROM orders WHERE position_id=? AND purpose='PROTECTIVE_STOP' AND status='ACTIVE'", p.id);
@@ -66,14 +67,14 @@ describe('R-PR7: CodeRabbit-verified fail-closed fixes', () => {
     expect(get<{ n: number }>("SELECT COUNT(*) n FROM journal WHERE kind='X'")!.n).toBe(1);
   });
   it('a future-dated quote cannot anchor an exit and the position stays open', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0]; const future = Date.now() + 10 * 60_000;
     market.tickers.get(id)!.receivedAt = future; market.tickers.get(id)!.providerTs = future; market.deep.get(id)!.book!.ts = future;
     expect(executeExit(pos.id, pos.qty, 'MANUAL_CLOSE')).toBeNull();
     expect(openPositions()).toHaveLength(1);
   });
   it('two targets hit in one pass need combined book depth; otherwise nothing is booked and the position stays intact', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const before = openPositions()[0];
     setBook(id, last * 1.10); // jumps through T1 and T2 at once
     const b = market.deep.get(id)!.book!; b.bids = [[b.bids[0][0], before.qty * 0.6]]; // depth for one target only
@@ -83,7 +84,7 @@ describe('R-PR7: CodeRabbit-verified fail-closed fixes', () => {
     expect(JSON.parse(after.targets).targets.every((t: any) => !t.done)).toBe(true);
   });
   it('exits in one pass consume book depth in order: the second target is priced from the lower level', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const q = openPositions()[0].qty;
     setBook(id, last * 1.10); const b = market.deep.get(id)!.book!;
     b.bids = [[last * 1.10, q * 0.5], [last * 1.08, q * 0.6]]; // first level holds exactly one target
@@ -95,7 +96,7 @@ describe('R-PR7: CodeRabbit-verified fail-closed fixes', () => {
     for (const r of all<{ d: number }>("SELECT f.ts - o.created_at d FROM fills f JOIN orders o ON o.id=f.order_id WHERE o.purpose<>'ENTRY'")) expect(r.d).toBe(0);
   });
   it('a take-profit slice smaller than one lot is not marked done (it sold nothing) and stays eligible', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     const pos = openPositions()[0];
     market.instruments.get(id)!.stepSize = pos.qty * 0.6; // T1 slice (50%) now rounds below one lot
     setBook(id, last * 1.05); monitorPositions();
@@ -104,7 +105,7 @@ describe('R-PR7: CodeRabbit-verified fail-closed fixes', () => {
     expect(JSON.parse(after.targets).targets[0].done).toBe(false);
   });
   it('protection reconciliation requires a fresh book deep enough for the stop', () => {
-    expect(submitEntry(report(id, last), 'bot').ok).toBe(true);
+    expect(submitFixtureEntry(report(id, last), 'bot').ok).toBe(true);
     expect(protectPositions().positions[0]).toMatchObject({ protected: true, issue: null });
     market.deep.get(id)!.book!.bids = [[last * 0.999, 1e-6]];
     expect(protectPositions().positions[0]).toMatchObject({ protected: false, issue: expect.stringMatching(/book/) });
