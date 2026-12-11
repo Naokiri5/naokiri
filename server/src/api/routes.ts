@@ -33,7 +33,12 @@ import { workerEffectiveness } from '../workers/effectiveness.js';
 import { workerReliability } from '../workers/reliability.js';
 import { activityFeed, overviewSnapshot } from '../dashboard/overview.js';
 import { QCI_POLICY, DOMAIN_WEIGHTS, OPPOSITION_DOMAIN_WEIGHTS } from '../qci/coordinator.js';
+import type { ConsensusRow } from '../qci/committedEvidence.js';
+import { readConsensusDetail } from '../qci/perception.js';
 import { providers } from '../providers/http.js';
+import { anthropicConfigured } from '../providers/anthropic.js';
+import { anthropicBudgetView } from '../providers/anthropicBudget.js';
+import { providerUsageSnapshot } from '../providers/usage.js';
 import { latencyReport, resetLatency } from '../core/latency.js';
 import { latencyTelemetrySnapshot, resetLoopDelay } from '../qhef/qhef.js';
 import { getControl, updateControl, displayMode } from '../core/mode.js';
@@ -424,7 +429,7 @@ export async function routes(app: FastifyInstance) {
     try {
       if (config.offline) throw new Error('FUTURES_RESEARCH_OFFLINE');
       const snapshot = await fetchFuturesResearchSnapshot(symbol);
-      return reconstructDeepFuturesResearch(snapshot);
+      return reconstructDeepFuturesResearch(snapshot, Date.now());
     } catch (error: unknown) {
       return {
         version: 'mia-dual-research-v1' as const, lane: 'DEEP_FUTURES' as const,
@@ -462,7 +467,19 @@ export async function routes(app: FastifyInstance) {
     const projection = sequenceForDecision(idOf(req));
     return projection ?? bad(reply, 404, 'not found');
   });
-  app.get('/api/decisions/:id', async (req, reply) => { const r = get<any>('SELECT report, consensus_id FROM decisions WHERE id=?', idOf(req)); if (!r) return bad(reply, 404, 'not found'); const c = get<any>('SELECT record FROM consensus_records WHERE id=?', r.consensus_id); return { report: P(r.report), consensus: c ? P(c.record) : null }; });
+  app.get('/api/decisions/:id', async (req, reply) => {
+    const row = get<{ report: string } & (ConsensusRow | { id: null })>(
+      `SELECT d.report, c.* FROM decisions d
+       LEFT JOIN consensus_records c ON c.id=d.consensus_id AND c.candidate_id=d.candidate_id AND c.instrument=d.instrument
+       WHERE d.id=?`, idOf(req),
+    );
+    if (!row) return bad(reply, 404, 'not found');
+    const report = P<{ consensus?: { id?: unknown } | null } | null>(row.report);
+    // Reanalysis can record multiple rounds for the same candidate. Require the original report's link.
+    const consensus = row.id !== null && report?.consensus?.id === row.id
+      ? readConsensusDetail(row) : null;
+    return { report, consensus };
+  });
   app.post('/api/analyze', async (req) => { const { symbol, strategyId } = z.object({ symbol: z.string().min(1).max(20), strategyId: z.string().max(60).optional() }).parse(req.body); const i = market.bySymbol(symbol); if (!i) throw httpError(404, 'unknown symbol'); limit(req, 'analyze', 'analysis'); return analyzeInstrument(i.id, strategyId); });
 
   // ── AI intelligence (workers / QCI) ──
@@ -477,7 +494,11 @@ export async function routes(app: FastifyInstance) {
       domains: DOMAINS.map((d) => ({ domain: d, weight: DOMAIN_WEIGHTS[d], oppositionWeight: OPPOSITION_DOMAIN_WEIGHTS[d], required: REQUIRED_DOMAINS.includes(d), workers: WORKERS.filter((w) => w.domain === d).length })), policy: QCI_POLICY, pool: POOL, consensus: recs,
       note: 'Workers are deterministic, versioned evaluators running in a bounded pool — not LLM agents. Confidence is NOT_CALIBRATED until walk-forward calibration is performed.' };
   });
-  app.get('/api/consensus/:id', async (req, reply) => { const r = get<any>('SELECT record FROM consensus_records WHERE id=?', idOf(req)); return r ? P(r.record) : bad(reply, 404, 'not found'); });
+  app.get('/api/consensus/:id', async (req, reply) => {
+    const row = get<ConsensusRow>('SELECT * FROM consensus_records WHERE id=?', idOf(req));
+    if (!row) return bad(reply, 404, 'not found');
+    return readConsensusDetail(row) ?? bad(reply, 500, 'consensus record unavailable');
+  });
   // Evidence integrity: entries pause while closed-trade evidence is broken; acknowledging re-enables risk, so step-up.
   app.get('/api/evidence-integrity', async () => evaluateEvidenceIntegrity());
   app.post('/api/evidence-integrity/acknowledge', async (req) => {
@@ -631,7 +652,13 @@ export async function routes(app: FastifyInstance) {
   app.post('/api/wallet/freeze', async (req) => { const b = z.object({ on: z.boolean(), password: PW.optional() }).parse(req.body); if (!b.on) stepUp(req, b); wallet.setWithdrawalFreeze('owner', b.on); return { frozen: b.on }; });
 
   // ── connections / notifications / settings / QA ──
-  app.get('/api/connections', async () => ({ providers: providers(), latency: latencyReport() }));
+  app.get('/api/connections', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const sources = providers();
+    return { providers: sources, latency: latencyReport(), usage: {
+      ...providerUsageSnapshot(sources.map(source => source.id)), anthropicDailyBudget: anthropicBudgetView(),
+    } };
+  });
 
   // ── Phase 1 workspaces ──
   app.get('/api/qhef', async () => qhefReport());
@@ -673,7 +700,8 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/notifications', async () => listNotifications(300));
   app.post('/api/notifications/read', async (req) => { const { id } = z.object({ id: z.string().min(1).max(64).optional() }).parse(req.body ?? {}); markRead(id); return { ok: true }; });
   app.post('/api/notifications/test', async () => ({ id: notify('INFO', 'Test notification', 'Delivery check from Settings', 'settings') }));
-  app.get('/api/settings', async () => ({ notifyPrefs: getSetting('notifyPrefs', { telegramMinSeverity: 'WARNING', quietHoursUtc: null }), calendarTzOffsetMin: getSetting('calendarTzOffsetMin', 0), joe: { model: config.joeModel, llm: !!config.anthropicApiKey, tools: JOE_TOOL_NAMES }, telegram: { configured: !!config.telegramBotToken } }));
+  const joeModelAvailable = () => anthropicConfigured() && anthropicBudgetView().state === 'AVAILABLE';
+  app.get('/api/settings', async () => ({ notifyPrefs: getSetting('notifyPrefs', { telegramMinSeverity: 'WARNING', quietHoursUtc: null }), calendarTzOffsetMin: getSetting('calendarTzOffsetMin', 0), joe: { model: config.joeModel, llm: joeModelAvailable(), tools: JOE_TOOL_NAMES }, telegram: { configured: !!config.telegramBotToken } }));
   app.post('/api/settings/notify', async (req) => { const b = z.object({ telegramMinSeverity: z.enum(['INFO', 'WARNING', 'CRITICAL']), quietHoursUtc: z.tuple([z.number().int().min(0).max(23), z.number().int().min(0).max(23)]).nullable() }).parse(req.body); setSetting('notifyPrefs', b); return { ok: true }; });
   /** Read-only parity witness. Uses existing mode, policy and G01–G14 sources; NEVER authorizes a trade. */
   app.get('/api/trading/parity', async () => {
@@ -700,7 +728,7 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/audit', async () => recentAudit(200));
 
   // ── Trader Joe ──
-  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: !!config.anthropicApiKey, model: config.joeModel }));
+  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: joeModelAvailable(), model: config.joeModel }));
   app.post('/api/joe', async (req) => { const { message } = z.object({ message: z.string().min(1).max(4000) }).parse(req.body); limit(req, 'joe', 'Trader Joe'); return askJoe(message); });
 }
 const slim = (r: any) => ({ id: r.id, asset: r.asset, instrumentId: r.instrumentId, strategy: r.strategy, regime: r.regime, decision: r.decision, finalDecision: r.finalDecision, score: r.opportunity.score, consensus: r.consensus, createdAt: r.createdAt, entryCondition: r.entryCondition, invalidation: r.invalidation, stopLoss: r.stopLoss, takeProfit: r.takeProfit, risk: r.risk ? { decision: r.risk.decision, reasonCodes: r.risk.reasonCodes } : null, missing: r.missingInformation });

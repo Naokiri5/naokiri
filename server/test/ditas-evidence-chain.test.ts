@@ -8,12 +8,14 @@ import { ledger, PAPER_ACCOUNT, openPositions } from '../src/portfolio/ledger.js
 import { fromUnits, checkedUnits } from '../src/portfolio/money.js';
 import { executeExit } from '../src/exec/oms.js';
 import { recordOpportunity } from '../src/ditas/memory.js';
+import { captureStrategyRegimePolicy } from '../src/ditas/memoryEvidence.js';
 import { linkClosedTrades, type TradeOutcomePayload } from '../src/ditas/tradeOutcomes.js';
 import { reconstructTradeChain } from '../src/ditas/evidenceChain.js';
 import { reflectOnTrade, ENTRY_ERROR_R } from '../src/ditas/reflect.js';
 import { strategyConfigVersion } from '../src/ops/tradingMandate.js';
 import { acquireOrRenewLease, type LeaseFence } from '../src/ops/lease.js';
 import { run, J } from '../src/db/db.js';
+import { strategyById } from '../src/lab/strategies.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 
 function report(id: string, last: number): DecisionReport {
@@ -92,6 +94,14 @@ describe('trade evidence chain', () => {
     expect(reconstructTradeChain(positionId)!.gaps).toEqual(['AUTHORIZING_SESSION_NOT_RECORDED']);
   });
 
+  it('leaves legacy strategy attribution unassessed without changing settlement evidence', () => {
+    const { positionId } = fullTrade();
+    const chain = reconstructTradeChain(positionId)!;
+    expect(chain.settledOutcome).toMatchObject({ settlement: 'VERIFIED', hashVerified: true });
+    expect(chain.reflection).toMatchObject({ strategyEvidence: null });
+    expect(chain.reflection?.unassessed).toContainEqual({ category: 'STRATEGY', missing: 'verified original strategy regime policy' });
+  });
+
   it('refuses to treat an altered outcome record as settled evidence', () => {
     const { positionId } = fullTrade();
     run('DROP TRIGGER ditas_trade_outcomes_no_update');
@@ -120,7 +130,11 @@ describe('REFLECT error attribution', () => {
     expect(categories(reflectOnTrade({ ...base, payload: payload() }))).toEqual(['FORECAST']);
   });
   it('attributes a strategy error when the decision regime is outside the validated regimes', () => {
-    expect(categories(reflectOnTrade({ ...base, payload: payload({ regime: 'RANGE' }) }))).toContain('STRATEGY');
+    const strategyEvidence = captureStrategyRegimePolicy({ strategyId: 'trend_pullback', strategyVersion: '1.0.0', interval: '1h' },
+      strategyById('trend_pullback'));
+    expect(reflectOnTrade({ ...base, payload: payload({ regime: 'RANGE' }), strategyEvidence }).errors).toContainEqual({
+      category: 'STRATEGY', evidence: 'trend_pullback 1.0.0 allowed TREND_UP, decision regime was RANGE',
+    });
   });
   it('attributes an entry error when entry cost exceeds the threshold in R', () => {
     const costly = payload({ execution: { entryAvgPrice: 100 + 3.2 * (ENTRY_ERROR_R + 0.05) } });
@@ -140,7 +154,7 @@ describe('REFLECT error attribution', () => {
     expect(clean).toMatchObject({ outcome: 'LOSS_OR_FLAT' });
     expect(categories(clean)).toEqual(['EXIT']);
     const unknown = reflectOnTrade({ ...base, firstTargetR: null, payload: payload({ entryRef: null }) });
-    expect(unknown.unassessed.map((u) => u.category)).toEqual(['FORECAST', 'ENTRY']);
+    expect(unknown.unassessed.map((u) => u.category)).toEqual(['FORECAST', 'STRATEGY', 'ENTRY']);
     expect(unknown.unattributedLoss).toBe(true);
   });
   it('never attributes errors to a win except execution facts', () => {

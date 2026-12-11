@@ -153,6 +153,102 @@ its incumbent ledger and audit locks before replaying or applying an imported re
 file claim for this package is `portfolio/postgresAllocation.ts` and its independent-connection
 verification. Claude retains the F1/F2 port and the writer switch. No PostgreSQL path is promoted.
 
+**QUANTUM NEXUS P0 (Codex V1, base `94dd29e`, stacked draft):** nine briefs mapped in
+[traceability](BRAINOS_SPEC_TRACEABILITY.md#quantum-nexus-p0--foundation-synapse-and-chronosreflex).
+Extends real PG exit contention assertions, existing NEXUS fill contracts, provider evidence truth
+and prospective PAPER qualification. No financial writer or scheduler ownership changes, new migration,
+parallel fabric, production credential, or hosting cutover. #156 and #157 remain related dependencies.
+Do not merge this stack without independent review and the full merged-head gate; withheld later
+phases remain blocked by the actual prospective PAPER window and canonical release controls.
+
+**CORTEX-02 perception (Codex, dependent on #161 at `ea9e9f2`):** `codex/cortex-02-perception` adds an owner-only
+historical evidence view in QCI, using the existing committed record and DITAS frozen snapshot verifier.
+The [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-02--qci-perception-evidence) defines the scope and gates.
+The package adds P0 coverage in the existing lifecycle. Review the stacked draft against #161 before integration.
+DITAS recall, calibrated reasoning and REFLECT learning remain separate packages.
+
+**CORTEX-03 automatic recall (Codex, extending related PR #164 at `5348053`):** claims
+`ditas/recall.ts`, `ditas/memoryEvidence.ts`, bounded capture in `ditas/memory.ts`, the existing
+`qci/perception.ts` projection, focused tests and QA/traceability documentation. Existing scanner
+proposal capture will persist verified prior PAPER outcome references at its original cutoff.
+No new worker, schema, financial writer, risk permission, scheduler or deployment. F1/F2 and R1/R2
+remain with their owners. Implementation/review and exact-revision gates are in progress; HOLD.
+
+Implementation uses the existing automatic scanner and immutable decision snapshots. The two new
+test suites exercise canonical PAPER settlement/linking, later scanner capture, restart, cutoff,
+corruption, deterministic boundary ties and payload limits. The integrated focused run passed
+39 assertions, including perception and P0 inventory validation; the existing memory/authority
+review also passed. Independent review corrected regime binding and preserved the required QCI
+hash verifier, and reduced source payload processing to 1 MiB per capture. A synthetic corpus of
+100 snapshots (24.28 MB) produced 20 complete proposal transactions at median 15.34 ms, p95 18.76 ms,
+maximum 19.01 ms; each returned four compact episodes and explicit budget exclusions. These are
+local measurements, not a hosted REFLEX or trading-performance certificate. No dependencies or
+migrations changed; high-severity audit passed with one existing low `minimatch` advisory.
+Full exact-revision, current-#140 compatibility and GitHub check results belong in the PR before
+integration. Keep the draft unmerged while those or its prerequisite stack remain incomplete.
+
+**CORTEX website evidence and PAPER cohort verification (Codex, extending #161 from `64c1ee3`):**
+the owner decision detail reuses QCI's verified perception reader. One panel in the existing
+consensus detail presents the original cutoff, regime, coverage, dissent and captured PAPER
+outcomes. The staged PAPER verifier checks entry fill evidence against the verified opening
+mandate before counting a closed position. See the [traceability entry](BRAINOS_SPEC_TRACEABILITY.md#website-evidence-and-paper-cohort-scope)
+and #161 for evidence and rollback. Claude retains the F1/F2 financial writer and R1/R2 runtime packages.
+
+**CORTEX observed forecast and review evidence (Codex, extending #161 from `e888083`):** scanner
+and QCI own the pre-commit quote evidence. DITAS owns the original DEEP model input, claim,
+settlement and closed-PAPER review checks. The existing bot research lane and verifier are the
+runtime integration points. Independent engineering assignments cover scanner/memory, forecast
+settlement, trade-review decoding and risk review. The team leaves the Claude foundation/runtime
+package ownership in place. See the [CORTEX traceability entry](BRAINOS_SPEC_TRACEABILITY.md#cortex-observed-forecast-and-review-evidence)
+for verified boundaries, operational holds and the overlapping #157/#162 work.
+
+**Provider usage integration (Codex, extending #161 from `a164ad7`):** the existing provider
+transport records outbound dispatches and the Connections Hub displays process observations.
+Trader Joe and Academy share an optional Anthropic request admission cap in the existing
+persistent SQLite settings store. Binance spot kline decoding sends malformed source values
+through the canonical market integrity veto. See [Provider usage and candle integrity](BRAINOS_SPEC_TRACEABILITY.md#provider-usage-and-candle-integrity).
+
+**V22 historical market data and PAPER verification (Codex V1, #161 from `58b269b`):** Strategy Lab
+pages history through the existing Binance Spot decoder with a fixed close cutoff. Missing numeric
+fields fail validation, observed zeros are preserved, and adjacent pages must be continuous.
+Academy uses the store-only label when the provider fails or supplies no usable candles. The existing
+real-book test uses the owner-authorized PAPER session and current engine fence. Its offline
+counterpart runs the same admission, fill, protection, close and reconciliation with mocked depth.
+The public-provider test remains opt-in. This work grants no execution authority to FAST, DEEP or Joe.
+
+**PAPER observation mandate boundary (Codex, extending #161 from `d3b299c`):** the existing
+collector, owner telemetry and staged verifier apply the same observation interval. Expired
+mandates stop contributing samples even if the runtime is still draining. In-window unhealthy
+samples remain visible. The regression exercises a completed encrypted snapshot through the
+existing verifier. See [PAPER observation mandate boundary](BRAINOS_SPEC_TRACEABILITY.md#paper-observation-mandate-boundary).
+
+**Track 1 PAPER receipt recovery (Codex V1, #161):** sync the candidate with the #140 PostgreSQL
+admission rehearsal. The existing PG16 evidence gate now requires recovery of the committed entry
+receipt after both a partial and a final exit on a separate connection. The test preserves the
+original debit, fill, stop lifecycle, journal, and exact cash across retries. It injects the lost
+acknowledgement after the database commits; protected execution and writer cutover remain R2/F2 work.
+
+**Track 1 entry COMMIT interruption (Codex V1, #161):** a deferred constraint in the isolated
+PG16 fixture holds the real server-side COMMIT after the PAPER entry stages its records. The
+test observes the database lock, terminates the blocked backend and verifies the rollback from
+another connection. A qualified retry on a fresh connection settles one entry and stop.
+Subsequent delivery returns the committed receipt without repricing. This exercises the
+rehearsal adapter and leaves the canonical writer cutover with F2.
+
+**Foundation source and evidence integrity (Codex, extending #161 from `7044900`):** the existing
+Binance aggregate-trade adapter validates row identity and values, discards conflicting same-ID rows
+and refuses redirects. Scanner workers, BrainOS capability reporting and API consumers share
+print eligibility based on source event time, local receipt and the existing retention window.
+The fabric catalog reports which records have real producers. Worker reliability uses the canonical
+task policy for predictive measurements and discounts. These changes preserve the existing QCI
+veto and financial authority boundaries. The hosted PAPER release remains gated on F1, F2, R1 and R2.
+
+**Original REFLECT policy (B12, Codex, #161 from `da8cbb5`):** the canonical proposal snapshot captures
+the candidate's exact strategy-version regime policy before QCI. Per-trade REFLECT verifies the
+recorded scope and hash before assessing suitability. Legacy or unverifiable evidence stays unassessed.
+The existing coverage list skips per-trade reflection work. Decision and outcome hashes keep their
+existing formats, and REFLECT remains advisory.
+
 The Privy rehearsal requires an explicitly bound owner, writes the session with its audit record in one transaction,
 and checks the signed proof's expiry again at the database clock. Each session is scoped to its Privy app and owner
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.

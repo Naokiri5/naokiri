@@ -813,3 +813,35 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   expect(positions!.y).toBeLessThan(activity!.y);
   await ctx.close();
 });
+
+test('Connections separates process usage, the MIA cap, and unknown upstream allowances', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
+  const connections = await context.newPage();
+  let unavailable = false;
+  const since = Date.UTC(2026, 11, 5, 10);
+  try {
+    await context.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
+    await connections.route('**/api/connections', route => unavailable
+      ? route.fulfill({ status: 503, json: { error: 'Connections currently unavailable' } })
+      : route.fulfill({ json: { providers: [], latency: [], usage: { scope: 'PROCESS', since, providers: [
+        { id: 'anthropic', dispatchedRequests: 5, tokenReportedResponses: 4, reportedInputTokens: 120, reportedOutputTokens: 45 },
+        { id: 'binance', dispatchedRequests: 8, tokenReportedResponses: 0, reportedInputTokens: null, reportedOutputTokens: null },
+      ], anthropicDailyBudget: { scope: 'SHARED_SQLITE_DATABASE', state: 'EXHAUSTED', limit: 7, used: 7,
+        resetsAt: Date.UTC(2026, 11, 6) } } } }));
+    await connections.goto('/connections');
+    await expect(connections.getByRole('heading', { name: 'API usage', exact: true })).toBeVisible();
+    await expect(connections.getByText(/provider account quotas and billing are unknown/i)).toBeVisible();
+    const budget = connections.getByLabel('Anthropic daily request cap');
+    await expect(budget.getByText('Exhausted', { exact: true })).toBeVisible();
+    await expect(budget.getByText('7', { exact: true })).toHaveCount(2);
+    const usage = connections.getByRole('table', { name: 'Provider requests and reported tokens' });
+    await expect(usage.getByRole('row', { name: /anthropic/i }).getByRole('cell', { name: '120', exact: true })).toBeVisible();
+    await expect(usage.getByRole('row', { name: /binance/i }).getByRole('cell', { name: 'Unknown', exact: true })).toHaveCount(2);
+    await expect.poll(() => connections.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    unavailable = true;
+    await connections.reload();
+    await expect(connections.getByText('Current API usage is unavailable.')).toBeVisible();
+    await expect(usage).toHaveCount(0);
+  } finally { await context.close(); }
+});

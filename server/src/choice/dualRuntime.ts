@@ -4,6 +4,8 @@ import { sampleFuturesMarketTruth, type FuturesTruthObservation } from '../provi
 import { market } from '../market/store.js';
 import { projectOrderFlowEvidence, type OrderFlowEvidence } from '../market/orderFlowEvidence.js';
 import { isDbOpen } from '../db/db.js';
+import type { DirectionForecast } from '../ditas/directionForecast.js';
+import { captureObservedDirectionInput, type DirectionInputLineage } from '../ditas/directionInput.js';
 import { persistFlinPreparation, prepareFlinDexSnapshot, type FlinIntakeResult,
   type FastRouteObservation, type FastSwapObservation, type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
 import { fetchFuturesResearchSnapshot, futuresResearchInstrumentId, FUTURES_CONTEXT_MAX_AGE_MS, FUTURES_RESEARCH_SYMBOLS, type FuturesResearchSymbol } from '../providers/binanceFuturesResearch.js';
@@ -69,7 +71,7 @@ function deepStatus<Symbol extends FuturesResearchSymbol | null>(symbol: Symbol,
   const freshContext = <T extends { localAt: number }>(item: T | null) =>
     item && item.localAt <= now && now - item.localAt <= FUTURES_CONTEXT_MAX_AGE_MS ? item : null;
   const directionForecasts = Object.fromEntries(Object.entries(result.directionForecasts)
-    .filter(([, forecast]) => !stale && forecast.targetAt > now));
+    .filter(([, forecast]) => !stale && forecast.asOf <= now && forecast.targetAt > now));
   return { ...reading, symbol, stale, marketTruth, orderFlow, result: { ...result, directionForecasts, marketContext: {
     funding: freshContext(result.marketContext.funding), openInterest: freshContext(result.marketContext.openInterest),
   } } };
@@ -84,6 +86,10 @@ export interface DualResearchRuntimeStatus {
   fast: { checkedAt: number; stale: boolean; result: FastResearchResult | null; launchIntake: FlinIntakeResult | null };
   deep: DeepReading & { symbol: FuturesResearchSymbol | null; stale: boolean; orderFlow: OrderFlowEvidence | null };
   deepInstruments: (DeepReading & { instrumentId: string; symbol: FuturesResearchSymbol; stale: boolean; orderFlow: OrderFlowEvidence | null })[];
+}
+
+interface DualResearchPass extends DualResearchRuntimeStatus {
+  directionForecastCaptures: { forecast: DirectionForecast; inputLineage: DirectionInputLineage }[];
 }
 
 /** A snapshot is always explicitly labeled stale; old plans must never be treated as fresh. */
@@ -158,16 +164,19 @@ function collectFastObservations(prepared: FlinPreparation, mints: ReadonlyMap<s
  */
 export async function runDualResearchPass(
   reader: FuturesReader = fetchFuturesResearchSnapshot,
-  now = Date.now(),
+  requestedAt?: number,
   stillCurrent: () => boolean = () => true,
   mintReader = fetchFinalizedMintObservations,
   fastReaders: FastReaders = {},
   truthReader?: typeof sampleFuturesMarketTruth,
-): Promise<DualResearchRuntimeStatus> {
-  if (!Number.isSafeInteger(now) || now <= 0) throw new Error('INVALID_DUAL_RESEARCH_TIME');
-  if (running || process.env.MIA_DUAL_RESEARCH === '0' || !stillCurrent()) return dualResearchStatus(now);
+): Promise<DualResearchPass> {
   const startedAt = Date.now();
-  const observedNow = () => now + Math.max(0, Date.now() - startedAt);
+  const now = requestedAt ?? startedAt;
+  if (!Number.isSafeInteger(now) || now <= 0) throw new Error('INVALID_DUAL_RESEARCH_TIME');
+  let directionForecastCaptures: DualResearchPass['directionForecastCaptures'] = [];
+  if (running || process.env.MIA_DUAL_RESEARCH === '0' || !stillCurrent())
+    return { ...dualResearchStatus(now), directionForecastCaptures };
+  const observedNow = requestedAt === undefined ? Date.now : () => now + Math.max(0, Date.now() - startedAt);
   running = true;
   try {
     try {
@@ -247,7 +256,13 @@ export async function runDualResearchPass(
           // Reject a response from the wrong instrument or an impossible future snapshot.
           if (snapshot.symbol !== symbol || snapshot.asOf > now || snapshot.asOf <= 0)
             throw new Error('FUTURES_SNAPSHOT_IDENTITY_MISMATCH');
-          const result = reconstructDeepFuturesResearch(snapshot);
+          // Freeze the locally visible prefix before fitting. The chart cutoff still selects only previously closed bars.
+          const capturedAt = observedNow();
+          const result = reconstructDeepFuturesResearch(snapshot, capturedAt);
+          directionForecastCaptures = Object.values(result.directionForecasts).flatMap(forecast => {
+            const inputLineage = captureObservedDirectionInput(forecast, snapshot.candles[forecast.horizon], snapshot.asOf);
+            return inputLineage ? [{ forecast, inputLineage }] : [];
+          });
           deepReadings.set(symbol, { result, attemptAt: now, successAt: now, error: null, consecutiveFailures: 0, marketTruth });
           latestDeepSymbol = symbol;
           changed = true;
@@ -275,7 +290,7 @@ export async function runDualResearchPass(
   } finally {
     running = false;
   }
-  return dualResearchStatus(observedNow());
+  return { ...dualResearchStatus(observedNow()), directionForecastCaptures };
 }
 
 /** Test isolation only; not an API endpoint or a trading control. */

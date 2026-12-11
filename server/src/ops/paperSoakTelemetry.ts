@@ -2,8 +2,8 @@ import { config } from '../config.js';
 import { auditRecord } from '../core/audit.js';
 import { dbFilePath, get, readOnlySnapshot } from '../db/db.js';
 import {
-  MAX_INTEGRITY_SAMPLE_AGE_MS, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MAX_GAP_MS,
-  PAPER_SOAK_MS, PAPER_SOAK_REVISION, SOAK_CLOSED_TRADE_TARGET, parseObservation, type PaperSoakAuditRow,
+  canFitPaperSoak, MAX_INTEGRITY_SAMPLE_AGE_MS, PAPER_SOAK_ACTION, PAPER_SOAK_ACTOR, PAPER_SOAK_MAX_GAP_MS,
+  PAPER_SOAK_MS, PAPER_SOAK_REVISION, SOAK_CLOSED_TRADE_TARGET, paperSoakIncludes, parseObservation, type PaperSoakAuditRow,
 } from '../qa/paperSoakEvidence.js';
 import { durableSessionStatus, sessionBoundToLease } from './paperSpotEntry.js';
 import { currentLease, validLeaseAt } from './lease.js';
@@ -61,13 +61,13 @@ export function paperSoakTelemetry(at = Date.now()): PaperSoakTelemetry {
       return describe('NO_ACTIVE_SESSION', 'No running Binance spot PAPER session is available to observe.');
     const { started_at: startedAt, expires_at: expiresAt } = session;
     const lease = currentLease('engine');
-    if (!positiveInteger(startedAt) || !positiveInteger(expiresAt) || startedAt > at || expiresAt <= at ||
+    if (startedAt === null || expiresAt === null || !paperSoakIncludes(at, startedAt, expiresAt) ||
         session.authorized_at !== startedAt || completeMandate(session)?.market_scope !== 'BINANCE_SPOT' ||
         !positiveInteger(session.version) || !positiveInteger(session.lease_epoch) || !lease ||
         !validLeaseAt(lease, at) || lease.expires_at < at || !sessionBoundToLease(session, lease))
       return describe('UNVERIFIED_SAMPLE', 'The current session has no valid active mandate and recorded lease scope.');
-    if (expiresAt - startedAt < PAPER_SOAK_MS)
-      return describe('MANDATE_TOO_SHORT', 'This mandate is shorter than the prospective observation window.');
+    if (!canFitPaperSoak(startedAt, expiresAt))
+      return describe('MANDATE_TOO_SHORT', 'The prospective observation window must finish before this mandate expires.');
     // Primary-key range keeps the audit lookup bounded even on a large append-only chain.
     // When the tail contains no sample, report unavailable rather than claiming zero activity.
     const row = get<PaperSoakAuditRow>(`SELECT id,ts,actor,action,detail,prev_hash,hash FROM audit_log
@@ -81,8 +81,8 @@ export function paperSoakTelemetry(at = Date.now()): PaperSoakTelemetry {
       // cohort and continuous runtime verification remain a separate staged qualification.
       const reconstructed = auditRecord(row.prev_hash, row.ts, row.actor, row.action, sample);
       if (reconstructed.hash !== row.hash || reconstructed.detail !== row.detail ||
-          row.actor !== PAPER_SOAK_ACTOR || !positiveInteger(row.ts) || row.ts < startedAt || row.ts > at ||
-          row.ts >= expiresAt || sample.revision !== revision || sample.sessionVersion !== session.version ||
+          row.actor !== PAPER_SOAK_ACTOR || !paperSoakIncludes(row.ts, startedAt, expiresAt) || row.ts > at ||
+          sample.revision !== revision || sample.sessionVersion !== session.version ||
           sample.sessionStartedAt !== startedAt || sample.mandateExpiresAt !== expiresAt || sample.leaseEpoch !== session.lease_epoch ||
           sample.integrityCheckedAt < startedAt || sample.integrityCheckedAt > row.ts ||
           row.ts - sample.integrityCheckedAt > MAX_INTEGRITY_SAMPLE_AGE_MS ||

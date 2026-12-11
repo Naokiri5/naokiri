@@ -13,6 +13,10 @@ export function synthCandles(n: number, opts: { start?: number; drift?: number; 
   return out;
 }
 
+// Synthetic quotes use the actual registered adapter IDs, never invented fixture sources.
+import '../src/providers/binance.js';
+import '../src/providers/kraken.js';
+import '../src/providers/coinbase.js';
 import { market } from '../src/market/store.js';
 import { closeDb, openDb, run, J } from '../src/db/db.js';
 import { seedStrategies } from '../src/lab/lab.js';

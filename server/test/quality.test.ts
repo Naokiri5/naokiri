@@ -81,6 +81,18 @@ describe('data quality gate (Part 32.2)', () => {
     market.deep.get(inst.id)!.book!.ts = T + 60_000;
     expect(assessQuality(inst.id, '1h', T).status).toBe('FAIL');
   });
+  it('refuses invented source identities and excludes a registered, unrelated market', () => {
+    const cross = market.deep.get(inst.id)!.cross;
+    const quote = cross.kraken;
+    delete cross.kraken;
+    cross.invented = { ...quote, price: quote.price * 10, venue: 'invented', ts: T + 60_000 };
+    cross.googlenews = { ...quote, venue: 'googlenews' };
+    const quality = assessQuality(inst.id, '1h', T);
+    expect(quality).toMatchObject({ status: 'WARN', independentSources: 1, sources: ['binance'], maxDeviationPct: null });
+    market.instruments.set(inst.id, { ...inst, venue: 'invented' });
+    market.tickers.get(inst.id)!.source = 'invented';
+    expect(assessQuality(inst.id, '1h', T)).toMatchObject({ status: 'FAIL', independentSources: 0 });
+  });
   it('excludes stale cross quotes and deduplicates source identities', () => {
     const d = market.deep.get(inst.id)!;
     d.cross.kraken.ts = T - 600_000;
@@ -336,6 +348,38 @@ describe('provider circuit entry safety', () => {
     const conflicting = assessQuality(inst.id, '1h', T);
     expect(conflicting.status).toBe('FAIL');
     expect(conflicting.issues.join()).toMatch(/deviation/);
+  });
+
+  it('blocks new entries on shared throttling while independent REFLEX settles a protective stop', async () => {
+    freshDb();
+    market.reset();
+    const held = seedInstrument('ETHUSDT', { seed: 2 });
+    const next = seedInstrument('SOLUSDT', { seed: 3 });
+    acceptPolicy('owner', DEFAULT_POLICY);
+    updateControl('owner', { mode: 'PAPER' });
+    ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000);
+    expect(submitFixtureEntry(report(held.inst.id, held.last, 'PAPER_TRADE'), 'bot').ok).toBe(true);
+    config.offline = false;
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 429, headers: { 'retry-after': '1' } })));
+      await expect(fetchProvider('binance', urls.binance)).rejects.toMatchObject({ status: 429 });
+      config.offline = offline;
+      const proposed = { ...report(next.inst.id, next.last, 'PAPER_TRADE'), id: 'dec_throttle_next', candidateId: 'cand_throttle_next' };
+      const denied = submitFixtureEntry(proposed, 'bot');
+      expect(denied.ok).toBe(false);
+      expect(denied.reason).toContain('DATA_QUALITY_FAIL:primary provider binance rate-limit cooldown active');
+      expect(openPositions()).toHaveLength(1);
+      setBook(held.inst.id, held.last * 0.96);
+      monitorPositions();
+      expect(openPositions()).toHaveLength(0);
+      expect(reconcile().ok).toBe(true);
+    } finally {
+      vi.advanceTimersByTime(1000);
+      config.offline = false;
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
+      await fetchProvider('binance', urls.binance);
+      config.offline = offline;
+    }
   });
 
   it('denies a new paper entry at the existing OMS write boundary but settles a protective stop using fresh depth', async () => {

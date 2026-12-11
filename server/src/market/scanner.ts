@@ -48,8 +48,11 @@ function rejectLog(symbol: string, stage: string, reason: string) {
   rejections.push({ at: Date.now(), symbol, stage, reason }); if (rejections.length > 500) rejections.splice(0, rejections.length - 500);
 }
 
-export function buildContext(cand: Candidate): WorkerContext {
-  const d = market.deep.get(cand.instrumentId)!; const t = market.tickers.get(cand.instrumentId);
+function buildCandidateContext(cand: Candidate) {
+  const d = market.deep.get(cand.instrumentId)!;
+  const observed = market.tickers.get(cand.instrumentId);
+  const t = observed ? { ...observed } : null;
+  const quoteSampledAtMs = Date.now();
   const btc = market.deep.get('crypto:binance:BTCUSDT');
   const pol = currentPolicy()?.policy ?? DEFAULT_POLICY;
   const acct = accountState();
@@ -61,7 +64,7 @@ export function buildContext(cand: Candidate): WorkerContext {
   const asOf = Date.now();
   const frameQuality = Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, assessQuality(cand.instrumentId, iv, asOf)]));
   const btcQuality = { '1h': assessQuality('crypto:binance:BTCUSDT', '1h', asOf), '4h': assessQuality('crypto:binance:BTCUSDT', '4h', asOf) };
-  return detachWorkerContext({
+  const context = detachWorkerContext({
     candidate: cand,
     f: Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, frameQuality[iv].status === 'FAIL' ? null : d.engines[iv].last])),
     frameQuality: { ...frameQuality, btc1h: btcQuality['1h'], btc4h: btcQuality['4h'] },
@@ -75,6 +78,19 @@ export function buildContext(cand: Candidate): WorkerContext {
     breadth: marketBreadth(),
     strategyStats: ss ? { trades: ss.trades, expectancyR: ss.expectancyR, profitFactor: ss.profitFactor } : null,
   });
+  return { context, proposalTicker: { ticker: t, quoteSampledAtMs } };
+}
+
+export function buildContext(cand: Candidate): WorkerContext {
+  return buildCandidateContext(cand).context;
+}
+
+function captureProposalContext(candidate: Candidate, reason: string) {
+  const { context, proposalTicker } = buildCandidateContext(candidate);
+  const proposal = recordOpportunity({ kind: 'PROPOSAL', instrumentId: candidate.instrumentId, strategyId: candidate.strategyId,
+    dedupeKey: `proposal:${candidate.id}`, reason, candidate: context.candidate, ctx: context, proposalTicker });
+  if (!proposal.snapshotId) throw new Error('WORKER_SNAPSHOT_UNAVAILABLE');
+  return freezeWorkerContext({ ...context, memorySnapshotId: proposal.snapshotId });
 }
 
 export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: string) => void, continueScan?: () => boolean) {
@@ -128,10 +144,7 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
       try {
       const cand: Candidate = { id: uid('cand'), eventId: `${inst.symbol}:${s.interval}:${f1.t}`, traceId: uid('trace'), instrumentId: id, symbol: inst.symbol, base: inst.base, market: 'crypto', venue: 'binance',
         strategyId: s.id, strategyVersion: s.version, interval: s.interval, signal: sig, regime: reg.regime, createdAt: Date.now() };
-      const captured = buildContext(cand);
-      const proposalMemory = recordOpportunity({ kind: 'PROPOSAL', instrumentId: id, strategyId: s.id, dedupeKey: `proposal:${cand.id}`, reason: sig.reasons.join('; '), candidate: captured.candidate, ctx: captured });
-      if (!proposalMemory.snapshotId) throw new Error('WORKER_SNAPSHOT_UNAVAILABLE');
-      const ctx = freezeWorkerContext({ ...captured, memorySnapshotId: proposalMemory.snapshotId });
+      const ctx = captureProposalContext(cand, sig.reasons.join('; '));
       const qci = await runConsensus(ctx);
       if (continueScan && !continueScan()) return { candidates, universe: market.universe.length, settlementCursor };
       // Never turn a waiting key's old signal into a new decision after its candle expired/superseded during QCI.
@@ -176,10 +189,7 @@ export async function analyzeInstrument(id: string, strategyId?: string): Promis
     const sig = f1 && s.suitableRegimes.includes(reg.regime) && stab.stability === 'STABLE' ? s.generate(f1) : null;
     if (!sig) continue;
     const cand: Candidate = { id: uid('cand'), eventId: `${inst.symbol}:manual:${Date.now()}`, traceId: uid('trace'), instrumentId: id, symbol: inst.symbol, base: inst.base, market: 'crypto', venue: 'binance', strategyId: s.id, strategyVersion: s.version, interval: s.interval, signal: sig, regime: reg.regime, createdAt: Date.now() };
-    const captured = buildContext(cand);
-    const proposalMemory = recordOpportunity({ kind: 'PROPOSAL', instrumentId: id, strategyId: s.id, dedupeKey: `proposal:${cand.id}`, reason: sig.reasons.join('; '), candidate: captured.candidate, ctx: captured });
-    if (!proposalMemory.snapshotId) throw new Error('WORKER_SNAPSHOT_UNAVAILABLE');
-    const ctx = freezeWorkerContext({ ...captured, memorySnapshotId: proposalMemory.snapshotId });
+    const ctx = captureProposalContext(cand, sig.reasons.join('; '));
     const qci = await runConsensus(ctx);
     const rep = decide(ctx.candidate, ctx, qci, ctx.strategyStats, 0, 'MANUAL');
     lastDecisions.push(rep); if (lastDecisions.length > 300) lastDecisions.shift();

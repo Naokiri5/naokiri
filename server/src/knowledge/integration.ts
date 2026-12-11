@@ -1,7 +1,6 @@
 import { all, P } from '../db/db.js';
 import { STRATEGY_CONCEPTS, DOMAIN_CONCEPTS } from './taxonomy.js';
-import { passageLocation } from './retrieval.js';
-import { search } from './search.js';
+import { passageLocation, search } from './retrieval.js';
 
 /**
  * Read-only bridges from the knowledge base into MIA (Part 4). Every function here returns explanatory references;

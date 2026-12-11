@@ -6,9 +6,11 @@ export const DIRECTION_MODEL_VERSION = 'empirical-direction-v1';
 export const DIRECTION_FORECAST_TARGET = 'DIRECTION_WITH_DEADBAND';
 export const DIRECTION_FORECAST_SOURCE = 'BINANCE_USDM_PUBLIC_CLOSED_BAR';
 export const DIRECTION_DEADBAND_BPS: Readonly<Record<Interval, number>> = { '15m': 10, '1h': 20, '4h': 40 };
+export const DIRECTION_REGISTRATION_MAX_LAG_MS = 60_000;
 const MIN_TRAINING_RETURNS = 24;
 const MIN_EVALUATION_RETURNS = 24;
-const MAX_CANDLES = 400;
+export const DIRECTION_MIN_CANDLES = 1 + MIN_TRAINING_RETURNS + MIN_EVALUATION_RETURNS;
+export const DIRECTION_MAX_CANDLES = 400;
 const LOWER_QUANTILE = 0.1;
 const UPPER_QUANTILE = 0.9;
 const UNIFORM: ScenarioProbabilities = { BULLISH: 1 / 3, SIDEWAYS: 1 / 3, BEARISH: 1 / 3 };
@@ -53,16 +55,18 @@ export function directionOutcome(growth: number, deadbandBps: number): ScenarioO
  */
 export function buildDirectionForecast(
   instrumentId: string, horizon: Interval, candles: readonly Candle[], asOf: number,
+  closedBarCutoffAt = asOf,
 ): DirectionForecast | null {
   if (typeof instrumentId !== 'string' || !instrumentId.trim() || !Object.hasOwn(INTERVAL_MS, horizon)
       || !Number.isSafeInteger(asOf) || asOf <= 0 || !Array.isArray(candles)
-      || candles.length < 1 + MIN_TRAINING_RETURNS + MIN_EVALUATION_RETURNS || candles.length > MAX_CANDLES) return null;
+      || !Number.isSafeInteger(closedBarCutoffAt) || closedBarCutoffAt <= 0 || closedBarCutoffAt > asOf
+      || candles.length < DIRECTION_MIN_CANDLES || candles.length > DIRECTION_MAX_CANDLES) return null;
   const duration = INTERVAL_MS[horizon];
   for (const bar of candles) {
     if (!bar || !Number.isSafeInteger(bar.t) || (bar.closeTime != null &&
         (!Number.isSafeInteger(bar.closeTime) || bar.closeTime < bar.t || bar.closeTime > bar.t + duration))) return null;
   }
-  if (validateCandles(candles, horizon, asOf).length) return null;
+  if (validateCandles(candles, horizon, closedBarCutoffAt).length) return null;
 
   const reference = candles[candles.length - 1];
   const referenceAt = reference.t + duration;

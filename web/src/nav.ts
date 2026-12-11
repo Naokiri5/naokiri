@@ -6,6 +6,10 @@
 export interface NavPage { to: string; icon: string; label: string; desc: string; keywords?: string[] }
 export interface NavGroup { id: string; label: string; icon: string; desc: string; pages: NavPage[]; /** extra path prefixes that belong to this group (detail routes) */ also?: string[] }
 
+/** A decision ID from stored evidence must occupy exactly one URL segment. */
+export const decisionRecordPath = (id: unknown): string | undefined =>
+  typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? `/decision/${encodeURIComponent(id)}` : undefined;
+
 const LEGACY_NAV_GROUPS: NavGroup[] = [
   { id: 'home', label: 'Home', icon: '⌂', desc: 'Account, risk and market overview', pages: [
     { to: '/overview', icon: '◎', label: 'Overview', desc: 'Paper account, risk monitor, opportunities and activity', keywords: ['dashboard', 'home', 'summary', 'start'] },

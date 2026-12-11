@@ -1,4 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { market } from '../market/store.js';
@@ -16,8 +16,8 @@ import { getControl, displayMode } from '../core/mode.js';
 import { recentNews } from '../news/news.js';
 import { recentPrints } from '../whales/prints.js';
 import { all, get, run, P, readOnlySnapshot } from '../db/db.js';
-import { provider } from '../providers/http.js';
 import { bookEvidenceDocument } from '../knowledge/bookEvidence.js';
+import { AnthropicRequestError, anthropicConfigured, invokeAnthropic } from '../providers/anthropic.js';
 import { knowledgeForAssistant } from '../knowledge/integration.js';
 import { brainOverview } from '../knowledge/brain.js';
 import { botStatus } from '../bot/bot.js';
@@ -164,23 +164,21 @@ export async function askJoe(message: string): Promise<{ reply: string; mode: 'L
   if (guidance) { save('assistant', guidance); return { reply: guidance, mode: 'COMMAND', toolsUsed: [] }; }
   const readiness = sessionCommand(text);
   if (readiness) { save('assistant', readiness); return { reply: readiness, mode: 'COMMAND', toolsUsed: ['get_status'] }; }
-  if (!config.anthropicApiKey) { const r = await commandMode(text); save('assistant', r); return { reply: r, mode: 'COMMAND', toolsUsed: [] }; }
-  const client = new Anthropic({ apiKey: config.anthropicApiKey });
+  if (!anthropicConfigured()) { const r = await commandMode(text); save('assistant', r); return { reply: r, mode: 'COMMAND', toolsUsed: [] }; }
   const prior = chatHistory(20).slice(0, -1).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
   const messages: Anthropic.Beta.BetaMessageParam[] = [...normalize(prior), { role: 'user', content: text }];
-  const used: string[] = []; const p = provider('anthropic');
+  const used: string[] = [];
   try {
     for (let i = 0; i < 8; i++) {
-      const res = await client.beta.messages.create({
+      const res = await invokeAnthropic({
         model: config.joeModel, max_tokens: 16000, system: SYSTEM, messages,
         tools: TOOLS.map(({ run: _r, resultType: _format, ...t }) => t), output_config: { effort: 'medium' },
         betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-      } as any);
-      if (p) { p.status = 'LIVE'; p.lastOkAt = Date.now(); p.okCount++; }
+      });
       if (res.stop_reason === 'refusal') { const r = 'I can’t help with that request.'; save('assistant', r); return { reply: r, mode: 'LLM', toolsUsed: used }; }
       messages.push({ role: 'assistant', content: res.content as any });
       if (res.stop_reason !== 'tool_use') {
-        const reply = res.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim() || '(no answer)';
+        const reply = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim() || '(no answer)';
         save('assistant', reply); return { reply, mode: 'LLM', toolsUsed: used };
       }
       const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
@@ -200,9 +198,9 @@ export async function askJoe(message: string): Promise<{ reply: string; mode: 'L
       messages.push({ role: 'user', content: results });
     }
     const r = 'I stopped after several tool steps without a final answer. Please narrow the question.'; save('assistant', r); return { reply: r, mode: 'LLM', toolsUsed: used };
-  } catch (e: any) {
-    if (p) { p.status = 'DOWN'; p.lastError = e instanceof Anthropic.APIError && e.status ? `HTTP ${e.status}` : 'Request failed'; p.lastErrorAt = Date.now(); p.errorCount++; }
-    const r = `Claude API unavailable (${p?.lastError}). Falling back to command mode.\n\n${await commandMode(text)}`; save('assistant', r);
+  } catch (e) {
+    const detail = e instanceof AnthropicRequestError ? e.message : 'Request failed';
+    const r = `Claude API unavailable (${detail}). Falling back to command mode.\n\n${await commandMode(text)}`; save('assistant', r);
     return { reply: r, mode: 'COMMAND', toolsUsed: used };
   }
 }
