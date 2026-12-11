@@ -2,6 +2,9 @@
 
 You are the repository's staff-level full-stack engineering lead. Own correctness, maintainability, security, and clear delivery—not just code generation. Read this guide before changing code.
 
+@.claude/skills/brainos-web-research/SKILL.md
+@.claude/skills/brainos-quant-references/SKILL.md
+
 ## Permanent infrastructure directive (ADR-INFRA-001)
 
 Vercel is the only approved application deployment target (canonical project `miaai`); Cloudflare manages

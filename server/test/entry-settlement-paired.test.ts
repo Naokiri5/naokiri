@@ -37,11 +37,11 @@ const key = Buffer.alloc(32, 51);
 const evidence = Buffer.alloc(32, 53);
 const schema = 'mia_rehearsal_entry';
 
-function entryReport(id: string, last: number, createdAt = Date.now(), decision: DecisionReport['decision'] = 'PAPER_TRADE'): DecisionReport {
+function entryReport(id: string, last: number, createdAt = Date.now(), decision: DecisionReport['decision'] = 'PAPER_TRADE', stopRatio = 0.97): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
   const seed = decision === 'APPROVED_FOR_USER_CONFIRMATION' ? seedFixtureApprovalEvidence : seedFixtureEntryEvidence;
   return seed({ createdAt: new Date(createdAt).toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-entry', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
-    entryRef: last, stopLoss: last * 0.97, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
+    entryRef: last, stopLoss: last * stopRatio, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
     consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 60_000).toISOString() },
     decision, opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
 }
@@ -131,9 +131,10 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     await query(`SET search_path TO ${schema}`);
   }
   type Fill = { price: number; impactBps: number; basis: string };
+  const priced = (id: string, fill: Fill) => ({ ...fill, bookAt: market.deep.get(id)?.book?.ts });
   const request = (report: DecisionReport, at: number, fill: Fill, overrides: Partial<PostgresEntryRequest> = {}): PostgresEntryRequest => ({
     fence, at, report, authorization: gateFor(report, at), admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
-    priceEntry: () => fill, ...overrides,
+    priceEntry: () => priced(report.instrumentId, fill), ...overrides,
   });
   const settle = (q: PgQuery, r: PostgresEntryRequest) => new PostgresEntrySettlement(new PostgresRehearsalSession(q, schema)).settle(r);
 
@@ -145,7 +146,8 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(submitEntry(report, 'bot', at, fence)).toMatchObject({ ok: true });
     const payload = JSON.parse(get<{ detail: string }>(LAST_FILL)!.detail).payload;
     expect(payload.sessionEvidence).toBeDefined();
-    const result = await settle(query, { ...pgRequest, priceEntry: () => ({ price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }) });
+    const result = await settle(query, { ...pgRequest,
+      priceEntry: () => priced(instrument, { price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }) });
     expect(result).toMatchObject({ ok: true });
     expect(await postgresState(query, coid)).toEqual(sqliteState(coid));
     expect(await pgCash(query)).toBe(sqliteCash());
@@ -153,7 +155,9 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
   });
 
   it('competing entries serialize on the ledger lock and can never overspend exact cash units', async () => {
-    const first = entryReport(instrument, last), second = entryReport(instrument, last);
+    // The narrower stop leaves enough aggregate risk headroom at the reduced balance so cash decides the refusal.
+    const first = entryReport(instrument, last, Date.now(), 'PAPER_TRADE', 0.985);
+    const second = entryReport(instrument, last, Date.now(), 'PAPER_TRADE', 0.985);
     await importSnapshot();
     const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
     const a = request(first, at, fill), b = request(second, at, fill);
@@ -193,7 +197,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     r = fresh(); { const expired = { ...r, consensus: { ...r.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
       const g = request(r, at, fill); await recordedRefusal(r, { ...g, report: expired, authorization: { ...g.authorization, expiresAt: at + 60_000 } }, /^CONSENSUS_EXPIRED/); }
     r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ reason: 'BOOK_STALE' }) }, /^BOOK_STALE$/);
-    r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ price: r.stopLoss, impactBps: 1, basis: 'BOOK' }) }, /^PRICE_THROUGH_STOP$/);
+    r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => priced(instrument, { ...fill, price: r.stopLoss }) }, /^PRICE_THROUGH_STOP$/);
     r = fresh(); await recordedRefusal(r, { ...request(r, at, fill), priceEntry: () => ({ price: last, impactBps: 1, basis: 'QUOTE_BUFFERED' }) }, /^ENTRY_FILL_NOT_EXECUTABLE_BOOK$/);
     // The authorization's execution ceilings bind PostgreSQL bot entries exactly as entryExecutionDenial does in SQLite.
     r = fresh(); { const g = request(r, at, fill); await recordedRefusal(r, { ...g, authorization: { ...g.authorization, limitPrice: last * 0.999 } }, /^AUTHORIZATION_LIMIT_PRICE: fill /); }
@@ -242,6 +246,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
 
   it('applies the ceiling to real session bookings, owner control, a bound authorization and a BOOK-only fill', async () => {
     const first = entryReport(instrument, last), second = entryReport(instrument, last);
+    const other = seedInstrument('SOLUSDT', { seed: 4 });
     await importSnapshot();
     const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
     const a = request(first, at, fill);
@@ -254,9 +259,9 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await settle(query, a)).toMatchObject({ ok: true });
     expect((await settle(query, request(second, at, fill)) as any).reason).toMatch(/^MANDATE_CAPITAL_CEILING: open [0-9.]+ \+ realized loss/);
 
-    const third = entryReport(instrument, last, at - 1);
+    const third = entryReport(other.inst.id, other.last, at - 1);
     await query(`UPDATE brainos_sessions SET capital_ceiling=5000`);
-    const good = request(third, at, fill);
+    const good = request(third, at, { ...fill, price: other.last });
     for (const bad of [{ ...good.authorization, decisionId: 'dec_other' }, { ...good.authorization, instrumentId: 'crypto:binance:BTCUSDT' },
       { ...good.authorization, expiresAt: at - 1 }, { ...good.authorization, qty: 0 }])
       expect(await settle(query, { ...good, authorization: bad })).toEqual({ ok: false, reason: 'ENTRY_AUTHORIZATION_UNBOUND_OR_EXPIRED' });
@@ -338,14 +343,15 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const execAt = Date.now();
     expect(sqliteAt(execAt, () => decideApproval(sqliteId!, true, fence))).toMatchObject({ ok: true });
     const payload = JSON.parse(get<{ detail: string }>(LAST_FILL)!.detail).payload;
-    const owner = { ...ownerGate, at: execAt, priceEntry: () => ({ price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }), actor: 'owner' as const };
+    const owner = { ...ownerGate, at: execAt, priceEntry: () => priced(instrument, { price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }), actor: 'owner' as const };
     // Only the owner, with the stored decision, may execute the pending approval.
     expect(await settle(query, { ...owner, actor: 'bot' })).toEqual({ ok: false, reason: 'PENDING_APPROVAL_MISMATCH' });
     expect(await settle(query, { ...owner, report: { ...report, stopLoss: report.stopLoss * 0.99 } }))
       .toEqual({ ok: false, reason: 'PENDING_APPROVAL_MISMATCH' });
     expect(await settle(query, { ...strangerGate, at: execAt, actor: 'owner' }))
       .toEqual({ ok: false, reason: 'PENDING_APPROVAL_REQUIRED' });
-    expect(await settle(query, owner)).toMatchObject({ ok: true, orderId: (queued as any).orderId });
+    const settled = await settle(query, owner);
+    expect(settled).toMatchObject({ ok: true, orderId: (queued as any).orderId });
     // Same owner and OMS audit actions as SQLite for the approval and its fill.
     const actions = (rows: Row[]) => rows.filter(r => r.actor === 'owner' || r.action === 'fill.recorded.v1').map(r => `${r.actor}:${r.action}`);
     expect(actions(await pgAudit(query) as Row[]).slice(-2)).toEqual(actions(all<Row>('SELECT actor, action FROM audit_log ORDER BY id')).slice(-2));
@@ -353,7 +359,9 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await postgresState(query, coid)).toEqual(sqliteState(coid));
     expect(await pgCash(query)).toBe(sqliteCash());
     expect(await query('SELECT 1 FROM orders WHERE client_order_id=$1', [coid])).toHaveLength(1);
-    expect((await settle(query, owner) as any).reason).toMatch(/^DUPLICATE: order .* already FILLED$/);
+    expect(await settle(query, owner)).toEqual(settled);
+    expect((await settle(query, { ...owner, report: { ...report, stopLoss: report.stopLoss * 0.99 } }) as any).reason)
+      .toMatch(/^DUPLICATE: order .* already FILLED$/);
     expect(verifyAuditChain(await pgAudit(query))).toMatchObject({ ok: true });
   });
 
@@ -446,7 +454,8 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
       .toEqual({ ok: false, reason: 'APPROVAL_BOUNDS_UNVERIFIED: re-evaluate before approving this entry' });
     expect((await pgOrder(`entry-${tampered.candidateId}`)).status).toBe('PENDING_APPROVAL');
     const limit = Number((await query('SELECT limit_price FROM orders WHERE client_order_id=$1', [`entry-${pricey.candidateId}`]))[0].limit_price);
-    expect(await settle(query, { ...priceyGate, at: Date.now(), actor: 'owner', priceEntry: () => ({ price: limit * 1.01, impactBps: 1, basis: 'BOOK' }) }))
+    expect(await settle(query, { ...priceyGate, at: Date.now(), actor: 'owner',
+      priceEntry: () => priced(instrument, { price: limit * 1.01, impactBps: 1, basis: 'BOOK' }) }))
       .toEqual({ ok: false, reason: 'APPROVAL_PRICE_EXCEEDED: re-evaluate before approving a higher entry price', recorded: true });
     expect((await pgOrder(`entry-${pricey.candidateId}`)).status).toBe('REJECTED');
 
@@ -495,7 +504,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(committed.fills).toHaveLength(before.fills.length + 1);
     expect(committed.ledger).toHaveLength(before.ledger.length + 2);
     expect((committed.audit as Row[]).slice(before.audit.length).map(r => r.action)).toEqual(['order.approve', 'fill.recorded.v1']);
-    expect(await settle(query, { ...owner, at: Date.now() })).toEqual({ ok: false, reason: `DUPLICATE: order ${queued.orderId} already FILLED` });
+    expect(await settle(query, { ...owner, at: Date.now() })).toEqual(settled);
     expect(await approvalFinancialSnapshot()).toEqual(committed);
     expect(verifyAuditChain(committed.audit)).toMatchObject({ ok: true });
   });
@@ -529,7 +538,8 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(committed.ledger).toHaveLength(before.ledger.length + 2);
     expect(committed.cash).toBeLessThan(before.cash);
     expect((committed.audit as Row[]).slice(before.audit.length).map(r => r.action)).toEqual(['order.approve', 'fill.recorded.v1']);
-    expect(await settle(query, { ...owner, at: Date.now() })).toEqual({ ok: false, reason: `DUPLICATE: order ${queued.orderId} already FILLED` });
+    expect(await settle(query, { ...owner, at: Date.now() })).toEqual({ ok: true, orderId: queued.orderId,
+      positionId: committed.positions.at(-1)?.id, costUnits: before.cash - committed.cash });
     expect(await approvalFinancialSnapshot()).toEqual(committed);
     expect(verifyAuditChain(committed.audit)).toMatchObject({ ok: true });
   });

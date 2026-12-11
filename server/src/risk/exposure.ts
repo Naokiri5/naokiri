@@ -2,6 +2,27 @@ import { market } from '../market/store.js';
 import { bookAge, QUALITY_LIMITS } from '../market/quality.js';
 import type { PositionRow } from '../portfolio/ledger.js';
 
+export function positionCapacityDenials(positions: readonly { instrument: string }[], instrumentId: string,
+  maxConcurrentPositions: number): string[] {
+  const denials: string[] = [];
+  if (positions.length >= maxConcurrentPositions) denials.push(`MAX_CONCURRENT_POSITIONS ${positions.length}`);
+  if (positions.some(position => position.instrument === instrumentId)) denials.push('DUPLICATE_INSTRUMENT_POSITION');
+  return denials;
+}
+
+export function entryLossPerUnit(entryPrice: number, conservativeStopFill: number, feeRate: number): number {
+  return entryPrice - conservativeStopFill + feeRate * (entryPrice + conservativeStopFill);
+}
+
+export function aggregateOpenRisk(equity: number, currentOpenRisk: number, prospectiveLoss: number,
+  maxOpenRiskPct: number): { remaining: number; denial: string | null } {
+  const remaining = equity * (maxOpenRiskPct / 100) - currentOpenRisk;
+  const denial = prospectiveLoss > remaining + 1e-9
+    ? `AGGREGATE_OPEN_RISK ${(((currentOpenRisk + prospectiveLoss) / equity) * 100).toFixed(2)}% > ${maxOpenRiskPct}%`
+    : null;
+  return { remaining, denial };
+}
+
 /** Marked gross notional of an open long position. The gate separately verifies executable liquidation depth.
  * A fresh receipt cannot make an old provider quote usable. Missing/invalid evidence cannot free headroom. */
 export function markedExposure(position: PositionRow, nowTs: number): number | null {
