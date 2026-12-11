@@ -22,7 +22,8 @@
     "test:pg16": "bash scripts/verify-postgres16.sh",
     "verify:post-deploy": "node --import tsx server/src/qa/verify-post-deploy.ts",
     "verify:engineering-evidence": "node --import tsx server/src/qa/verify-engineering-evidence.ts",
-    "test:qif-all": "npm run test:pg16 && bash scripts/verify-brainos-phases.sh --full"
+    "test:qif-all": "npm run test:pg16 && bash scripts/verify-brainos-phases.sh --full",
+    "report:bundle": "node scripts/bundle-report.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

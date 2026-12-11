@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createEventCoalescer, type EventCoalescer } from './runtime/photon/eventCoalescer';
 
 /** Auth mode is fetched from MIA's existing server-owned session endpoint. */
 export const authInfo: { mode: 'privy' | 'passphrase' } = { mode: 'privy' };
@@ -52,13 +53,13 @@ export function useStream(fn: Handler) { const ref = useRef(fn); ref.current = f
 /** A serial poll must recover from a stalled request rather than suppress all future refreshes. */
 const SERIAL_API_TIMEOUT_MS = 15_000;
 
-/** Fetch + auto-refresh on listed stream topics (debounced) and optional interval. */
+/** Fetch + auto-refresh on listed stream topics (coalesced, bounded wait) and optional interval. */
 export function useApi<T = any>(path: string | null, opts: { topics?: string[]; every?: number; isolatePath?: boolean; nonOverlapping?: boolean } = {}) {
   const [data, setData] = useState<T | null>(null); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
   const [dataPath, setDataPath] = useState<string | null>(null); const [errorPath, setErrorPath] = useState<string | null>(null);
   /** Monotonic (performance.now()) time the newest successful request was SENT; conservative for freshness checks. */
   const [requestedAt, setRequestedAt] = useState<number | null>(null);
-  const timer = useRef<number | null>(null); const seq = useRef(0); const scope = useRef(0);
+  const coalescer = useRef<EventCoalescer | null>(null); const seq = useRef(0); const scope = useRef(0);
   const effectPath = useRef<{ path: string | null } | null>(null);
   const controllers = useRef(new Map<AbortController, number | null>());
   const active = useRef<{ path: string; done: Promise<void>; followup?: Promise<void> } | null>(null);
@@ -108,6 +109,9 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
   const reload = useCallback(() => load('manual'), [load]);
   useEffect(() => {
     effectPath.current = { path };
+    // Stream-triggered refetches: a burst becomes one read, never delayed past the coalescer's max wait.
+    const topicRefresh = createEventCoalescer(() => void load('auto'));
+    coalescer.current = topicRefresh;
     void load('auto');
     const interval = opts.every && path ? window.setInterval(() => void load('auto'), opts.every) : null;
     return () => {
@@ -118,19 +122,13 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
       }
       controllers.current.clear(); active.current = null;
       if (interval !== null) window.clearInterval(interval);
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
+      topicRefresh.cancel();
+      if (coalescer.current === topicRefresh) coalescer.current = null;
     };
   }, [load, opts.every, path]);
   useStream((topic) => {
     if (!path || !opts.topics?.includes(topic)) return;
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      void load('auto');
-    }, 600);
+    coalescer.current?.signal();
   });
   return {
     data: opts.isolatePath && dataPath !== path ? null : data,
