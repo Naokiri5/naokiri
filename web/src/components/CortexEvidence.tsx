@@ -9,6 +9,7 @@ export interface CortexPerception {
   tradingAuthority: false;
   reasons: readonly string[];
   frame: PerceptionFrame | null;
+  formulaEvidenceStatus?: 'CAPTURED' | 'NOT_CAPTURED' | 'UNVERIFIED';
 }
 
 interface PerceptionFrame {
@@ -35,6 +36,13 @@ interface PerceptionFrame {
   staleInputs: readonly string[];
   recall: OutcomeRecall | null;
   recallUnavailableReason: 'NOT_CAPTURED' | 'CAPTURED_RECALL_UNVERIFIED' | null;
+  formulaEvidence?: {
+    schemaVersion: 'mia.ditas.f02.v1'; formulaId: 'F02'; formulaVersion: '1'; financialAuthority: false;
+    instrumentId: string; timeframe: '15m' | '1h' | '4h'; contextHash: string;
+    barOpenAtMs: number; barReceivedAtMs: number; inputAvailableThroughMs: number; capturedAtMs: number;
+    definitionHash: string; manifestHash: string; evidenceHash: string;
+    outputs: readonly { period: 20 | 50; parameterHash: string; value: number }[];
+  };
 }
 
 interface OutcomeRecall {
@@ -63,6 +71,35 @@ function ReasonList({ values }: { values: readonly string[] }) {
   return Array.isArray(values) && values.length > 0
     ? <ul>{values.filter(reason => typeof reason === 'string').map((reason, index) => <li key={index}>{reason.replaceAll('_', ' ')}</li>)}</ul>
     : null;
+}
+
+const isDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function RecordedEma({ frame, status }: { frame: PerceptionFrame; status: CortexPerception['formulaEvidenceStatus'] }) {
+  const evidence = frame.formulaEvidence;
+  if ((status === undefined || status === 'NOT_CAPTURED') && evidence === undefined)
+    return <Empty>Moving-average evidence was not captured in the original snapshot.</Empty>;
+  if (status !== 'CAPTURED' || !evidence || evidence.schemaVersion !== 'mia.ditas.f02.v1' ||
+      evidence.formulaId !== 'F02' || evidence.formulaVersion !== '1' || evidence.financialAuthority !== false ||
+      evidence.instrumentId !== frame.instrumentId || evidence.contextHash !== frame.contextHash ||
+      !['15m', '1h', '4h'].includes(evidence.timeframe) ||
+      ![evidence.contextHash, evidence.manifestHash, evidence.definitionHash, evidence.evidenceHash].every(isDigest) ||
+      ![evidence.barOpenAtMs, evidence.barReceivedAtMs, evidence.inputAvailableThroughMs, evidence.capturedAtMs].every(Number.isSafeInteger) ||
+      evidence.barOpenAtMs <= 0 || evidence.barOpenAtMs >= evidence.barReceivedAtMs ||
+      evidence.barReceivedAtMs > evidence.inputAvailableThroughMs || evidence.inputAvailableThroughMs > evidence.capturedAtMs ||
+      evidence.capturedAtMs !== Date.parse(frame.snapshotCapturedAt) || !Array.isArray(evidence.outputs) || evidence.outputs.length !== 2 ||
+      evidence.outputs.some((output, i) => output?.period !== (i === 0 ? 20 : 50) ||
+        !isDigest(output.parameterHash) || !Number.isFinite(output.value) || output.value <= 0))
+    return <Empty>Captured moving-average evidence could not be verified.</Empty>;
+  return <details>
+    <summary>Recorded moving averages · {evidence.timeframe} · F02 v{evidence.formulaVersion}</summary>
+    <dl className="mia-facts">
+      <dt>EMA 20</dt><dd>{fmt.px(evidence.outputs[0].value)}</dd>
+      <dt>EMA 50</dt><dd>{fmt.px(evidence.outputs[1].value)}</dd>
+      <dt>Latest input receipt</dt><dd><RecordedTime value={evidence.inputAvailableThroughMs} /></dd>
+      <dt>Formula manifest</dt><dd><code>{evidence.manifestHash}</code></dd>
+    </dl>
+  </details>;
 }
 
 function PriorOutcomes({ frame }: { frame: PerceptionFrame }) {
@@ -152,6 +189,7 @@ export function CortexEvidence({ perception }: { perception?: CortexPerception |
             </tr>)}</tbody>
           </table></div>}
         </details>
+        <RecordedEma frame={frame} status={perception?.formulaEvidenceStatus} />
         <h3>Prior PAPER outcomes</h3>
         <PriorOutcomes frame={frame} />
       </>}

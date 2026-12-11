@@ -15,7 +15,7 @@ import type { ChoiceShadowRound } from '../choice/arbitration.js';
 import { assertWriteFence, type LeaseFence } from '../ops/lease.js';
 import type { DirectionForecast } from './directionForecast.js';
 import type { DirectionInputLineage } from './directionInput.js';
-import { buildWorkingMemorySeed, captureStrategyRegimePolicy, memoryEventContentHash } from './memoryEvidence.js';
+import { buildWorkingMemorySeed, captureF02Evidence, captureStrategyRegimePolicy, memoryEventContentHash } from './memoryEvidence.js';
 import { recallPriorOutcomes } from './recall.js';
 export { readVerifiedWorkerContextSnapshot, verifyWorkerContextSnapshot } from './memoryEvidence.js';
 
@@ -42,6 +42,12 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
     ? captureStrategyRegimePolicy(candidate, strategyById(candidate.strategyId)) : null;
   const workerEvidence = ctx ? workerContextEvidence(ctx) : undefined;
   const workerContextHash = workerEvidence ? sha256(canonical(workerEvidence)) : undefined;
+  const signalEngine = proposal && candidate?.instrumentId === instrumentId && d?.instrument.id === instrumentId &&
+    d.instrument.venue === 'binance' && d.instrument.market === 'crypto' && d.instrument.symbol === candidate.symbol
+    ? d.engines[candidate.interval] : undefined;
+  const f02Evidence = signalEngine && workerEvidence && workerContextHash
+    ? captureF02Evidence({ asOf, context: workerEvidence.context, contextHash: workerContextHash, instrumentId,
+      point: signalEngine.chartEmaObservations(1)[0], inputAvailableThrough: signalEngine.chartEmaInputsAvailableThrough() }) : null;
   const capturedFingerprint = ctx ? fingerprint(ctx, asOf) : null;
   // The scanner reaches this before QCI. Freeze what was actually available at
   // capture, once; decisions and owner reads reuse these same immutable bytes.
@@ -62,6 +68,7 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
     ...(workerEvidence ? { workerContextEvidence: workerEvidence, workerContextHash } : {}),
     ...(workingMemory ? { workingMemory } : {}),
     ...(strategyRegimePolicy ? { strategyRegimePolicy } : {}),
+    ...(f02Evidence ? { f02Evidence } : {}),
     lineage: { intelligence: 'deterministic-workers', modelVersion: null, promptVersion: null, calibrationId: null, strategyVersions: STRATEGIES.map(s => ({ id: s.id, version: s.version })), note: 'No LLM prediction probability used by deterministic decision path.' },
   };
 }

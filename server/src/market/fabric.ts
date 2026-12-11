@@ -169,6 +169,53 @@ export function validateCandleBatch(candles: readonly Candle[], interval: Interv
 
 /** Minimum validated contiguous closed candles needed to rebuild an engine after an unbridgeable gap (EMA200 + margin). */
 export const REBUILD_MIN_BARS = 300;
+
+const CANDLE_VALUE_FIELDS = ['o', 'h', 'l', 'c', 'v', 'qv', 'n', 'tbv'] as const;
+type CandleValueField = typeof CANDLE_VALUE_FIELDS[number];
+type CandleConflict = Partial<Record<CandleValueField, number>>;
+// Only retained canonical candle timestamps can enter this map. An unresolved conflict prevents
+// that engine from advancing, so its actual retained history bounds the map without a second buffer.
+// A validated full-window rebuild creates a different engine and leaves this metadata collectible.
+const candleConflicts = new WeakMap<FeatureEngine, Map<number, CandleConflict>>();
+
+function unresolvedCandleConflicts(engine: FeatureEngine, closed: readonly Candle[], interval: Interval, nowTs: number, validBatch: boolean): string[] {
+  let pending = candleConflicts.get(engine);
+  const retained = new Map(engine.candles.map(c => [c.t, c]));
+  for (const candle of closed) {
+    const prior = retained.get(candle.t);
+    if (!prior) continue;
+    // A different malformed/future row cannot erase a valid finalized contradiction.
+    // Reuse canonical validation at this bar's close to check its fields/timestamps
+    // without treating retained historical overlap as a stale standalone history.
+    const closedAt = candle.t + INTERVAL_MS[interval];
+    if (!validBatch && (!Number.isSafeInteger(nowTs) || nowTs < 0 || closedAt > nowTs ||
+        validateCandles([candle], interval, closedAt).length)) continue;
+    for (const field of CANDLE_VALUE_FIELDS) {
+      const expected = prior[field], value = candle[field];
+      // Absence is not contradictory evidence. Do not enrich or rewrite the already-derived
+      // feature state when an optional field first appears in an overlapping source batch.
+      if (expected === undefined || value === undefined || expected === value) continue;
+      if (!pending) { pending = new Map(); candleConflicts.set(engine, pending); }
+      const conflict = pending.get(candle.t) ?? {};
+      conflict[field] ??= expected;
+      pending.set(candle.t, conflict);
+    }
+  }
+  if (validBatch) {
+    const observed = new Map(closed.map(c => [c.t, c]));
+    for (const [timestamp, conflict] of pending ?? []) {
+      const candle = observed.get(timestamp);
+      // Recovery must actually observe every disputed value. An omitted optional field or
+      // an otherwise valid, unrelated batch cannot make a known contradiction disappear.
+      if (candle && CANDLE_VALUE_FIELDS.every(field => conflict[field] === undefined || candle[field] === conflict[field])) {
+        pending!.delete(timestamp);
+      }
+    }
+  }
+  if (!pending?.size) { candleConflicts.delete(engine); return []; }
+  return [...pending.keys()].sort((a, b) => a - b).map(timestamp => `conflicting closed candle at ${timestamp}`);
+}
+
 /** Bad source batches never alter indicators; the quality gate remains failed until recovery. */
 export function ingestCandleBatch(state: DeepState, interval: Interval, candles: readonly Candle[], nowTs: number, closedBefore = nowTs) {
   const result = validateCandleBatch(candles, interval, nowTs, closedBefore);
@@ -179,14 +226,16 @@ export function ingestCandleBatch(state: DeepState, interval: Interval, candles:
   // A batch that is itself fully valid, contiguous, entirely newer than the cache and long enough to warm every
   // indicator (EMA200) REBUILDS the engine from that window. Anything less keeps the quality gate failed.
   if (gap && !result.issues.length && result.closed.length >= REBUILD_MIN_BARS && result.closed[0].t > engine.lastT) {
-    const fresh = new FeatureEngine(); fresh.ingest(result.closed); state.engines[interval] = fresh;
+    const fresh = new FeatureEngine({ chartObservations: true });
+    fresh.ingest(result.closed.map(c => ({ ...c })), nowTs); state.engines[interval] = fresh;
     state.integrityIssues ??= {}; state.integrityIssues[interval] = []; state.candleFetchedAt[interval] = nowTs;
-    if (result.forming) state.forming[interval] = result.forming; else delete state.forming[interval];
+    if (result.forming) state.forming[interval] = { ...result.forming }; else delete state.forming[interval];
     bus.publish('health', { type: 'market-data-integrity', instrumentId: state.instrument.id, interval, source: state.instrument.venue, at: nowTs, status: 'REBUILT',
       issues: [`history rebuilt from ${result.closed.length} validated candles after a gap since ${new Date(engine.lastT).toISOString()}`] });
     return result.closed.length;
   }
   if (gap) result.issues.push('missing candles between cached history and source batch');
+  result.issues.push(...unresolvedCandleConflicts(engine, result.closed, interval, nowTs, result.issues.length === 0));
   const previousIssues = state.integrityIssues?.[interval] ?? [];
   state.integrityIssues ??= {};
   state.integrityIssues[interval] = result.issues;
@@ -197,8 +246,9 @@ export function ingestCandleBatch(state: DeepState, interval: Interval, candles:
   });
   if (result.issues.length) return 0;
   // Repeated candles across separate refreshes are expected and handled idempotently.
-  const added = engine.ingest(result.closed);
-  if (result.forming) state.forming[interval] = result.forming;
+  // Retained evidence must not alias caller-owned provider objects after this admission boundary.
+  const added = engine.ingest(result.closed.map(c => ({ ...c })), nowTs);
+  if (result.forming) state.forming[interval] = { ...result.forming };
   else delete state.forming[interval];
   return added;
 }
@@ -206,11 +256,17 @@ export function ingestCandleBatch(state: DeepState, interval: Interval, candles:
 async function refreshCandles(id: string, interval: Interval) {
   const inst = market.instruments.get(id)!; const d = market.deepState(inst);
   const eng = d.engines[interval];
-  const limit = eng.lastT < 0 ? 400 : Math.min(400, Math.ceil((Date.now() - eng.lastT) / INTERVAL_MS[interval]) + 2);
   // A candle is final only if it closed BEFORE the request was sent (2 s margin for clock skew / cached mirror
   // responses) or a later candle exists in the same response. Judging by receive time ingested forming candles as
   // closed, and the engine then ignored the real close forever.
   const reqTs = Date.now();
+  const pending = candleConflicts.get(eng);
+  // Re-observe the earliest disputed bar through this same poller, allowing room for newer/forming bars.
+  // Binance klines and the existing historical adapter support at most 1000 rows per request. If that
+  // window cannot reach the conflict, quarantine persists unless the existing complete-window rebuild applies.
+  const limit = pending?.size
+    ? Math.min(1_000, Math.max(1, Math.ceil((reqTs - Math.min(...pending.keys())) / INTERVAL_MS[interval]) + 2))
+    : eng.lastT < 0 ? 400 : Math.min(400, Math.ceil((reqTs - eng.lastT) / INTERVAL_MS[interval]) + 2);
   const cs = await binance.klines(inst.symbol, interval, limit);
   await timed('features.incremental', () => ingestCandleBatch(d, interval, cs, Date.now(), reqTs - 2_000));
 }

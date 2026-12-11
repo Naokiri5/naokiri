@@ -7,7 +7,8 @@ import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FastRouteObservati
   type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
 import { INTERVAL_MS } from '../market/types.js';
 import type { DexPair } from '../providers/dexscreener.js';
-import { futuresResearchInstrumentId, type FuturesMarketContext, type FuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
+import { currentFuturesPremiumEvidence, futuresResearchInstrumentId,
+  type FuturesMarketContext, type FuturesResearchSnapshot } from '../providers/binanceFuturesResearch.js';
 import type { MintObservation } from '../providers/solanaRpc.js';
 
 export const DUAL_RESEARCH_VERSION = 'mia-dual-research-v1';
@@ -109,7 +110,9 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
     '1h': analyzeChart(id, '1h', snapshot.candles['1h'], snapshot.asOf),
     '4h': analyzeChart(id, '4h', snapshot.candles['4h'], snapshot.asOf),
   };
-  const marketContext = snapshot.context ?? { funding: null, openInterest: null };
+  // Current premium and schedule are independent observations. Keep the existing frozen hypothesis inputs.
+  const { markIndex, fundingSchedule, ...planMarketContext } = snapshot.context ?? { funding: null, openInterest: null };
+  const marketContext = { ...planMarketContext, ...currentFuturesPremiumEvidence({ markIndex, fundingSchedule }, snapshot.symbol, capturedAt) };
   const directionForecasts: DeepFuturesResearchResult['directionForecasts'] = {};
   for (const interval of ['15m', '1h', '4h'] as const) {
     const forecast = buildDirectionForecast(id, interval, snapshot.candles[interval], capturedAt, snapshot.asOf);
@@ -150,7 +153,7 @@ export function reconstructDeepFuturesResearch(snapshot: FuturesResearchSnapshot
   if (!marketContext.openInterest) requiredMissing.push('OPEN_INTEREST');
   const planId = createHash('sha256').update(JSON.stringify([
     'research-v2', snapshot.symbol, snapshot.asOf, h4.trend, h1.trend,
-    entryTrigger, invalidationLevel, last, marketContext, volatilityScenarios,
+    entryTrigger, invalidationLevel, last, planMarketContext, volatilityScenarios,
   ])).digest('hex');
   return {
     ...common, state, reason: triggered ? 'PATTERN_OBSERVED_BUT_FUTURES_RISK_UNVERIFIED' : 'AWAITING_15M_CONFIRMATION',

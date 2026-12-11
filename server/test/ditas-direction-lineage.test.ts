@@ -9,7 +9,8 @@ import { calibrationFor, registerDirectionForecast } from '../src/ditas/service.
 import { INTERVAL_MS, type Candle, type Interval } from '../src/market/types.js';
 import { market } from '../src/market/store.js';
 import { acquireOrRenewLease } from '../src/ops/lease.js';
-import type { FuturesResearchSnapshot, FuturesResearchSymbol } from '../src/providers/binanceFuturesResearch.js';
+import { FUTURES_CONTEXT_MAX_AGE_MS, parseFuturesMarketContext,
+  type FuturesResearchSnapshot, type FuturesResearchSymbol } from '../src/providers/binanceFuturesResearch.js';
 import { freshDb } from './helpers.js';
 
 const START = Date.UTC(2026, 10, 23, 12, 0, 5);
@@ -31,10 +32,14 @@ function fixtureSnapshot(symbol: FuturesResearchSymbol, cutoff: number): Futures
     candles: { '15m': bars('15m', cutoff), '1h': bars('1h', cutoff), '4h': bars('4h', cutoff) } };
 }
 
-async function capture() {
+async function capture(observePremium = false) {
   const state = await runDualResearchPass(async (symbol, cutoff) => {
     vi.setSystemTime(CAPTURE);
-    return fixtureSnapshot(symbol, cutoff!);
+    const snapshot = fixtureSnapshot(symbol, cutoff!);
+    if (observePremium) snapshot.context = parseFuturesMarketContext(symbol, {
+      symbol, time: START, markPrice: '101', indexPrice: '100', nextFundingTime: CAPTURE + 2_000,
+    }, null, CAPTURE, CAPTURE);
+    return snapshot;
   });
   const result = state.directionForecastCaptures.find(({ forecast }) => forecast.horizon === '15m');
   expect(result).toBeDefined();
@@ -102,6 +107,40 @@ describe('CORTEX observed futures input lineage', () => {
       inputEvidence: { locallyObserved: 0, legacy: 0, excluded: 1 },
     } });
     for (const table of ['orders', 'fills', 'positions', 'ledger_entries']) expect(all('SELECT * FROM ' + table)).toHaveLength(0);
+  });
+
+  it('publishes premium and schedule only while current and preserves the persisted forecast and event bytes', async () => {
+    const baseline = await capture();
+    const fence = acquireOrRenewLease('engine', 'premium-lineage', 3_600_000)!;
+    const original = registerDirectionForecast(baseline.forecast, fence, baseline.inputLineage)!;
+    expect(original).toBeTruthy();
+    const persisted = () => ({
+      forecasts: all('SELECT * FROM ditas_forecasts'),
+      events: all("SELECT * FROM ditas_events WHERE kind='DIRECTION_FORECAST'"),
+    });
+    const before = persisted();
+    expect(before.forecasts).toHaveLength(1);
+    expect(before.events).toHaveLength(1);
+
+    _resetDualResearchForTests();
+    vi.setSystemTime(START);
+    const after = await capture(true);
+    expect(after).toEqual(baseline);
+    expect(registerDirectionForecast(after.forecast, fence, after.inputLineage)).toEqual(original);
+    expect(persisted()).toEqual(before);
+    expect(dualResearchStatus(CAPTURE - 1).deep.result?.marketContext).not.toHaveProperty('markIndex');
+    expect(dualResearchStatus(CAPTURE - 1).deep.result?.marketContext).not.toHaveProperty('fundingSchedule');
+    const viewed = dualResearchStatus(CAPTURE);
+    expect(viewed.deep.result).toMatchObject({ tradingAuthority: false, marketContext: {
+      markIndex: { symbol: 'BTCUSDT', premiumBps: 100 }, fundingSchedule: { expiresAt: CAPTURE + 2_000 },
+    } });
+    expect(viewed.deepInstruments.filter(item => item.result?.marketContext.markIndex).map(item => item.symbol)).toEqual(['BTCUSDT']);
+    const earlierExpiry = dualResearchStatus(CAPTURE + 2_000).deep.result?.marketContext;
+    expect(earlierExpiry).not.toHaveProperty('fundingSchedule');
+    expect(earlierExpiry?.markIndex?.premiumBps).toBe(100);
+    expect(dualResearchStatus(START + FUTURES_CONTEXT_MAX_AGE_MS).deep.result?.marketContext).not.toHaveProperty('markIndex');
+    for (const table of ['orders', 'fills', 'positions', 'ledger_entries'])
+      expect(all('SELECT * FROM ' + table)).toHaveLength(0);
   });
 
   it('rejects a changed or future-visible prefix and excludes an elapsed target before building a claim', async () => {

@@ -157,6 +157,7 @@ test('DITAS evaluates only the selected exact forecast cohort', async ({ page })
   const cohortKey = (strategy: string) => JSON.stringify(['crypto', strategy, '1.0.0', '1h', 'model-v1', 'prompt-v1', 'CLOSE_ABOVE_REFERENCE', 3, 12, 0]);
   const cohort = cohortKey('fixture-strategy');
   const otherCohort = cohortKey('other-strategy');
+  const directionCohort = JSON.stringify(['DIRECTION_WITH_DEADBAND', 'futures:binance-usdm:BTCUSDT', 'empirical-direction-v1', '1h', 20, 3]);
   let releaseOther!: () => void;
   const otherResponse = new Promise<void>(resolve => { releaseOther = resolve; });
   await page.route(/\/api\/ditas(?:\?|$)/, async route => {
@@ -166,7 +167,13 @@ test('DITAS evaluates only the selected exact forecast cohort', async ({ page })
       counts: { snapshots: 0, events: 0, twins: 0, forecasts: 100, outcomes: 100 },
       dataHealth: [], actual: { label: 'PAPER', orders: 0, fills: 0, closedPositions: 0, realizedPnl: 0, fees: 0 },
       controls: { mode: 'OBSERVE' }, events: [], fingerprints: [], twins: [], passports: [], coverage: [],
-      calibration: { cohort: selected, status: selected ? 'EVALUATED' : 'UNCALIBRATED', sample: selected ? 100 : 0, brierScore: selected === otherCohort ? 0.5 : selected ? 0.25 : null, logLoss: selected ? 0.6931 : null, ece: selected ? 0 : null, bins: [], cohorts: [{ cohort, n: 100 }, { cohort: otherCohort, n: 100 }], uncertainty: [], note: 'Select an exact cohort. Evaluation does not prove a calibrated production model.' }
+      calibration: { cohort: selected, status: selected ? 'EVALUATED' : 'UNCALIBRATED', sample: selected ? 100 : 0,
+        brierScore: selected === otherCohort ? 0.5 : selected ? 0.25 : null, logLoss: selected ? 0.6931 : null,
+        ece: selected ? 0 : null, bins: [], cohorts: [cohort, otherCohort, directionCohort].map(cohort => ({ cohort, n: 100 })),
+        uncertainty: [], note: 'Select an exact cohort. Evaluation does not prove a calibrated production model.',
+        ...(selected === directionCohort ? { sourceVerified: { direction: {
+          sample: 100, brierScore: 1.6, normalizedBrierScore: 0.8, logLoss: 2,
+        } } } : {}) },
     } });
   });
   await page.goto('/ditas');
@@ -185,4 +192,10 @@ test('DITAS evaluates only the selected exact forecast cohort', async ({ page })
     releaseOther();
   }
   await expect(page.getByText('0.5000', { exact: true })).toBeVisible();
+  await expect(page.getByText('Normalized three-way Brier score (0–1)', { exact: true })).toHaveCount(0);
+  await page.getByLabel('Forecast cohort', { exact: true }).selectOption(directionCohort);
+  await expect(page.getByText('Three-way Brier score (0–2)', { exact: true })).toBeVisible();
+  await expect(page.getByText('Normalized three-way Brier score (0–1)', { exact: true })).toBeVisible();
+  await expect(page.getByText('1.6000', { exact: true })).toBeVisible();
+  await expect(page.getByText('0.8000', { exact: true })).toBeVisible();
 });

@@ -215,6 +215,24 @@ type ExperimentDetail = ExperimentSummary & {
   | { kind: Exclude<ExperimentKind, 'strategy_comparison'>; results: unknown }
 );
 
+interface ExpectedShortfall { value: number; alpha: number; scenarioCount: number }
+
+/** F48 v1 historical expected shortfall, shown only when every contract field matches. */
+function walkforwardShortfall(open: ExperimentDetail): ExpectedShortfall | null {
+  if (open.integrity !== 'VERIFIED' || open.kind !== 'strategy_walkforward') return null;
+  const results = open.results as { outOfSampleAggregate?: { expectedShortfall?: Record<string, unknown> } } | null;
+  const s = results?.outOfSampleAggregate?.expectedShortfall;
+  if (!s) return null;
+  const { value, alpha, scenarioCount } = s;
+  const valid = s.formulaId === 'F48' && s.formulaVersion === '1' && s.unit === 'R'
+    && s.lossConvention === 'NEGATIVE_NET_R' && s.population === 'RETAINED_CLOSED_BACKTEST_TRADES'
+    && s.availability === 'ESTIMATED' && s.financialAuthority === false
+    && typeof value === 'number' && Number.isFinite(value)
+    && typeof alpha === 'number' && Number.isFinite(alpha) && alpha > 0 && alpha < 1
+    && typeof scenarioCount === 'number' && Number.isSafeInteger(scenarioCount) && scenarioCount > 0;
+  return valid ? { value, alpha, scenarioCount } : null;
+}
+
 const experimentName = (kind: ExperimentKind) => kind === 'strategy_comparison' ? 'Strategy comparison' : kind;
 
 function StrategyComparison({ dataset, results, openExperiment }: {
@@ -248,6 +266,7 @@ function ResearchLab() {
   const [open, setOpen] = useState<ExperimentDetail | null>(null); const [err, setErr] = useState<string | null>(null); const load = opener(setErr);
   const comparing = form.kind === 'strategy_comparison';
   const openExperiment = async (id: string) => setOpen(await api<ExperimentDetail>(`/api/academy/experiments/${encodeURIComponent(id)}`));
+  const shortfall = open ? walkforwardShortfall(open) : null;
   const run = async () => {
     if (comparing) {
       const { symbol, interval, bars } = form;
@@ -285,6 +304,12 @@ function ResearchLab() {
       {open.integrity === 'VERIFIED' ? <>
         <div className="row"><Status v={open.verdict} /><Badge v="integrity VERIFIED" tone="b-good" /></div>
         <p>{open.hypothesis}</p>
+        {open.kind === 'strategy_walkforward' && <dl className="mia-facts">
+          <dt>Historical expected shortfall (F48 v1)</dt>
+          <dd>{shortfall
+            ? `${fmt.num(shortfall.value, 3)} R loss · ${fmt.num(shortfall.alpha * 100, 0)}% confidence level · ${shortfall.scenarioCount} retained simulated trades`
+            : 'Unavailable for this experiment'}</dd>
+        </dl>}
         <h4>Results</h4>
         {open.kind === 'strategy_comparison'
           ? <StrategyComparison dataset={open.dataset} results={open.results} openExperiment={openExperiment} />

@@ -1,4 +1,4 @@
-import { seedInstrument, seedBacktestFixture } from './helpers.js';
+import { seedInstrument, seedBacktestFixture, synthCandles } from './helpers.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { all, closeDb, openDb, run } from '../src/db/db.js';
 import { buildApp } from '../src/index.js';
@@ -11,6 +11,9 @@ import { STRATEGIES } from '../src/lab/strategies.js';
 import { quarantined, releaseQuarantine } from '../src/workers/runtime.js';
 import { WORKERS } from '../src/workers/registry.js';
 import { getSetting, setSetting } from '../src/core/settings.js';
+import { market } from '../src/market/store.js';
+import { ingestCandleBatch } from '../src/market/fabric.js';
+import { INTERVAL_MS } from '../src/market/types.js';
 
 describe('HTTP API (auth, permissions, release gate)', () => {
   let app: Awaited<ReturnType<typeof buildApp>>; let cookie = '';
@@ -276,6 +279,48 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(r.statusCode).toBe(200);
     expect(r.json().chartIntelligence).toMatchObject({ status: 'VALID', decision: 'NO TRADE', timeframe: '1h' });
     expect((await app.inject({ url: '/api/instrument/CHARTUSDT?interval=1m', headers: { cookie } })).statusCode).toBe(400);
+  });
+  it('serves canonical EMA only for admitted closed bars and quarantines conflicting batches', async () => {
+    const receivedAt = Date.now();
+    const hour = INTERVAL_MS['1h'];
+    const formingAt = Math.floor(receivedAt / hour) * hour;
+    const { inst } = seedInstrument('EMAUSDT', { nowTs: receivedAt - hour });
+    const state = market.deep.get(inst.id)!;
+    const engine = state.engines['1h'];
+    const candle = { ...engine.candles.at(-1)!, t: formingAt - hour, closeTime: formingAt - 1 };
+    const forming = { ...candle, t: formingAt, closeTime: formingAt + hour - 1 };
+    const endpoint = '/api/instrument/EMAUSDT?interval=1h';
+    const get = async () => (await app.inject({ url: endpoint, headers: { cookie } })).json();
+    expect((await app.inject({ url: endpoint })).statusCode).toBe(401);
+    expect(ingestCandleBatch(state, '1h', [candle, forming], receivedAt)).toBe(1);
+    const response = await get();
+    expect(response.emaSeries).toMatchObject({ instrumentId: inst.id, interval: '1h', state: 'AVAILABLE',
+      formulaId: 'F02', formulaVersion: '1' });
+    expect(response.candles.at(-1)).toMatchObject({ t: formingAt, forming: true });
+    expect(response.emaSeries.points).toHaveLength(300);
+    expect(response.emaSeries.points.at(-1)).toEqual({ t: candle.t, ema20: engine.last!.ema20,
+      ema50: engine.last!.ema50, knownAt: receivedAt });
+    expect(response.emaSeries.points.at(-2).knownAt).toBeNull();
+    expect(ingestCandleBatch(state, '1h', [{ ...candle, v: candle.v + 1 }, forming], receivedAt)).toBe(0);
+    expect((await get()).emaSeries).toMatchObject({ state: 'INTEGRITY_BLOCKED', points: [] });
+    expect(ingestCandleBatch(state, '1h', [candle, forming], receivedAt)).toBe(0);
+    expect((await get()).emaSeries).toMatchObject({ state: 'AVAILABLE', points: response.emaSeries.points });
+    const stale = seedInstrument('STALEEMAUSDT', { nowTs: receivedAt - 5 * hour });
+    const staleSeries = (await app.inject({ url: `/api/instrument/${stale.inst.symbol}?interval=1h`, headers: { cookie } })).json().emaSeries;
+    expect(staleSeries.state).toBe('STALE');
+    expect(staleSeries.points).toHaveLength(300);
+
+    const trend = seedInstrument('ATRREGRESSIONUSDT');
+    market.deep.delete(trend.inst.id);
+    const admitted = market.deepState(trend.inst);
+    expect(ingestCandleBatch(admitted, '1h',
+      synthCandles(60, { step: hour, t0: formingAt - 60 * hour, drift: 0.003 }), receivedAt)).toBe(60);
+    const trendResponse = (await app.inject({ url: `/api/instrument/${trend.inst.symbol}?interval=1h`, headers: { cookie } })).json();
+    expect(trendResponse.chartIntelligence.atrSlope).toMatchObject({
+      formulaId: 'F18', formulaVersion: '1', t: candle.t, knownAt: receivedAt,
+      atr14: admitted.engines['1h'].last!.atr14,
+    });
+    expect(trendResponse.chartIntelligence.atrSlope.value).toBeGreaterThan(0);
   });
   it('protects replay, validates intervals, and returns only the visible prefix', async () => {
     const candles = Array.from({ length: 30 }, (_, i) => ({ t: i * 3600000, o: 100, h: 102, l: 98, c: 101, v: 10 }));
