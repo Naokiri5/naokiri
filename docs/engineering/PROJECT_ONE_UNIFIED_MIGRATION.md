@@ -413,6 +413,13 @@ exposure on invalid hash-check evidence through the existing risk gate. The back
 exit path handle recovery. Hosted release verification and the requirements for an independent REFLEX worker
 remain with the existing Vercel cutover gates.
 
+**Wallet to Autopilot recovery.** Codex prepared a hotfix from deployed `ba7192d` for the wallet retry and
+the signed-in owner workspace. The browser keeps an explicit wallet attempt available while the Privy retry
+dialog is active. MIA verifies the same owner before opening Wallet, Autopilot, or Security Center. Autopilot
+reports the identity deployment's data availability. The existing trading API and stream require the separate
+runtime qualification. Test the canonical owner sign-in, dashboard navigation, refresh, and sign-out during
+release verification.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below

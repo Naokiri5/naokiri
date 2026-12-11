@@ -132,8 +132,16 @@ test('direct Autopilot access can navigate to Wallet and sign out without reques
   await expect(page.getByRole('heading', { name: 'Signed in to MIA' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Privy linked wallets' })).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Primary' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Autopilot dashboard' }).click();
+  await expect(page).toHaveURL(/\/autopilot$/);
+  await expect(page.getByRole('heading', { name: 'Autopilot' })).toBeVisible();
+  await expect(page.getByText('Dashboard data')).toBeVisible();
+  await expect(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Autopilot' })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connect your wallet' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Owner workspace' })).toHaveCount(0);
   expect(dashboard).toEqual([]);
 });
 

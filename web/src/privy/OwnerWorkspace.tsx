@@ -21,7 +21,8 @@ export function OwnerWorkspace({ onLogout, ownerId, readiness, sessionRemainingM
   const { pathname } = useLocation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const path = pathname.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '') || '/autopilot';
+  const location = pathname.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '');
+  const path = !location || location === '/dashboard' ? '/autopilot' : location;
   const wallet = path === '/wallet';
   const security = path === '/security';
   const title = wallet ? 'Signed in to MIA' : security ? 'Security Center' : path === '/autopilot' ? 'Autopilot' : 'MIA workspace';
@@ -39,11 +40,12 @@ export function OwnerWorkspace({ onLogout, ownerId, readiness, sessionRemainingM
   return <WalletAccess title={title}>
     <p>Your MIA owner session is active.</p>
     <nav className="mia-owner-nav" aria-label="Owner workspace">
-      <Link to="/autopilot" aria-current={path === '/autopilot' ? 'page' : undefined}>Autopilot</Link>
+      <Link to="/autopilot" aria-current={path === '/autopilot' ? 'page' : undefined}>Autopilot dashboard</Link>
       <Link to="/app/wallet" aria-current={wallet ? 'page' : undefined}>Wallet</Link>
       <Link to="/security" aria-current={security ? 'page' : undefined}>Security Center</Link>
     </nav>
     {wallet && ownerId && <ConnectedWallets ownerId={ownerId} />}
+    {wallet && !ownerId && <p className="hint">Linked accounts appear on the canonical MIA domain.</p>}
     {security && <SecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: mfaEnabled && mfaVerified }}
       mfaEnabled={mfaEnabled} mfaEnrolled={mfaEnrolled} sessionRemainingMs={sessionRemainingMs}
       activeSessions={activeSessions} onSessionsChanged={onSessionsChanged} />}
