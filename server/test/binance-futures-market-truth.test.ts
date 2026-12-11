@@ -92,6 +92,9 @@ describe('USD-M market truth sample', () => {
     expect(w.finish(T + 5_500)).toMatchObject({ status: 'OBSERVED', tradingAuthority: false,
       evidence: { flow: { profileStatus: 'LEVEL_LIMIT', levels: null, pointOfControlPriceFp: null,
         aggregatePrints: 257, buyBaseFp: '257000000000', sellBaseFp: '0', deltaBaseFp: '257000000000' } } });
+    expect(projectOrderFlowEvidence('BTCUSDT', w.finish(T + 5_500), T + 5_500)).toMatchObject({
+      status: 'WARMING_UP', reasons: ['LEVEL_LIMIT'], microstructure: { tape: null },
+    });
   });
   it('retains the finalized footprint when unpublished edge seconds exceed the cap', () => {
     const w = bridged();
@@ -155,11 +158,103 @@ describe('USD-M market truth sample', () => {
       status: 'WARMING_UP', stance: 'ABSTAIN', reasons: ['INCOMPLETE_FINALIZED_COVERAGE'],
       integrity: { coverage: 0.5, coveredSeconds: 1, finalizedSeconds: 2 },
       features: { sampleCvd: null, valueArea: null },
+      microstructure: { tape: null, unavailableReasons: expect.arrayContaining(['INCOMPLETE_FINALIZED_TAPE']) },
     });
     w.depth(depth(104, T + 6_400), T + 6_400);
     expect(projectOrderFlowEvidence('BTCUSDT', w.finish(T + 6_400), T + 6_400)).toMatchObject({
-      status: 'GAP', reasons: ['DEPTH_SEQUENCE_GAP'], stance: 'ABSTAIN', features: null,
+      status: 'GAP', reasons: ['DEPTH_SEQUENCE_GAP'], stance: 'ABSTAIN', features: null, microstructure: null,
       integrity: { sequenceVerified: false, coverage: 0, sourceDigest: null },
+    });
+  });
+  it('projects SMC observations from the same exact bounded sample without asserting missing history', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 1_100, { q: '1000' }), T + 1_100); // excluded unanchored second
+    w.trade(trade(2, T + 2_100, { q: '2.000000001' }), T + 2_100);
+    w.trade(trade(3, T + 2_200, { q: '1', m: true }), T + 2_200);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(4, T + 5_100), T + 5_100);
+    const sample = w.finish(T + 5_500);
+    const signal = projectOrderFlowEvidence('BTCUSDT', sample, T + 5_700);
+    expect(signal).toMatchObject({
+      status: 'READY', stance: 'ABSTAIN', financialAuthority: false,
+      microstructure: {
+        scope: 'BOUNDED_USDM_RESEARCH_SAMPLE',
+        book: {
+          bestBidFp: '99500000000', bestAskFp: '101000000000',
+          spreadMilliBps: sample.evidence!.depth.spreadMilliBps,
+          depthSourceAgeMs: 1_500, sourceAgeMs: 1_500,
+        },
+        tape: {
+          startMs: T + 2_000, endMs: T + 3_000, durationMs: 1_000, aggregatePrints: 2,
+          buyBaseFp: '2000000001', sellBaseFp: '1000000000', deltaBaseFp: '1000000001', takerImbalanceBps: 3333,
+        },
+        cvdDivergence: null, restingAbsorptionRatio: null, oiFlushPct: null,
+        unavailableReasons: [
+          'CVD_DIVERGENCE_REQUIRES_CONTINUOUS_TRADE_EXTREMA',
+          'ABSORPTION_REQUIRES_MATCHED_DEPTH_CHANGES_AND_TRADES',
+          'OI_FLUSH_REQUIRES_CONTINUOUS_OPEN_INTEREST_HISTORY',
+        ],
+      },
+    });
+    expect(projectOrderFlowEvidence('BTCUSDT', sample, T + 5_700)).toEqual(signal);
+    expect(projectOrderFlowEvidence('BTCUSDT', sample, T + 7_199).microstructure?.book.sourceAgeMs).toBe(2_999);
+    expect(projectOrderFlowEvidence('BTCUSDT', sample, T + 7_200)).toMatchObject({
+      status: 'STALE', features: null, microstructure: null,
+    });
+    expect(projectOrderFlowEvidence('BTCUSDT', sample, T + 5_499)).toMatchObject({ status: 'STALE', microstructure: null });
+    expect(projectOrderFlowEvidence('ETHUSDT', sample, T + 5_700)).toMatchObject({ status: 'UNAVAILABLE', microstructure: null });
+  });
+  it('rejects inconsistent microstructure rather than publishing usable measurements', () => {
+    const w = bridged();
+    w.trade(trade(1, T + 1_100), T + 1_100);
+    w.trade(trade(2, T + 2_100), T + 2_100);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(3, T + 5_100), T + 5_100);
+    const sample = w.finish(T + 5_500);
+    for (const corrupt of [
+      (bad: NonNullable<typeof sample.evidence>) => { bad.bestAskFp = bad.bestBidFp; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.bestBidFp = '1.5'; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.depth.spreadMilliBps++; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.depth.levelLimit = Number.NaN; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.depth.micropriceFp = '1000'; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.bars[0].lowFp = '0'; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.bars[0].endMs = T + 6_000; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.bars[0].deltaBaseFp = '0'; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.flow!.aggregatePrints++; },
+      (bad: NonNullable<typeof sample.evidence>) => { bad.flow!.levels![0].buyBaseFp = '0'; },
+    ]) {
+      const clone = structuredClone(sample);
+      corrupt(clone.evidence!);
+      expect(projectOrderFlowEvidence('BTCUSDT', clone, T + 5_500)).toMatchObject({
+        status: 'UNAVAILABLE', reasons: ['PROJECTION_ERROR'], features: null, microstructure: null,
+        stance: 'ABSTAIN', financialAuthority: false,
+      });
+    }
+    w.depth(depth(104, T + 5_600), T + 5_600);
+    expect(projectOrderFlowEvidence('BTCUSDT', w.finish(T + 5_600), T + 5_600)).toMatchObject({
+      status: 'GAP', features: null, microstructure: null,
+    });
+  });
+  it('does not reject valid one-unit fixed-point rounding or zero truncated spread', () => {
+    const w = new FuturesMarketTruthWindow('BTCUSDT', T);
+    w.depth(depth(100, T + 40), T + 40);
+    w.snapshot(snap(T + 100, { bids: [['100', '0.000000001']], asks: [['100.000000001', '0.000000002']] }), T + 100);
+    w.depth(depth(101, T + 200), T + 200);
+    w.trade(trade(1, T + 1_100), T + 1_100);
+    w.trade(trade(2, T + 2_100, { p: '100', q: '0.000000001' }), T + 2_100);
+    w.trade(trade(3, T + 2_200, { p: '100.000000001', q: '0.000000002', m: true }), T + 2_200);
+    w.depth(depth(102, T + 4_200), T + 4_200);
+    w.trade(trade(4, T + 5_100), T + 5_100);
+    const sample = w.finish(T + 5_500);
+    expect(sample.evidence).toMatchObject({
+      depth: { micropriceFp: '100000000000', spreadMilliBps: 0 },
+      bars: [{ vwapFp: '100000000000' }],
+    });
+    expect(projectOrderFlowEvidence('BTCUSDT', sample, T + 5_500)).toMatchObject({
+      status: 'READY', microstructure: {
+        book: { bestBidFp: '100000000000', bestAskFp: '100000000001', spreadMilliBps: 0 },
+        tape: { buyBaseFp: '1', sellBaseFp: '2', deltaBaseFp: '-1', takerImbalanceBps: -3333 },
+      },
     });
   });
   it('excludes the unanchored first trade bucket even when a trade arrived on its opening millisecond', () => {

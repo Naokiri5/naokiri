@@ -805,3 +805,79 @@ and runtime gates and the canonical prospective PAPER qualification pass.
 
 Rollback of this draft is a normal revert: no data/schema migration, provider,
 hosting settings, deployment promotion or financial mutation is introduced.
+
+## BRAINOS-SMC-V1 — Smart Money Concepts research integration
+
+Baseline: PR #140 at `94dd29e2f9c30f2f94bb9d3afa6b4fb02ce3a017`.
+The 17 PDF briefs and six-stage illustrative HTML were reconciled against the existing
+architecture. The descriptions are proposed designs, not evidence of implemented modules.
+The HTML is a reference diagram, not a trusted frontend bundle: do not execute or import its
+generated scripts. This is a staged research increment, not trading qualification.
+
+| SMC IDs | Canonical placement and acceptance boundary |
+|---|---|
+| 01–02, 05 | Extend existing closed-candle chart analysis with causal, bounded SMC structure observations; no competing trading state machine. A sweep, reclaim or FVG is a hypothesis, not proof of institutional orders or a qualified trade. |
+| 03–04, 06–07 | Deferred: do not introduce parallel liquidity-zone/order persistence or an OMS dispatcher. The proposed CTE can claim a zone even if its setup UPDATE finds no eligible row; claim, decision, risk, account/session/lease fence, reservation, OMS and settlement must be atomic in the existing financial authority before enabling single-use entry. Migrations must be allocated through the shared handoff after the financial port and single-writer switch. Real PG16 contention/restart tests must exercise the actual transactional path, not an in-memory substitute. |
+| 08–09 | Extend existing DEEP S51 order-flow sample, its bounded sequence/clock checks and fixed-point market representation. A short sample is not historical tape, continuous executable liquidity, passive absorption, spoof detection or OI change. Unsupported signals must remain unavailable, never guessed from one snapshot. |
+| 10–15 | Reuse authenticated DEEP research status, canonical client and existing research panel; no new BFF, polling loop, owner strategy controls, or exposed PG tables. Scope/clock and stale-result safeguards must remain intact. Persisted zones/calibration queries and corresponding tests remain deferred with the storage model. |
+| 16–17 | Research-only diagnostics cannot certify a run or authorize execution. The canonical prospective audit chain/14-day PAPER qualification and verified settled-trade cohort remain authoritative. Durable SMC setup-to-position linkage and prospective counterfactual outcomes are absent. |
+| 18–22 | Do not import a separate release workflow, unsigned/resealed verdict or alternative mode authority. Reuse canonical exact-revision P0/PG16 and prospective evidence; an ordinary content digest is not independent certification. Existing hard LIVE lock remains unchanged. SMC-specific certification waits for real measured evidence and independent verification. |
+| 23–26 | Preserve existing readiness and non-mutating promotion refusal. No new health bypass, deployment canary or LIVE switch. Test these protections through existing regressions; new SMC-specific readiness/canary integration is blocked by qualification and hosted runtime. |
+| 27 | Use existing npm workspace, Vitest, infrastructure/secret checks and CI. Do not add competing verification script that can skip mandatory gates or turn incomplete evidence into release PASS. The proposed JSON summary is not a certification. |
+
+### Wiring and constraints
+
+Existing fenced background research lane → `runDualResearchPass` → validated DEEP
+futures candles and bounded S51 market-truth sample → SMC research observations →
+existing `/api/choice/dual/status` → read-only research panel. Stale, missing,
+cross-scope and unsupported evidence must abstain; no new order, reservation, fill, or
+risk authority. FAST lacks the verified equivalent microstructure feed for this design;
+SOLANA DEX research remains on the existing pipeline. Research must not delay REFLEX.
+
+Future entry eligibility requires a deterministic strategy passport, prospective
+out-of-sample and PAPER outcome evidence, actual execution costs, the canonical decision
+and risk gate, atomic financial writer, lease/fence, independent protection, and exact
+reconciliation. A wick or divergence alone must not catch a falling knife automatically.
+Do not infer that the current mode is testnet-capable or that a strategy is profitable.
+
+### Integration and rollback
+
+Use a Codex-owned stacked draft to PR #140; do not push to the Claude-owned branch.
+PR #156 overlaps the DEEP runtime and SSE ingress; PR #157 overlaps the research path
+and adds adaptive prospective forecasts. Reconcile these changes without reverting
+their guards when the stacks are integrated. #148 is already an ancestor of #140.
+Rollback is an ordinary revert of this increment: no migration, deployment, provider
+configuration, dependency, financial writer or new venue authority is introduced.
+
+### Implemented increment and verification
+
+- `server/src/chart/smcStructure.ts`: causal closed 15m / 1h / 4h structure,
+  45–55% equilibrium, volume-confirmed sweep/reclaim, prior-ATR displacement and
+  FVG research. Explicit incomplete/invalid reasons; next-bar expiry.
+- `server/src/market/orderFlowEvidence.ts`: fixed-point book and finalized
+  tape integrity, source age, taker imbalance, and explicit unavailable CVD
+  divergence, absorption and OI flush. No live order book or anti-spoof claim.
+- `server/src/choice/dualResearch.ts` and `dualRuntime.ts`: existing background
+  lane generates SMC evidence automatically, instrument scoped and independently
+  expired from the short S51 sample. Existing authenticated status GET remains
+  no-store; its authority-boundary and no-financial-mutation tests cover SMC.
+- `web/src/pages/ResearchPanel.tsx`: actual SMC and bounded tape evidence
+  displayed through existing client/poller; no new owner controls or requests.
+  Local expiry is conservative even under network latency and clock skew.
+- `server/src/qa/smcSoakEvidence.ts`: optional preliminary diagnostics from the
+  existing verified staged snapshot, not a shorter release gate. The observed
+  baseline is Binance spot PAPER, not DEEP futures or SMC trade evidence.
+  Run `node --import tsx server/src/qa/verify-paper-soak.ts STAGED_RESTORE_DIR REVISION SESSION_VERSION --smc-research`.
+  Diagnostic JSON goes to stderr, canonical stdout and exit behavior are unchanged.
+
+Independent specialist reviews found no outstanding HIGH or MEDIUM finding in
+the research increment. Focused regression suites cover causal and malformed
+candles, wrong-scope/stale/invalid sample rejection, exact fixed-point values,
+automatic DEEP rotation, independent expiration, and canonical staged restore
+diagnostics. #156/#157 server research changes were checked with three-way file
+merges; no textual conflict was found in the four checked files, but the
+combined runtime must still be tested. Browser checks require the CI browser
+installation (local Chromium is unavailable). Provider samples, actual SMC
+positions, prospective LIVE/TESTNET execution, real continuous hosting and
+independent certification were not exercised. No claim of strategy performance
+or order execution is made from offline fixtures.

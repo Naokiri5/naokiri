@@ -136,6 +136,14 @@ test('DEEP switches between instrument evidence without granting execution autho
         marketContext: { funding: { rate: funding, localAt: asOf }, openInterest: { quantity: openInterest, localAt: asOf } },
         scenarioAnalysis: { calibration: 'UNCALIBRATED', tradingAuthority: false,
           relativeWeights: { bullish, sideways: 0.2, bearish: 0.8 - bullish } },
+        smcEvidence: {
+          version: 'smc-structure-v1', instrument: 'futures:binance-usdm:' + symbol, asOf,
+          expiresAt: asOf + 15 * 60_000, tradingAuthority: false, stance: 'ABSTAIN', status: 'INCOMPLETE',
+          reasons: ['HTF_BIAS_UNALIGNED'], bias: 'UNALIGNED',
+          range: { low: openInterest, high: openInterest + 10, equilibrium: openInterest + 5,
+            zone: 'DISCOUNT', anchoredAt: asOf, evaluatedAt: asOf, evaluatedPrice: openInterest + 3 },
+          sweep: null, displacement: null,
+        },
         directionForecasts: { '15m': {
           targetAt: asOf + 15 * 60_000, deadbandBps: 10, probabilities: { BULLISH: bullish - 0.1, SIDEWAYS: 0.2, BEARISH: 0.9 - bullish },
           empiricalPriceRange: { lower: 100, upper: 120 }, calibrationStatus: 'MEASURED_NOT_CERTIFIED', tradingAuthority: false,
@@ -152,7 +160,7 @@ test('DEEP switches between instrument evidence without granting execution autho
     const btc = snapshot('BTCUSDT', 0, 100, 0.7);
     const eth = snapshot('ETHUSDT', -0.0002, 40, 0.3);
     return route.fulfill({ json: {
-      tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
+      asOf: Date.now(), tradingAuthority: false, fast: { stale: true, result: null }, deep: eth,
       deepInstruments: [btc, eth, snapshot('SOLUSDT', 0.001, 999, 0.2, true)],
     } });
   });
@@ -171,6 +179,11 @@ test('DEEP switches between instrument evidence without granting execution autho
     await expect(strategy).toContainText('0.500 model / 0.667 uniform · 31 observations');
     await expect(strategy).toContainText('Bullish 70%');
     await expect(strategy).toContainText('Uncalibrated');
+    const smc = strategy.getByRole('region', { name: 'DEEP SMC structure evidence' });
+    await expect(smc).toContainText('100.0000–110.0000 USDT');
+    await expect(smc).toContainText('Research only · Abstains');
+    await smc.getByText('Evidence limitations').click();
+    await expect(smc.getByText('htf bias unaligned')).toBeVisible();
 
     await futures.selectOption({ label: 'ETHUSDT' });
     await expect(strategy).toContainText('ETHUSDT perpetual');
@@ -178,12 +191,16 @@ test('DEEP switches between instrument evidence without granting execution autho
     await expect(strategy).toContainText('Bullish 20.0%');
     await expect(strategy).toContainText('Bullish 30%');
     await expect(strategy).not.toContainText('BTCUSDT perpetual');
+    await expect(smc).not.toContainText('100.0000–110.0000 USDT');
+    await expect(smc).toContainText('40.0000–50.0000 USDT');
     await expect(page.getByRole('combobox', { name: 'Spot market' })).toHaveValue('BTCUSDT');
 
     await futures.selectOption({ label: 'SOLUSDT' });
     await expect(strategy).toContainText('Futures evidence is stale or expired.');
     await expect(strategy).not.toContainText('SOLUSDT perpetual');
     await expect(strategy).not.toContainText('ETHUSDT perpetual');
+    await expect(smc).not.toContainText('40.0000–50.0000 USDT');
+    await expect(smc).toContainText('Awaiting current closed-candle structure evidence');
     await expect(page.locator('.mode')).toHaveText('READ-ONLY');
     expect(mutations).toEqual([]);
   } finally {
@@ -207,6 +224,21 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
       const status = { asOf: now, tradingAuthority: false, fast: { stale: true, result: null }, deep };
       if (!publishSample) return route.fulfill({ json: status });
       return route.fulfill({ json: { ...status, deep: { ...deep,
+        stale: false,
+        result: {
+          symbol: 'BTCUSDT', asOf: now - 100, market: 'CRYPTO_PERPETUAL_FUTURES',
+          tradingAuthority: false, source: 'binance-usdm-public-klines',
+          state: 'NO_TRADE', reason: 'MISSING_CONFIRMATION', plan: null,
+          chartEvidence: { '15m': { trend: 'BULLISH' }, '1h': { trend: 'RANGING' }, '4h': { trend: 'BEARISH' } },
+          smcEvidence: {
+            version: 'smc-structure-v1', instrument: 'futures:binance-usdm:BTCUSDT', asOf: now - 100,
+            expiresAt: now + 8000, tradingAuthority: false, stance: 'ABSTAIN', status: 'INCOMPLETE',
+            reasons: ['MISSING_CONFIRMATION'], bias: 'UNALIGNED',
+            range: { low: 100, high: 110, equilibrium: 105, zone: 'DISCOUNT',
+              anchoredAt: now - 100, evaluatedAt: now - 100, evaluatedPrice: 103 },
+            sweep: null, displacement: null,
+          },
+        },
         marketTruth: { symbol: 'BTCUSDT', tradingAuthority: false, source: 'binance-usdm-public-stream-sample',
           status: 'OBSERVED', observedAt: now - 100, expiresAt,
           evidence: { sourceDigest,
@@ -218,6 +250,13 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
         },
         orderFlow: { skillId: 'S51', instrumentId: 'futures:binance-usdm:BTCUSDT', expiresAt, status: 'READY',
           stance: 'ABSTAIN', financialAuthority: false, integrity: { sourceDigest, coveredSeconds: 1, finalizedSeconds: 1 },
+          microstructure: {
+            scope: 'BOUNDED_USDM_RESEARCH_SAMPLE',
+            book: { bestBidFp: '99000000000', bestAskFp: '101000000000', sourceAgeMs: 100, depthSourceAgeMs: 100, spreadMilliBps: 100 },
+            tape: { startMs: now - 2000, endMs: now - 1000, durationMs: 1000, aggregatePrints: 2,
+              buyBaseFp: '2000000000', sellBaseFp: '1000000000', deltaBaseFp: '1000000000', takerImbalanceBps: 3333 },
+            cvdDivergence: null, restingAbsorptionRatio: null, oiFlushPct: null, unavailableReasons: ['INSUFFICIENT_CONTINUITY'],
+          },
           features: { valueArea: { lowPriceFp: '100000000000', highPriceFp: '100000000000' },
             sampleCvd: [{ startMs: now - 2000, endMs: now - 1000, cumulativeDeltaFp: '1000000000' }] },
         },
@@ -236,13 +275,22 @@ test('S51 shows bounded order flow and withdraws it at expiry', async ({ browser
     await expect(flow).toContainText('1 of 1 seconds with prints');
     await expect(flow).toContainText('100–100 USDT');
     await expect(flow).toContainText('Research only · Abstains');
+    await expect(flow).toContainText('99 / 101 USDT');
+    await expect(flow).toContainText('SMC confirmation unavailable');
+    const smc = view.getByRole('region', { name: 'DEEP SMC structure evidence' });
+    await expect(smc).toContainText('100.0000–110.0000 USDT');
     await flow.getByText('Sample cumulative delta', { exact: true }).dispatchEvent('click');
     await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toBeVisible();
 
-    await view.clock.runFor(2801);
+    await view.clock.runFor(3000);
     await expect(flow).toContainText('Expired');
     await expect(flow).not.toContainText('100–100 USDT');
+    await expect(flow).not.toContainText('99 / 101 USDT');
     await expect(flow.getByRole('table', { name: 'Sample cumulative delta by second' })).toHaveCount(0);
+    await expect(smc).toContainText('100.0000–110.0000 USDT');
+    await view.clock.runFor(5500);
+    await expect(smc).toContainText('EXPIRED');
+    await expect(smc).not.toContainText('100.0000–110.0000 USDT');
     await expect(view.locator('.mode')).toHaveText('READ-ONLY');
   } finally { await context.close(); }
 });
