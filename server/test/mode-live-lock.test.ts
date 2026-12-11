@@ -29,10 +29,20 @@ describe('canonical mode authority: LIVE remains fail-closed', () => {
 
   it('retains existing PAPER mode changes and risk-reducing automated pause behavior', () => {
     expect(updateControl('owner', { mode: 'PAPER' }).mode).toBe('PAPER');
-    expect(updateControl('trader-joe', { pausedNewOrders: true })).toMatchObject({
+    expect(updateControl('supervisor', { pausedNewOrders: true })).toMatchObject({
       mode: 'PAPER', pausedNewOrders: true,
     });
-    expect(() => updateControl('trader-joe', { pausedNewOrders: false })).toThrow(/may not resume/);
+    expect(() => updateControl('supervisor', { pausedNewOrders: false })).toThrow(/may not resume/);
+  });
+
+  it('keeps Trader Joe advisory even at the canonical control boundary', () => {
+    const before = getControl();
+    const auditsBefore = auditCount();
+    for (const patch of [{ pausedNewOrders: true }, { pausedNewOrders: false }, { emergency: true }, { disabledStrategies: ['range_reversion'] }]) {
+      expect(() => updateControl('trader-joe', patch)).toThrow(/advisory only/);
+    }
+    expect(getControl()).toEqual(before);
+    expect(auditCount()).toBe(auditsBefore);
   });
 
   it('treats legacy stored LIVE mode as observe and keeps risk-reducing controls available', () => {
@@ -43,7 +53,7 @@ describe('canonical mode authority: LIVE remains fail-closed', () => {
     expect(controlAuthority()).toEqual({ control: { ...legacy, mode: 'OBSERVE' }, unavailableMode: true });
     expect(getSetting('control', null)).toEqual(legacy);
     expect(auditCount()).toBe(auditsBefore);
-    expect(updateControl('trader-joe', { pausedNewOrders: true })).toMatchObject({
+    expect(updateControl('owner', { pausedNewOrders: true })).toMatchObject({
       mode: 'OBSERVE', pausedNewOrders: true, disabledStrategies: ['range_reversion'],
     });
     expect(getSetting('control', null)).toMatchObject({ mode: 'OBSERVE', pausedNewOrders: true });

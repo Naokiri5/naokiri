@@ -31,7 +31,7 @@
                 │   Paper venue (live book walk, fees, slippage)   │  Live venues: LOCKED  │
                 │                                   │                                      │
                 │ Ledger ▸ Portfolio ▸ Journal ▸ Profit calendar ▸ Notifications ▸ Audit    │
-                │ Trader Joe (Claude API, read-only tools + risk-reducing commands only)   │
+                │ Trader Joe (Claude API, advisory evidence tools)                         │
                 └───────────────────────────────┬──────────────────────────────────────────┘
                                                  │ node:sqlite (WAL) — data/mia.db
 ```
@@ -47,7 +47,7 @@
 | Risk → execution | Execution requires mode ≥ PAPER, ALLOW, and last-moment validation (`exec/oms.ts`). |
 | Real-money execution | No live venue adapter can be enabled: `qa/gates.ts` keeps `LIVE_EXECUTION` locked until gates pass **and** owner authorizes. No signer exists in this build. |
 | Withdrawals | Bot has no withdrawal path. Withdrawal workflow stops at preview/`BLOCKED_BY_RELEASE_GATE`. |
-| Trader Joe | Model tools read and evaluate evidence. The authenticated standalone `pause` command is handled by the server before model dispatch. |
+| Trader Joe | Model and command-mode tools read stored evidence. The authenticated owner uses the Risk Center to pause new orders. |
 | Owner config | Risk policy / mode changes require an authenticated session and are written to the append-only audit log with policy versioning. |
 
 ## Specialist roles vs runtime processes (Part 22 / 29.2)

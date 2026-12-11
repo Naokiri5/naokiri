@@ -295,9 +295,9 @@ describe('Risk gate (Part 17)', () => {
     expect(() => acceptPolicy('owner', { ...DEFAULT_POLICY, riskPerTradePct: 5 })).toThrow();
     expect(() => acceptPolicy('owner', { ...DEFAULT_POLICY, drawdownHaltPct: 2, drawdownWarnPct: 5 })).toThrow();
   });
-  it('non-owner actors can only reduce risk', () => {
-    expect(() => updateControl('trader-joe', { mode: 'PAPER' })).toThrow();
-    updateControl('trader-joe', { pausedNewOrders: true });
-    expect(() => updateControl('trader-joe', { pausedNewOrders: false })).toThrow();
+  it('automated supervisors can only reduce risk', () => {
+    expect(() => updateControl('supervisor', { mode: 'PAPER' })).toThrow();
+    updateControl('supervisor', { pausedNewOrders: true });
+    expect(() => updateControl('supervisor', { pausedNewOrders: false })).toThrow();
   });
 });

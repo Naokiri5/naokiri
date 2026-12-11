@@ -39,7 +39,7 @@ import { latencyTelemetrySnapshot, resetLoopDelay } from '../qhef/qhef.js';
 import { getControl, updateControl, displayMode } from '../core/mode.js';
 import { acceptPolicy, currentPolicy, DEFAULT_POLICY, policyHistory } from '../risk/policy.js';
 import { accountState, PAPER_ACCOUNT, openPositions } from '../portfolio/ledger.js';
-import { changePaperAllocation } from '../portfolio/allocation.js';
+import { changePaperAllocation, finalizePaperAllocation, readPaperAllocationReceipt } from '../portfolio/allocation.js';
 import { PaperAllocationRequest } from '../portfolio/allocationContract.js';
 import { correlation } from '../portfolio/correlation.js';
 import { calendar, reconcile } from '../portfolio/calendar.js';
@@ -562,6 +562,17 @@ export async function routes(app: FastifyInstance) {
     const b = PaperAllocationRequest.partial({ requestId: true }).parse(req.body);
     const allocationReceipt = changePaperAllocation(b);
     return { ...accountState(), allocationReceipt };
+  });
+  const allocationReceiptPath = z.object({ requestId: PaperAllocationRequest.shape.requestId }).strict();
+  app.get('/api/bot/allocation/:requestId', async (req, reply) => {
+    const { requestId } = allocationReceiptPath.parse(req.params);
+    reply.header('cache-control', 'no-store');
+    return readPaperAllocationReceipt(requestId);
+  });
+  app.post('/api/bot/allocation/:requestId/finalize', async (req) => {
+    const { requestId } = allocationReceiptPath.parse(req.params);
+    z.strictObject({}).parse(req.body ?? {});
+    return finalizePaperAllocation(requestId);
   });
   app.get('/api/portfolio', async () => {
     const acct = accountState(); const pos = oms.listPositions();

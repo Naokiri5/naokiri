@@ -36,6 +36,7 @@ export function updateControl(actor: string, patch: Partial<ControlState>, gateC
   if (patch.mode === 'BOUNDED_LIVE') {
     throw new Error('BOUNDED_LIVE blocked: no certified live venue, signer or core authorization is available');
   }
+  if (actor === 'trader-joe') throw new Error('Trader Joe is advisory only. Use the Risk Center for control changes.');
   if (patch.mode !== undefined && !isAvailableMode(patch.mode)) throw new Error('invalid execution mode');
   const stored = storedControl();
   const cur = effectiveControl(stored);
@@ -44,7 +45,7 @@ export function updateControl(actor: string, patch: Partial<ControlState>, gateC
     const g = gateCheck?.(patch.mode) ?? { ok: true };
     if (!g.ok) throw new Error(g.reason ?? 'mode blocked by release gate');
   }
-  // Non-owner actors (Trader Joe, automated supervisors) may only REDUCE risk.
+  // Automated supervisors may only reduce risk.
   if (actor !== 'owner') {
     if (patch.pausedNewOrders === false || patch.emergency === false) throw new Error(`${actor} may not resume trading; owner action required`);
     if (patch.disabledStrategies && cur.disabledStrategies.some((id) => !patch.disabledStrategies!.includes(id))) throw new Error(`${actor} may not re-enable strategies`);
