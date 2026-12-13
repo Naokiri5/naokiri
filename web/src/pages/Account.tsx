@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { api, authInfo, fmt, useApi } from '../api';
 import { ConnectedWallets } from '../privy/WalletLogin';
 import { Action, Badge, Card, Empty, ErrorLine, Page, Tabs } from '../ui';
-import { StepUp } from './Trading';
+import { StepUp } from '../components/StepUp';
 import { Icon, type IconName } from '../brand';
 import { useMiaTheme } from '../theme';
 

@@ -171,10 +171,27 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
   };
 }
 
+// Cache formatters only. Market values and owner data never enter this cache.
+const fixedFormats = new Map<number, Intl.NumberFormat>();
+let priceFormat: Intl.NumberFormat | undefined;
+globalThis.addEventListener?.('languagechange', () => {
+  fixedFormats.clear();
+  priceFormat = undefined;
+});
+
+function fixed(value: number, digits: number) {
+  let format = fixedFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    if (Number.isInteger(digits) && digits >= 0 && digits <= 8) fixedFormats.set(digits, format);
+  }
+  return format.format(value);
+}
+
 export const fmt = {
-  usd: (x: number | null | undefined, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp })}`),
-  num: (x: number | null | undefined, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : x.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp })),
-  px: (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? '—' : x >= 1000 ? x.toLocaleString(undefined, { maximumFractionDigits: 2 }) : x >= 1 ? x.toFixed(4) : x.toPrecision(4)),
+  usd: (x: number | null | undefined, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : `${x < 0 ? '-' : ''}$${fixed(Math.abs(x), dp)}`),
+  num: (x: number | null | undefined, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : fixed(x, dp)),
+  px: (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? '—' : x >= 1000 ? (priceFormat ??= new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })).format(x) : x >= 1 ? x.toFixed(4) : x.toPrecision(4)),
   pct: (x: number | null | undefined, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : `${x > 0 ? '+' : ''}${x.toFixed(dp)}%`),
   big: (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? '—' : x >= 1e9 ? `${(x / 1e9).toFixed(2)}B` : x >= 1e6 ? `${(x / 1e6).toFixed(2)}M` : x >= 1e3 ? `${(x / 1e3).toFixed(1)}K` : x.toFixed(0)),
   ago: (t: number | string | null | undefined) => { if (!t) return '—'; const ms = Date.now() - (typeof t === 'string' ? Date.parse(t) : t); const s = Math.round(ms / 1000); return s < 0 ? 'in future' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; },

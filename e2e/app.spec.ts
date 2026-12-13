@@ -50,6 +50,28 @@ test('owner setup and sign-in', async () => {
   } finally { await other.close(); }
 });
 
+test('strategy rows share the owner snapshot and refuse a missing list', async () => {
+  const tab = await page.context().newPage();
+  try {
+    let reads = 0;
+    tab.on('request', req => { if (new URL(req.url()).pathname === '/api/shell') reads++; });
+    await tab.goto('/bot');
+    const row = tab.getByRole('row').filter({ hasText: 'Trend Pullback' });
+    await expect(row.getByRole('button', { name: 'Revoke', exact: true })).toBeVisible();
+    expect(reads).toBe(1);
+
+    await tab.route('**/api/shell', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      delete json.control.disabledStrategies;
+      await route.fulfill({ response, json });
+    });
+    await tab.reload();
+    await expect(tab.locator('.mode')).toHaveText('READ-ONLY');
+    await expect(row.getByRole('button', { name: 'Unavailable' })).toBeDisabled();
+  } finally { await tab.close(); }
+});
+
 test('status ribbon tells the truth about an offline server', async () => {
   const ribbon = page.getByRole('group', { name: 'Autopilot status' });
   await expect(ribbon.locator('[data-seg=live]')).toHaveText(/LOCKED/);

@@ -595,17 +595,32 @@ export async function routes(app: FastifyInstance) {
   });
   app.post('/api/risk/policy', async (req) => { const b = z.object({ policy: z.unknown(), password: PW.optional() }).strict().parse(req.body ?? {}); stepUp(req, b); return acceptPolicy('owner', b.policy); });
   app.post('/api/control', async (req) => {
-    const b = z.object({ mode: z.enum(['OBSERVE', 'PAPER', 'APPROVAL', 'BOUNDED_LIVE']).optional(), pausedNewOrders: z.boolean().optional(), emergency: z.boolean().optional(), disabledStrategies: z.array(z.string().max(60)).max(50).optional(), password: PW.optional() }).parse(req.body);
-    const { password, ...patch } = b;
+    const strategies = z.array(z.string().max(60)).max(50).optional();
+    const b = z.object({
+      mode: z.enum(['OBSERVE', 'PAPER', 'APPROVAL', 'BOUNDED_LIVE']).optional(),
+      pausedNewOrders: z.boolean().optional(), emergency: z.boolean().optional(),
+      disabledStrategies: strategies, expectedDisabledStrategies: strategies, password: PW.optional(),
+    }).parse(req.body);
+    const { password, expectedDisabledStrategies, ...patch } = b;
     // Anything that INCREASES risk needs the passphrase: mode changes, clearing an emergency, resuming after a pause,
     // and re-enabling strategies (the last two previously needed only a session).
     const cur = getControl();
+    // Reject a stale owner view before counting a failed proof or consuming a one-time code.
+    const expected = expectedDisabledStrategies ?? (patch.disabledStrategies ? cur.disabledStrategies : undefined);
+    const checkStrategies = (actual: string[]) => {
+      if (expected && JSON.stringify(expected) !== JSON.stringify(actual)) {
+        throw httpError(409, 'Strategy controls changed. Check the refreshed list before trying again.');
+      }
+    };
+    if (expectedDisabledStrategies) checkStrategies(cur.disabledStrategies);
     const reEnables = !!patch.disabledStrategies && cur.disabledStrategies.some((s) => !patch.disabledStrategies!.includes(s));
     if (patch.mode || patch.emergency === false || patch.pausedNewOrders === false || reEnables) stepUp(req, b);
     return tx(() => {
       const paperRequested = patch.mode === 'PAPER' || patch.mode === 'APPROVAL';
-      if (paperRequested) requirePaperSpotSession();
       const current = getControl();
+      // Guard the actual full-list write against changes since authorization, including for older clients.
+      checkStrategies(current.disabledStrategies);
+      if (paperRequested) requirePaperSpotSession();
       const changed = (patch.mode !== undefined && patch.mode !== current.mode)
         || (patch.pausedNewOrders !== undefined && patch.pausedNewOrders !== current.pausedNewOrders)
         || (patch.emergency !== undefined && patch.emergency !== current.emergency)

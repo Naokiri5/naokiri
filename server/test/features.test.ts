@@ -4,6 +4,17 @@ import { classifyRegime } from '../src/regime/regime.js';
 import { synthCandles } from './helpers.js';
 
 describe('FeatureEngine (incremental, Part 33.5)', () => {
+  it('uses exactly 14 money-flow changes and counts equal widths in the percentile', () => {
+    const bars = (prices: number[]) => synthCandles(prices.length).map((candle, i) => ({
+      ...candle, o: prices[i], h: prices[i], l: prices[i], c: prices[i], v: 10, tbv: 5,
+    }));
+    const rising = new FeatureEngine();
+    rising.ingest(bars([108, 107, 106, 105, 104, 103, ...Array.from({ length: 15 }, (_, i) => i + 90)]));
+    expect(rising.last!.mfi14).toBe(100);
+    const flat = new FeatureEngine();
+    flat.ingest(bars(Array(39).fill(100)));
+    expect(flat.last).toMatchObject({ bbWidthPctile100: 1, mfi14: 50, vwap20: 100, cci20: NaN, efficiencyRatio10: NaN });
+  });
   it('incremental ingestion equals batch ingestion', () => {
     const cs = synthCandles(300);
     const a = new FeatureEngine(); a.ingest(cs);
@@ -179,4 +190,31 @@ describe('F18 ATR-normalized chart slope', () => {
       expect(partial.chartAtrSlope('1h', asOf)).toBeNull();
     }
   });
+});
+
+it('keeps prior-only extrema, population moments and volume at warmup and retention boundaries', () => {
+  const input = synthCandles(425, { seed: 771 });
+  const engine = new FeatureEngine({ chartObservations: true });
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  const sd = (values: number[]) => Math.sqrt(mean(values.map(x => (x - mean(values)) ** 2)));
+  for (const [i, candle] of input.entries()) {
+    if (i === 55 || i === 400) Object.assign(candle, { h: 1e5, l: 0.01, v: 1e6 });
+    engine.ingest([candle], candle.closeTime! + 1);
+    const f = engine.last!;
+    const prior = input.slice(Math.max(0, i - 55), i);
+    const highs = (k: number) => Math.max(...prior.slice(-k).map(b => b.h));
+    const lows = (k: number) => Math.min(...prior.slice(-k).map(b => b.l));
+    expect([f.swingHigh, f.swingLow]).toEqual([highs(10), lows(10)]);
+    expect([f.donchHigh20, f.donchLow20, f.donchHigh55, f.donchLow55]).toEqual([
+      i >= 20 ? highs(20) : NaN, i >= 20 ? lows(20) : NaN,
+      i >= 55 ? highs(55) : NaN, i >= 55 ? lows(55) : NaN,
+    ]);
+    const closes = input.slice(Math.max(0, i - 19), i + 1).map(b => b.c);
+    const volumes = prior.slice(-20).map(b => b.v);
+    const returns = prior.slice(-20).map((b, j, bars) => Math.log((bars[j + 1] ?? candle).c / b.c));
+    expect(f.bbUpper).toBe(i >= 19 ? mean(closes) + 2 * sd(closes) : NaN);
+    expect(f.relVol20).toBe(i >= 20 ? candle.v / mean(volumes) : NaN);
+    expect(f.volZ20).toBe(i >= 20 ? (candle.v - mean(volumes)) / sd(volumes) : NaN);
+    expect(f.realizedVol20).toBe(i >= 20 ? sd(returns) : NaN);
+  }
 });

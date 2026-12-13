@@ -168,7 +168,8 @@ function validConfig(c: TradeBarConfig) {
 
 function addTrade(agg: Agg, trade: TradeEvent, maxParticipants: number) {
   const key = { t: trade.eventTimeMs, id: trade.eventId };
-  const quote = trade.priceFp * trade.baseQtyFp / FP_SCALE;
+  const notional = trade.priceFp * trade.baseQtyFp;
+  const quote = notional / FP_SCALE;
   agg.trades++;
   if (!agg.open || before(key, agg.open)) agg.open = { ...key, price: trade.priceFp };
   if (!agg.close || before(agg.close, key)) agg.close = { ...key, price: trade.priceFp };
@@ -176,7 +177,7 @@ function addTrade(agg: Agg, trade: TradeEvent, maxParticipants: number) {
   if (agg.low === null || trade.priceFp < agg.low) agg.low = trade.priceFp;
   agg.base += trade.baseQtyFp;
   agg.quote += quote;
-  agg.notional += trade.priceFp * trade.baseQtyFp;
+  agg.notional += notional;
   if (trade.aggressor === 'buy') { agg.buyBase += trade.baseQtyFp; agg.buyQuote += quote; } else agg.sellQuote += quote;
   if (trade.finality === 'provisional') agg.provisional++;
   if (!trade.participant) { agg.anonymous++; return; }
@@ -190,7 +191,7 @@ function addParticipant(agg: Agg, who: string, side: Side, maxParticipants: numb
   agg.byParticipant.set(who, { buy: side.buy, sell: side.sell });
 }
 
-function mergeInto(target: Agg, source: Agg, maxParticipants: number) {
+function mergeInto(target: Agg, source: Agg, maxParticipants: number, participants?: readonly string[]) {
   if (source.trades === 0) return;
   target.trades += source.trades;
   if (source.open && (!target.open || before(source.open, target.open))) target.open = source.open;
@@ -202,7 +203,7 @@ function mergeInto(target: Agg, source: Agg, maxParticipants: number) {
   target.anonymous += source.anonymous; target.provisional += source.provisional;
   target.participantsTruncated ||= source.participantsTruncated;
   // Deterministic: participant maps are merged in sorted key order.
-  for (const who of [...source.byParticipant.keys()].sort()) addParticipant(target, who, source.byParticipant.get(who)!, maxParticipants);
+  for (const who of participants ?? [...source.byParticipant.keys()].sort()) addParticipant(target, who, source.byParticipant.get(who)!, maxParticipants);
 }
 
 /** Incremental, bounded, deterministic trade-to-bar builder for one instrument. */
@@ -244,6 +245,8 @@ export class TradeBarBuilder {
     this.pendingInvalidations = invalidatedTimes;
     let status: IngestStatus;
     try { status = this.apply(trade, receiveTimeMs); } finally { this.pendingInvalidations = null; }
+    // Only an invalidation during apply can replace one of the immutable bars returned by advance.
+    if (!invalidatedTimes.length) return { status, finalized };
     const flagged = (bar: TradeBar) => !bar.quality.invalidated && invalidatedTimes.some((t) => bar.startMs <= t && t < bar.endMs)
       ? Object.freeze({ ...bar, quality: Object.freeze({ ...bar.quality, invalidated: true }) }) : bar;
     return { status, finalized: finalized.map((bar) => flagged(this.finals.get(bar.intervalMs)!.find((b) => b.startMs === bar.startMs) ?? bar)) };
@@ -261,12 +264,19 @@ export class TradeBarBuilder {
     const ready = [...this.baseBars.keys()].filter((t) => t + this.config.baseIntervalMs <= watermark).sort((a, b) => a - b);
     for (const startMs of ready) {
       const bar = this.baseBars.get(startMs)!;
+      // Each coarser interval needs the same deterministic order when its participant cap is reached.
+      const participants = [...bar.agg.byParticipant.keys()].sort();
       for (const interval of this.config.intervalsMs) {
         const accumulators = this.open.get(interval)!;
+        if (interval === this.config.baseIntervalMs) {
+          // Exactly one base bar feeds this interval. Transfer its completed accumulator without copying.
+          accumulators.set(startMs, { agg: bar.agg, invalidated: bar.invalidated });
+          continue;
+        }
         const key = Math.floor(startMs / interval) * interval;
         let acc = accumulators.get(key);
         if (!acc) { acc = { agg: emptyAgg(), invalidated: false }; accumulators.set(key, acc); }
-        mergeInto(acc.agg, bar.agg, this.config.maxParticipantsPerBar);
+        mergeInto(acc.agg, bar.agg, this.config.maxParticipantsPerBar, participants);
         acc.invalidated ||= bar.invalidated;
       }
       this.baseBars.delete(startMs);
@@ -281,18 +291,20 @@ export class TradeBarBuilder {
     const finalized: TradeBar[] = [];
     for (const interval of this.config.intervalsMs) {
       let start = this.nextStart.get(interval);
-      if (start === null || start === undefined) continue;
+      if (start == null || start + interval > watermark) continue;
       // After a long silence, keep at most one ring of empty bars instead of looping through every missing interval.
       // Only empty ranges are skipped; bars holding trades are always finalized.
       const latestStart = Math.floor(watermark / interval) * interval - interval;
       const floor = latestStart - (this.config.maxFinalBars - 1) * interval;
       // Below the floor, finalize only the bars that hold data (in start order), never the empty intervals between
       // them; then continue contiguously from the floor.
-      const from = start;
-      const dataStarts = [...new Set([...this.open.get(interval)!.keys(), ...[...this.baseBars.keys()].map((t) => Math.floor(t / interval) * interval)])]
-        .filter((t) => t >= from && t < floor && t + interval <= watermark).sort((a, b) => a - b);
-      for (const t of dataStarts) finalized.push(this.finalizeBar(interval, t));
-      if (start < floor) start = floor;
+      if (start < floor) {
+        const from = start;
+        const dataStarts = [...this.open.get(interval)!.keys()]
+          .filter(t => t >= from && t < floor && t + interval <= watermark).sort((a, b) => a - b);
+        for (const t of dataStarts) finalized.push(this.finalizeBar(interval, t));
+        start = floor;
+      }
       while (start + interval <= watermark) {
         finalized.push(this.finalizeBar(interval, start));
         start += interval;

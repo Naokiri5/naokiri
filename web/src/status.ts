@@ -10,7 +10,7 @@ export interface Segment { id: SegmentId; label: string; value: string; tone: To
 /** Subset of GET /api/shell the ribbon reads (server/src/api/routes.ts). */
 export interface ShellDto {
   mode: 'OBSERVE' | 'PAPER' | 'APPROVAL' | 'BOUNDED_LIVE'; display: string;
-  control: { emergency: boolean; pausedNewOrders: boolean };
+  control: { emergency: boolean; pausedNewOrders: boolean; disabledStrategies?: string[] };
   bot: {
     running: boolean; cycles: number; lastScanAt: number; lastTickerAt: number; lastError: string | null;
     lastMonitorAt?: number; monitorFailing?: boolean;

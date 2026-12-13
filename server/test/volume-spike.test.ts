@@ -62,6 +62,35 @@ function scenario({ spikeSeconds = 15, spikeTradesPerSecond = 20, spikeTrader, b
 }
 
 describe('FAST volume-authenticity assessment', () => {
+  it('discards the prefix through a historical gap even when the latest bar is unchanged', () => {
+    const { builder, input } = scenario({ baselineSeconds: 120 });
+    const bars = builder.finalBars(1_000);
+    const latest = bars.at(-1)!;
+    const window = () => assessVolumeSpike(input({ windows: [{ intervalMs: 1_000, bars: bars.slice(-21) }] })).windows[0];
+    expect(window()).toMatchObject({ baselineBars: 20, status: 'USABLE' });
+    builder.markFeedGap(bars.at(-21)!.startMs, bars.at(-21)!.endMs);
+    expect(bars.at(-1)).toBe(latest);
+    expect(window()).toMatchObject({ baselineBars: 19, status: 'INSUFFICIENT', spike: false });
+  });
+
+  it('matches the sorted absolute deviations for tied, odd and even baselines', () => {
+    const { builder, input } = scenario({ baselineSeconds: 120 });
+    const bars = builder.finalBars(1_000);
+    const mid = (values: number[]) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
+    };
+    for (let size = 20; size <= 60; size++) {
+      const sample = bars.slice(-size - 1);
+      const quotes = sample.slice(0, -1).map(b => Number(b.quoteVolumeFp) / 1e9);
+      const med = mid(quotes);
+      const mad = mid(quotes.map(q => Math.abs(q - med)));
+      const result = assessVolumeSpike(input({ windows: [{ intervalMs: 1_000, bars: sample }] })).windows[0];
+      expect(result.baselineMedianQuote).toBe(med);
+      expect(result.robustZ).toBe((Number(sample.at(-1)!.quoteVolumeFp) / 1e9 - med) / Math.max(1.4826 * mad, 1));
+    }
+  });
+
   it('confirms a persistent, broad-based spike as a candidate trigger without trading authority', () => {
     const result = assessVolumeSpike(scenario().input());
     expect(result).toMatchObject({

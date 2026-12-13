@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Page, Stat, Tabs } from '../ui';
-import { StepUp } from './Trading';
+import { StepUp } from '../components/StepUp';
 import { LatencyReliabilityCockpit } from '../components/LatencyReliabilityCockpit';
 import { qhefBudgetSummary, qhefStageView } from '../qhefObservation';
 import { ConnectedAccounts } from '../privy/WalletLogin';

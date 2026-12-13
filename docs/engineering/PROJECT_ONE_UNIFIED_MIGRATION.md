@@ -94,6 +94,17 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
+**MIA and BrainOS performance (Codex, 2026-12-13, isolated on #177 at `9916fb6`, HOLD).**
+The [benchmark report](MIA_BRAINOS_PERFORMANCE.md) covers indicators, trade bars, volume assessment,
+discovery, research, QA evidence and dashboard startup. Seven offline workloads reproduced the original
+results at 2.47× speed. Independent review identified a stale strategy-list risk. The optional list
+precondition now rejects conflicts before step-up and inside the write transaction. Owner authentication,
+PAPER controls, LIVE lock and financial writer remain in place. No schema or dependency change.
+The original #177 and #140 heads already conflict in the root package files and AutopilotSession.
+A local integration rehearsal retained both package additions, the restricted identity view and #140's
+accessible names. Two wallet-only tests need the longer DEEP button label on that mixed tree.
+Keep this work isolated until the merged revision passes the full review and verification protocol.
+
 **#140 review follow-up (Codex):** Academy and Trader Joe pass retrieved text and metadata in
 bounded, untrusted document blocks. Trader Joe explains the Risk Center pause action and cannot
 change execution controls. The owner keeps the existing pause and emergency options. PAPER

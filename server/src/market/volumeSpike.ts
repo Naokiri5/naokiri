@@ -84,6 +84,23 @@ function median(sorted: readonly number[]) {
   const mid = sorted.length >> 1;
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
+
+/** Deviations increase outwards from the median. Merge just the first half for the middle value(s). */
+function medianDeviation(sorted: readonly number[], center: number): number {
+  if (!Number.isFinite(center)) return median(sorted.map(x => Math.abs(x - center)).sort((a, b) => a - b));
+  const mid = sorted.length >> 1;
+  let left = mid - 1, right = mid;
+  let previous = 0, current = 0;
+  for (let i = 0; i <= mid; i++) {
+    previous = current;
+    const low = left >= 0 ? Math.abs(sorted[left] - center) : Infinity;
+    const high = right < sorted.length ? Math.abs(sorted[right] - center) : Infinity;
+    if (low <= high) { current = low; left--; }
+    else { current = high; right++; }
+  }
+  return sorted.length % 2 ? current : (previous + current) / 2;
+}
+
 const usable = (bar: TradeBar) => bar.status === 'FINAL' && !bar.quality.invalidated && !bar.quality.feedGap;
 
 function assessWindow(intervalMs: number, bars: readonly TradeBar[], nowMs: number, policy: VolumeSpikePolicy): WindowAssessment & { latest: TradeBar | null; flat: boolean } {
@@ -94,27 +111,32 @@ function assessWindow(intervalMs: number, bars: readonly TradeBar[], nowMs: numb
       !Number.isFinite(nowMs) || latest.endMs > nowMs || nowMs - latest.endMs > intervalMs + policy.maxBarAgeMs) return { ...none, status: 'UNUSABLE' };
   // A gap, wrong interval, discontinuity or invalidated bar in the baseline makes earlier history untrustworthy;
   // use only the clean, contiguous suffix that ends at the latest bar.
-  const history = bars.slice(Math.max(0, bars.length - 1 - policy.recommendedBaselineBars), -1);
-  let cleanFrom = 0;
-  history.forEach((bar, i) => {
-    const next = history[i + 1] ?? latest;
-    if (!usable(bar) || bar.intervalMs !== intervalMs || bar.endMs !== next.startMs) cleanFrom = i + 1;
-  });
-  const baseline = history.slice(cleanFrom).map((bar) => quote(bar.quoteVolumeFp));
-  if (baseline.length < policy.minBaselineBars) return { ...none, baselineBars: baseline.length, status: 'INSUFFICIENT' };
-  const sorted = [...baseline].sort((a, b) => a - b);
+  const end = bars.length - 1;
+  const limit = Math.max(0, Math.trunc(end - policy.recommendedBaselineBars)) || 0;
+  let start = end;
+  while (start > limit) {
+    const bar = bars[start - 1];
+    if (!usable(bar) || bar.intervalMs !== intervalMs || bar.endMs !== bars[start].startMs) break;
+    start--;
+  }
+  const baselineBars = end - start;
+  if (baselineBars < policy.minBaselineBars) return { ...none, baselineBars, status: 'INSUFFICIENT' };
+  const sorted: number[] = [];
+  for (let i = start; i < end; i++) sorted.push(quote(bars[i].quoteVolumeFp));
+  sorted.sort((a, b) => a - b);
   const med = median(sorted);
-  const mad = median(sorted.map((x) => Math.abs(x - med)).sort((a, b) => a - b));
+  const mad = medianDeviation(sorted, med);
   const scale = Math.max(1.4826 * mad, policy.minScaleQuote);
   const latestQuote = quote(latest.quoteVolumeFp);
   const seconds = intervalMs / 1000;
   const robustZ = (latestQuote - med) / scale;
   const velocity = latestQuote / seconds;
   const acceleration = velocity - med / seconds;
-  const sided = quote(latest.buyQuoteFp) + quote(latest.sellQuoteFp);
-  const imbalance = sided > 0 ? (quote(latest.buyQuoteFp) - quote(latest.sellQuoteFp)) / sided : null;
+  const buy = quote(latest.buyQuoteFp), sell = quote(latest.sellQuoteFp);
+  const sided = buy + sell;
+  const imbalance = sided > 0 ? (buy - sell) / sided : null;
   return {
-    intervalMs, status: 'USABLE', baselineBars: baseline.length, latestQuote, baselineMedianQuote: med, robustZ, velocity,
+    intervalMs, status: 'USABLE', baselineBars, latestQuote, baselineMedianQuote: med, robustZ, velocity,
     acceleration, imbalance, latest, flat: mad === 0,
     spike: robustZ >= policy.zThreshold && acceleration > 0 && latest.trades >= policy.minTradesInBar,
   };

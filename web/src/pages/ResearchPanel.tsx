@@ -1,15 +1,17 @@
 import { RESEARCH_TIMEFRAMES, useWorkspacePreferences, type ResearchTimeframe } from '../workspacePreferences';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { fmt, useApi } from '../api';
 import { Icon } from '../brand';
 import { chartIntervalMs, readMarketCandles, readMarketEma } from '../marketEma';
 import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample, type OrderFlowSkill } from '../orderFlowEvidence';
-import { Badge, Card, Empty, ErrorLine, Freshness } from '../ui';
+import { Badge, Card, Empty, ErrorLine, Freshness, LazyView } from '../ui';
 import type { SmcStructureSample } from '../smcStructureEvidence';
 import { SmcStructureTelemetry } from './SmcStructureTelemetry';
 import type { Mind } from './AutopilotSession';
-import { CandleChart, type MarketPriceLevel } from './Markets';
+import type { MarketPriceLevel } from '../components/CandleChart';
+
+const CandleChart = lazy(async () => ({ default: (await import('../components/CandleChart')).CandleChart }));
 
 type Candidate = {
   symbol: string;
@@ -365,7 +367,9 @@ function MarketWindow({ data, loading, symbol, interval, positionLevels }: {
   const stale = closeAt === null || Date.now() - closeAt > 2 * chartIntervalMs[interval];
   return <>
     <div className="row between mia-chart-quote"><strong>{data?.instrument ? data.instrument.base + ' / ' + data.instrument.quote : symbol}</strong><span className="mono">{fmt.px(data?.ticker?.last)}</span><Freshness at={data?.ticker?.receivedAt} label="Quote" /></div>
-    <CandleChart candles={candles} ema={ema} priceLevels={positionLevels} />
+    <LazyView label="chart" resetKey={symbol + interval}>
+      <CandleChart candles={candles} ema={ema} priceLevels={positionLevels} />
+    </LazyView>
     <div className="hint">
       {closeAt === null ? 'No closed candle is available.' : `Last closed candle ${fmt.time(closeAt)}`}
       {stale && <span className="warn"> · Candles are stale or unavailable.</span>}

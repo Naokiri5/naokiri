@@ -2,7 +2,15 @@ import { test, expect } from '@playwright/test';
 
 /** Public marketing page must never require auth or expose live trading data. */
 test('public landing has editorial content and authenticated terminal entry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const firstFrame = () => {
+      if (!document.querySelector('.atelier-nav a')) return void requestAnimationFrame(firstFrame);
+      performance.mark('first-landing-theme-' + document.documentElement.dataset.theme);
+    };
+    requestAnimationFrame(firstFrame);
+  });
   await page.goto('/');
+  await page.waitForFunction(() => performance.getEntriesByName('first-landing-theme-light').length === 1);
   await expect(page.getByRole('heading', { level: 1, name: /One MIA\. Two minds\. Infinite possibilities\./i })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Landing navigation' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Enter MIA' }).first()).toHaveAttribute('href', '/autopilot');

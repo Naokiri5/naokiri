@@ -4,7 +4,7 @@ import { api, fmt, useApi } from '../api';
 import { CortexEvidence } from '../components/CortexEvidence';
 import { readDecisionFreshness } from '../dashboardObservations';
 import { Badge, Card, Chg, Empty, ErrorLine, Page, Tabs, useSort, Action, Freshness, Modal } from '../ui';
-import { StepUp } from './Trading';
+import { StepUp } from '../components/StepUp';
 
 export function Scanner() {
   const { data, error } = useApi('/api/scanner', { topics: ['scan', 'decision'], every: 30_000 });

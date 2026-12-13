@@ -2,20 +2,17 @@ import { SectionIndex } from '../components/SectionIndex';
 import { EQUITY_RANGES, filterEquityCurve, useWorkspacePreferences } from '../workspacePreferences';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, ApiError, authInfo, fmt, useApi } from '../api';
+import { api, ApiError, fmt, useApi } from '../api';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Modal, Page, Sparkline, Stat, Tabs, Meter } from '../ui';
 import { Icon } from '../brand';
 import { GroupTabs } from '../Navigation';
+import { SHELL_STALE_MS } from '../status';
 import { useRibbon, type ShellState } from '../StatusRibbon';
 import { AutopilotSession, usePaperSession, type Environment, type Mind } from './AutopilotSession';
 import { ResearchWorkspace } from './ResearchPanel';
 import { PaperAllocationControls } from '../components/PaperAllocationControls';
 import { ConnectedWallets } from '../privy/WalletLogin';
-
-export const StepUp = ({ value, onChange }: { value: string; onChange: (v: string) => void }) =>
-  authInfo.mode === 'privy'
-    ? <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={6} placeholder="Six-digit authenticator code" value={value} onChange={(e) => onChange(e.target.value)} autoComplete="one-time-code" aria-label="Authenticator step-up code" />
-    : <input type="password" placeholder="Owner passphrase (step-up)" value={value} onChange={(e) => onChange(e.target.value)} autoComplete="current-password" aria-label="Owner passphrase for step-up authentication" />;
+import { StepUp } from '../components/StepUp';
 
 const MODES = [
   ['OBSERVE', 'Observe', 'Scan and explain only. No orders.'],
@@ -288,15 +285,42 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
     <PositionsTable rows={data?.positions ?? []} onChange={reload} />
     <div style={{ height: 14 }} />
     <Card title="Strategies" right={<Link to="/lab">Strategy Lab →</Link>} flush><table><thead><tr><th>Strategy</th><th>Status</th><th className="num">OOS trades</th><th className="num">OOS expectancy</th><th className="num">Paper trades</th><th className="num">Paper expectancy</th><th>Bot permission</th></tr></thead>
-      <tbody>{(data?.strategies ?? []).map((st: any) => { const disabled = data?.status && (data as any).status && false; void disabled; return <tr key={st.id}><td><b>{st.name}</b> <span className="faint">v{st.version}</span></td><td><Badge v={st.status} /></td><td className="num">{st.stats?.trades ?? '—'}</td><td className="num">{st.stats ? `${st.stats.expectancyR.toFixed(3)}R` : '—'}</td><td className="num">{st.live?.trades ?? 0}</td><td className="num">{st.live ? `${st.live.expectancyR.toFixed(2)}R` : '—'}</td><td><StrategyToggle id={st.id} pw={pw} clearPassphrase={() => setPw('')} onChange={reload} /></td></tr>; })}</tbody></table></Card>
+      <tbody>{(data?.strategies ?? []).map((st: any) => <tr key={st.id}><td><b>{st.name}</b> <span className="faint">v{st.version}</span></td><td><Badge v={st.status} /></td><td className="num">{st.stats?.trades ?? '—'}</td><td className="num">{st.stats ? `${st.stats.expectancyR.toFixed(3)}R` : '—'}</td><td className="num">{st.live?.trades ?? 0}</td><td className="num">{st.live ? `${st.live.expectancyR.toFixed(2)}R` : '—'}</td><td><StrategyToggle shell={shell} id={st.id} pw={pw} clearPassphrase={() => setPw('')} onChange={reload} /></td></tr>)}</tbody></table></Card>
     </details></>}
   </Page>;
 }
 /** Revoking reduces risk and needs no passphrase; re-enabling increases it and uses the step-up passphrase entered above. */
-function StrategyToggle({ id, pw, clearPassphrase, onChange }: { id: string; pw: string; clearPassphrase: () => void; onChange: () => void }) {
-  const shell = useApi('/api/shell'); const dis: string[] = shell.data?.control.disabledStrategies ?? []; const off = dis.includes(id);
-  return <Action className="sm" label={off ? 'Re-enable' : 'Revoke'} run={async () => { try { await api('/api/control', { body: off ? { disabledStrategies: dis.filter((x) => x !== id), password: pw || undefined } : { disabledStrategies: [...dis, id] } }); shell.reload(); onChange(); } finally { if (off) clearPassphrase(); } }} />;
+function StrategyToggle({ shell, id, pw, clearPassphrase, onChange }: {
+  shell: ShellState; id: string; pw: string; clearPassphrase: () => void; onChange: () => void;
+}) {
+  // A full-list update needs the latest owner snapshot. Never guess an empty list on a failed read.
+  const disabled = shell.data?.control?.disabledStrategies;
+  const fresh = () => shell.requestedAt !== null && Number.isFinite(shell.requestedAt) &&
+    performance.now() - shell.requestedAt <= SHELL_STALE_MS;
+  if (shell.error !== null || !fresh() || !Array.isArray(disabled) || !disabled.every(value => typeof value === 'string')) {
+    return <button className="sm" disabled>Unavailable</button>;
+  }
+  const off = disabled.includes(id);
+  return <Action className="sm" label={off ? 'Re-enable' : 'Revoke'} run={async () => {
+    try {
+      if (!fresh()) {
+        shell.reload();
+        throw new Error('Strategy controls are stale. Check the refreshed list before trying again.');
+      }
+      await api('/api/control', { body: {
+        expectedDisabledStrategies: disabled,
+        disabledStrategies: off ? disabled.filter(x => x !== id) : [...disabled, id],
+        password: off ? pw || undefined : undefined,
+      } });
+      shell.reload();
+      onChange();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) shell.reload();
+      throw e;
+    } finally { if (off) clearPassphrase(); }
+  }} />;
 }
+
 export function PositionsTable({ rows, onChange, id }: { id?: string; rows: any[]; onChange: () => void }) {
   return <Card id={id} title={`Open positions (${rows.length})`} flush>{rows.length ? <div className="tablewrap"><table><thead><tr><th>Instrument</th><th>Strategy</th><th className="num">Qty</th><th className="num">Entry</th><th className="num">Mark</th><th className="num">Stop</th><th>Targets</th><th className="num">Unrealized</th><th>Opened</th><th /></tr></thead>
     <tbody>{rows.map((p: any) => { const u = p.mark != null ? (p.mark - p.entry_price) * p.qty : null; return <tr key={p.id}><td><Link to={`/terminal/${p.instrument.split(':')[2]}`}><b>{p.instrument.split(':')[2]}</b></Link></td><td>{p.strategy}</td><td className="num">{p.qty}</td><td className="num">{fmt.px(p.entry_price)}</td><td className="num">{fmt.px(p.mark)}</td><td className="num">{fmt.px(p.stop_price)}{p.stop_price > p.initial_stop && <span className="up"> ↑</span>}</td><td className="mono" style={{ fontSize: 12 }}>{p.targets.targets.map((t: any) => `${fmt.px(t.price)}${t.done ? '✓' : ''}`).join(' · ')}</td><td className={`num ${u != null && u < 0 ? 'down' : 'up'}`}>{fmt.usd(u)}</td><td className="faint">{fmt.ago(p.opened_at)}</td>

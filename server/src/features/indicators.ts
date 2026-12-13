@@ -126,7 +126,8 @@ export class FeatureEngine {
   ingest(cs: Candle[], receivedAt?: number): number {
     const knownAt = receivedAt !== undefined && Number.isSafeInteger(receivedAt) && receivedAt >= 0 ? receivedAt : null;
     let added = 0;
-    for (const c of [...cs].sort((a, b) => a.t - b.t)) {
+    const ordered = cs.length < 2 ? cs : [...cs].sort((a, b) => a.t - b.t);
+    for (const c of ordered) {
       if (c.t <= this.lastT) continue;
       // Do not consume a malformed bar or silently stitch later bars across it.
       if (!validCandleValues(c)) break;
@@ -171,7 +172,11 @@ export class FeatureEngine {
       this.recordChartAtrSlope(c, prev, knownAt);
     }
     if (!Number.isNaN(this.last.bbWidth)) { this.bbwHist.push(this.last.bbWidth); if (this.bbwHist.length > 100) this.bbwHist.shift(); }
-    this.last.bbWidthPctile100 = this.bbwHist.length >= 20 ? this.bbwHist.filter((x) => x <= this.last!.bbWidth).length / this.bbwHist.length : NaN;
+    if (this.bbwHist.length >= 20) {
+      let atOrBelow = 0;
+      for (const width of this.bbwHist) if (width <= this.last.bbWidth) atOrBelow++;
+      this.last.bbWidthPctile100 = atOrBelow / this.bbwHist.length;
+    }
     this.history.push(this.last); if (this.history.length > FeatureEngine.HISTORY_KEEP) this.history.shift();
   }
 
@@ -212,24 +217,46 @@ export class FeatureEngine {
 
   private snapshot(): FeatureSnapshot {
     const cs = this.candles; const n = cs.length; const c = cs[n - 1];
-    const win = (k: number) => cs.slice(Math.max(0, n - k));
-    const closes20 = win(20).map((x) => x.c);
-    // Rolling-window indicators abstain (NaN) until their window is complete (recovered from PR #59).
-    const mid = n >= 20 ? avg(closes20) : NaN; const sd = n >= 20 ? sdev(closes20) : NaN;
+    // Keep each sum in chronological order. A subtract/add rolling total would change floating-point results.
+    const current = n - 1;
+    const { mean: mid, sd } = n >= 20 ? moments(cs, 'c', n - 20, n) : { mean: NaN, sd: NaN };
     const bbU = mid + 2 * sd, bbL = mid - 2 * sd;
-    const hi = (k: number) => Math.max(...win(k).map((x) => x.h)); const lo = (k: number) => Math.min(...win(k).map((x) => x.l));
-    const vols = win(21).slice(0, -1).map((x) => x.v);
-    const vm = avg(vols), vs = sdev(vols);
-    const back = (k: number) => (n > k ? cs[n - 1 - k].c : NaN);
-    const logr = win(21).map((x, i, a) => (i ? Math.log(x.c / a[i - 1].c) : NaN)).slice(1);
-    const h14 = n >= 14 ? hi(14) : NaN, l14 = n >= 14 ? lo(14) : NaN;
-    const tp = win(20).map((x) => (x.h + x.l + x.c) / 3); const tpm = avg(tp); const md = avg(tp.map((x) => Math.abs(x - tpm)));
-    // MFI 14
-    let pos = 0, neg = 0; const w15 = win(15);
-    for (let i = 1; i < w15.length; i++) { const a = (w15[i].h + w15[i].l + w15[i].c) / 3, b = (w15[i - 1].h + w15[i - 1].l + w15[i - 1].c) / 3; if (a > b) pos += a * w15[i].v; else if (a < b) neg += a * w15[i].v; }
-    const w20 = win(20); const pv = w20.reduce((s, x) => s + ((x.h + x.l + x.c) / 3) * x.v, 0); const vv = w20.reduce((s, x) => s + x.v, 0);
-    const piv = win(11); const swingHigh = piv.length ? Math.max(...piv.slice(0, -1).map((x) => x.h)) : NaN; const swingLow = piv.length ? Math.min(...piv.slice(0, -1).map((x) => x.l)) : NaN;
-    const w11 = win(11); const er = w11.length > 1 ? Math.abs(w11[w11.length - 1].c - w11[0].c) / w11.slice(1).reduce((s, x, i) => s + Math.abs(x.c - w11[i].c), 0) : NaN;
+    const { mean: vm, sd: vs } = moments(cs, 'v', Math.max(0, current - 20), current);
+    const back = (k: number) => (n > k ? cs[current - k].c : NaN);
+    const { high: h14, low: l14 } = extrema(cs, n - 14, n);
+    const { high: swingHigh, low: swingLow } = extrema(cs, current - 10, current);
+    const prior20 = extrema(cs, current - 20, current);
+    const prior55 = extrema(cs, current - 55, current);
+    const logr: number[] = [];
+    if (n >= 21) {
+      for (let i = n - 20; i < n; i++) logr.push(Math.log(cs[i].c / cs[i - 1].c));
+    }
+
+    // CCI and VWAP share typical prices with the last 14 money-flow comparisons.
+    const tp: number[] = [];
+    let pv = 0, vv = 0, pos = 0, neg = 0;
+    for (let i = Math.max(0, n - 20); i < n; i++) {
+      const bar = cs[i];
+      const price = (bar.h + bar.l + bar.c) / 3;
+      const flow = price * bar.v;
+      if (i > 0 && i >= n - 14) {
+        const previous = tp[tp.length - 1];
+        if (price > previous) pos += flow;
+        else if (price < previous) neg += flow;
+      }
+      tp.push(price);
+      pv += flow;
+      vv += bar.v;
+    }
+    const tpm = avg(tp);
+    let deviation = 0;
+    for (const price of tp) deviation += Math.abs(price - tpm);
+    const md = deviation / tp.length;
+
+    const first = Math.max(0, n - 11);
+    let distance = 0;
+    for (let i = first + 1; i < n; i++) distance += Math.abs(cs[i].c - cs[i - 1].c);
+    const er = n > 1 ? Math.abs(c.c - cs[first].c) / distance : NaN;
     const pdi = (100 * this.pdm.v) / this.atr.v, mdi = (100 * this.mdm.v) / this.atr.v;
     const rs = this.loss.v === 0 ? (this.gain.v === 0 ? 1 : Infinity) : this.gain.v / this.loss.v; // flat series ⇒ RSI 50, not 100
     return {
@@ -238,11 +265,11 @@ export class FeatureEngine {
       rsi14: Number.isNaN(this.gain.v) ? NaN : 100 - 100 / (1 + rs), atr14: this.atr.v, atrPct: this.atr.v / c.c,
       macd: this.e12.v - this.e26.v, macdSignal: this.sig.v, macdHist: this.e12.v - this.e26.v - this.sig.v,
       adx14: this.adx.v, plusDI: pdi, minusDI: mdi,
-      bbMid: mid, bbUpper: bbU, bbLower: bbL, bbWidth: closes20.length >= 20 ? (bbU - bbL) / mid : NaN, bbPctB: (c.c - bbL) / (bbU - bbL),
-      donchHigh20: n > 20 ? Math.max(...cs.slice(n - 21, n - 1).map((x) => x.h)) : NaN, donchLow20: n > 20 ? Math.min(...cs.slice(n - 21, n - 1).map((x) => x.l)) : NaN,
-      donchHigh55: n > 55 ? Math.max(...cs.slice(n - 56, n - 1).map((x) => x.h)) : NaN, donchLow55: n > 55 ? Math.min(...cs.slice(n - 56, n - 1).map((x) => x.l)) : NaN,
+      bbMid: mid, bbUpper: bbU, bbLower: bbL, bbWidth: n >= 20 ? (bbU - bbL) / mid : NaN, bbPctB: (c.c - bbL) / (bbU - bbL),
+      donchHigh20: n > 20 ? prior20.high : NaN, donchLow20: n > 20 ? prior20.low : NaN,
+      donchHigh55: n > 55 ? prior55.high : NaN, donchLow55: n > 55 ? prior55.low : NaN,
       obv: this.obv, obvSlope10: this.obvHist.length > 10 ? (this.obvHist[this.obvHist.length - 1] - this.obvHist[this.obvHist.length - 11]) / (Math.abs(vm) * 10 || 1) : NaN,
-      volZ20: vols.length >= 20 && vs > 0 ? (c.v - vm) / vs : NaN, relVol20: vols.length >= 20 && vm > 0 ? c.v / vm : NaN,
+      volZ20: n >= 21 && vs > 0 ? (c.v - vm) / vs : NaN, relVol20: n >= 21 && vm > 0 ? c.v / vm : NaN,
       takerBuyRatio: c.tbv != null && c.v > 0 ? c.tbv / c.v : NaN,
       ret1: back(1) ? c.c / back(1) - 1 : NaN, ret5: c.c / back(5) - 1, ret20: c.c / back(20) - 1, roc10: c.c / back(10) - 1,
       realizedVol20: n >= 21 ? sdev(logr) : NaN, stochK14: n < 14 ? NaN : h14 === l14 ? 50 : (100 * (c.c - l14)) / (h14 - l14), williamsR14: n < 14 ? NaN : h14 === l14 ? -50 : (-100 * (h14 - c.c)) / (h14 - l14),
@@ -254,6 +281,26 @@ export class FeatureEngine {
     };
   }
 }
+/** Half-open windows. An empty prior swing retains the extrema of an empty series. */
+function extrema(cs: readonly Candle[], from: number, end: number) {
+  let high = -Infinity, low = Infinity;
+  for (let i = Math.max(0, from); i < end; i++) {
+    high = Math.max(high, cs[i].h);
+    low = Math.min(low, cs[i].l);
+  }
+  return { high, low };
+}
+
+function moments(cs: readonly Candle[], field: 'c' | 'v', from: number, end: number) {
+  const count = end - from;
+  let sum = 0;
+  for (let i = from; i < end; i++) sum += cs[i][field];
+  const mean = count ? sum / count : NaN;
+  let squared = 0;
+  for (let i = from; i < end; i++) squared += (cs[i][field] - mean) ** 2;
+  return { mean, sd: count < 2 ? NaN : Math.sqrt(squared / count) };
+}
+
 function avg(xs: number[]) { return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN; }
 function sdev(xs: number[]) { if (xs.length < 2) return NaN; const m = avg(xs); return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length); }
 export const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);

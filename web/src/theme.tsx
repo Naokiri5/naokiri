@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 
 type Theme = 'dark' | 'light';
 
@@ -11,8 +11,11 @@ export function MiaThemeProvider({ children }: { children: ReactNode }) {
     catch { return 'light'; }
   });
 
-  useEffect(() => {
+  // Apply the owner's palette before the first paint. Persist it outside the layout phase.
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  useEffect(() => {
     try { localStorage.setItem('mia-theme', theme); } catch { /* Private browsing can block storage. */ }
   }, [theme]);
 

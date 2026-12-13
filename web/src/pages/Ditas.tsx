@@ -4,7 +4,7 @@ import { api, fmt, useApi } from '../api';
 import { decisionRecordPath } from '../nav';
 import { observationCount, readControlObservation, readDitasPaperPerformance } from '../dashboardObservations';
 import { Action, Badge, Card, Empty, ErrorLine, Modal, Page, Stat, Tabs } from '../ui';
-import { StepUp } from './Trading';
+import { StepUp } from '../components/StepUp';
 
 const tabs = ['Overview', 'Decision ledger', 'Decision Twin', 'Strategy passports', 'Calibration', 'Execution quality', 'Intelligence evaluation', 'Foundation coverage'];
 type EventDetail = { event?: { kind?: string; decisionId?: string | null; payload?: { report?: { id?: unknown } | null } } };

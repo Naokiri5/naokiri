@@ -362,51 +362,79 @@ function normalizedTestPath(path: string) {
   return normalized;
 }
 
-export function evaluateTestEvidence(report: unknown, refs: readonly TestRef[]): Pick<Gate, 'status' | 'evidence'> {
-  const citations = refs.map(ref => `${ref.file} :: ${ref.fullName}`).join('; ');
-  const pending = (reason: string): Pick<Gate, 'status' | 'evidence'> => ({ status: 'PENDING', evidence: `${reason}${citations ? `; required assertions: ${citations}` : ''}` });
-  if (!refs.length) return pending('no required assertions');
-  for (const ref of refs) {
-    try {
-      if (!statSync(join(REPO_ROOT, ref.file)).isFile()) return pending(`${ref.file} :: ${ref.fullName}: source file missing`);
-    } catch { return pending(`${ref.file} :: ${ref.fullName}: source file missing`); }
-  }
-  if (report == null) return pending('report missing; run `npm run qa -w server` to record evidence');
-  if (!isRecord(report)) return pending('report must be an object');
-  if (typeof report.startTime !== 'number' || !Number.isFinite(report.startTime) || report.startTime < 0 || !Number.isFinite(new Date(report.startTime).getTime())) return pending('startTime must be a finite valid timestamp');
+// Index one report per synchronous evaluation. Keep all matching rows so duplicates still fail closed.
+function indexTestReport(report: unknown) {
+  const invalid = (error: string) => ({ ok: false as const, error });
+  if (report == null) return invalid('report missing; run `npm run qa -w server` to record evidence');
+  if (!isRecord(report)) return invalid('report must be an object');
+  if (typeof report.startTime !== 'number' || !Number.isFinite(report.startTime) || report.startTime < 0 || !Number.isFinite(new Date(report.startTime).getTime())) return invalid('startTime must be a finite valid timestamp');
 
   const counterFields = ['numTotalTests', 'numPassedTests', 'numFailedTests', 'numPendingTests', 'numTodoTests', 'numTotalTestSuites', 'numPassedTestSuites', 'numFailedTestSuites', 'numPendingTestSuites'] as const;
   const counts = {} as Record<(typeof counterFields)[number], number>;
   for (const field of counterFields) {
     const value = report[field];
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return pending(`${field} must be a nonnegative safe integer`);
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return invalid(`${field} must be a nonnegative safe integer`);
     counts[field] = value;
   }
-  if (counts.numTotalTests !== counts.numPassedTests + counts.numFailedTests + counts.numPendingTests + counts.numTodoTests) return pending('test counters do not sum to numTotalTests');
-  if (counts.numTotalTestSuites !== counts.numPassedTestSuites + counts.numFailedTestSuites + counts.numPendingTestSuites) return pending('suite counters do not sum to numTotalTestSuites');
-  if (!Array.isArray(report.testResults)) return pending('testResults must be an array');
-  if (!counts.numTotalTests || !counts.numTotalTestSuites || !report.testResults.length) return pending('report must contain nonempty test results and suites');
+  if (counts.numTotalTests !== counts.numPassedTests + counts.numFailedTests + counts.numPendingTests + counts.numTodoTests) return invalid('test counters do not sum to numTotalTests');
+  if (counts.numTotalTestSuites !== counts.numPassedTestSuites + counts.numFailedTestSuites + counts.numPendingTestSuites) return invalid('suite counters do not sum to numTotalTestSuites');
+  if (!Array.isArray(report.testResults)) return invalid('testResults must be an array');
+  if (!counts.numTotalTests || !counts.numTotalTestSuites || !report.testResults.length) return invalid('report must contain nonempty test results and suites');
 
-  const assertions: { file: string; fullName: string; status: string }[] = [];
+  const byName = new Map<string, { file: string; status: string }[]>();
+  const actual = { passed: 0, failed: 0, pending: 0, todo: 0 };
   const failedSuites: string[] = [];
   for (const [index, suite] of report.testResults.entries()) {
     const location = `testResults[${index}]`;
-    if (!isRecord(suite)) return pending(`${location} must be an object`);
-    if (typeof suite.name !== 'string' || !suite.name.trim()) return pending(`${location}.name must be a nonempty file path`);
-    if (!Array.isArray(suite.assertionResults)) return pending(`${location}.assertionResults must be an array`);
-    if (suite.status !== undefined && suite.status !== 'passed' && suite.status !== 'failed') return pending(`${location}: unknown suite status ${typeof suite.status === 'string' ? suite.status : typeof suite.status}`);
+    if (!isRecord(suite)) return invalid(`${location} must be an object`);
+    if (typeof suite.name !== 'string' || !suite.name.trim()) return invalid(`${location}.name must be a nonempty file path`);
+    if (!Array.isArray(suite.assertionResults)) return invalid(`${location}.assertionResults must be an array`);
+    if (suite.status !== undefined && suite.status !== 'passed' && suite.status !== 'failed') return invalid(`${location}: unknown suite status ${typeof suite.status === 'string' ? suite.status : typeof suite.status}`);
     if (suite.status === 'failed') failedSuites.push(suite.name);
+    const file = normalizedTestPath(suite.name);
     for (const [assertionIndex, assertion] of suite.assertionResults.entries()) {
       const assertionLocation = `${location}.assertionResults[${assertionIndex}]`;
-      if (!isRecord(assertion)) return pending(`${assertionLocation} must be an object`);
-      if (typeof assertion.fullName !== 'string' || !assertion.fullName.trim()) return pending(`${assertionLocation}.fullName must be a nonempty string`);
-      if (typeof assertion.status !== 'string' || !['passed', 'failed', 'skipped', 'pending', 'todo'].includes(assertion.status)) return pending(`${suite.name} :: ${assertion.fullName}: unknown assertion status ${typeof assertion.status === 'string' ? assertion.status : typeof assertion.status}`);
-      assertions.push({ file: normalizedTestPath(suite.name), fullName: assertion.fullName, status: assertion.status });
+      if (!isRecord(assertion)) return invalid(`${assertionLocation} must be an object`);
+      if (typeof assertion.fullName !== 'string' || !assertion.fullName.trim()) return invalid(`${assertionLocation}.fullName must be a nonempty string`);
+      if (typeof assertion.status !== 'string' || !['passed', 'failed', 'skipped', 'pending', 'todo'].includes(assertion.status)) return invalid(`${suite.name} :: ${assertion.fullName}: unknown assertion status ${typeof assertion.status === 'string' ? assertion.status : typeof assertion.status}`);
+      const entry = { file, status: assertion.status };
+      const bucket = byName.get(assertion.fullName);
+      if (bucket) bucket.push(entry);
+      else byName.set(assertion.fullName, [entry]);
+      switch (assertion.status) {
+        case 'passed': actual.passed++; break;
+        case 'failed': actual.failed++; break;
+        case 'todo': actual.todo++; break;
+        default: actual.pending++; // skipped or pending, validated above
+      }
     }
   }
 
+  return { ok: true as const, counts, actual, byName, failedSuites, startTime: report.startTime,
+    suiteCount: report.testResults.length, success: report.success };
+}
+
+export function evaluateTestEvidence(report: unknown, refs: readonly TestRef[]): Pick<Gate, 'status' | 'evidence'> {
+  return evaluateRequiredTests(refs, () => indexTestReport(report));
+}
+
+function evaluateRequiredTests(refs: readonly TestRef[], readIndex: () => ReturnType<typeof indexTestReport>): Pick<Gate, 'status' | 'evidence'> {
+  const citations = refs.map(ref => `${ref.file} :: ${ref.fullName}`).join('; ');
+  const pending = (reason: string): Pick<Gate, 'status' | 'evidence'> => ({ status: 'PENDING', evidence: `${reason}${citations ? `; required assertions: ${citations}` : ''}` });
+  if (!refs.length) return pending('no required assertions');
+  const checkedFiles = new Set<string>();
+  for (const ref of refs) {
+    if (checkedFiles.has(ref.file)) continue;
+    try {
+      if (!statSync(join(REPO_ROOT, ref.file)).isFile()) return pending(`${ref.file} :: ${ref.fullName}: source file missing`);
+      checkedFiles.add(ref.file);
+    } catch { return pending(`${ref.file} :: ${ref.fullName}: source file missing`); }
+  }
+  const index = readIndex();
+  if (!index.ok) return pending(index.error);
+  const { byName, counts, actual, suiteCount, failedSuites, startTime, success } = index;
   const evidence = refs.map(ref => {
-    const matches = assertions.filter(assertion => assertion.fullName === ref.fullName && (
+    const matches = (byName.get(ref.fullName) ?? []).filter(assertion => (
       assertion.file === ref.file ||
       (posix.isAbsolute(assertion.file) || /^[A-Za-z]:\//.test(assertion.file)) && assertion.file.endsWith(`/${ref.file}`)
     ));
@@ -414,19 +442,14 @@ export function evaluateTestEvidence(report: unknown, refs: readonly TestRef[]):
     return { passed: matches.length === 1 && matches[0].status === 'passed', detail: `${ref.file} :: ${ref.fullName}: ${reason}` };
   });
   if (evidence.some(item => !item.passed)) return { status: 'PENDING', evidence: evidence.map(item => item.detail).join('; ') };
-  if (
-    assertions.length !== counts.numTotalTests ||
-    assertions.filter(assertion => assertion.status === 'passed').length !== counts.numPassedTests ||
-    assertions.filter(assertion => assertion.status === 'failed').length !== counts.numFailedTests ||
-    assertions.filter(assertion => assertion.status === 'skipped' || assertion.status === 'pending').length !== counts.numPendingTests ||
-    assertions.filter(assertion => assertion.status === 'todo').length !== counts.numTodoTests
-  ) return pending('assertion counts do not match report counters');
-  if (counts.numTotalTestSuites < report.testResults.length) return pending('numTotalTestSuites is smaller than the number of file results');
+  if (actual.passed !== counts.numPassedTests || actual.failed !== counts.numFailedTests ||
+      actual.pending !== counts.numPendingTests || actual.todo !== counts.numTodoTests) return pending('assertion counts do not match report counters');
+  if (counts.numTotalTestSuites < suiteCount) return pending('numTotalTestSuites is smaller than the number of file results');
   if (counts.numFailedTests !== 0) return pending('numFailedTests must be zero (including unrelated tests)');
   if (counts.numFailedTestSuites !== 0) return pending('numFailedTestSuites must be zero (including unrelated suites)');
   if (failedSuites.length) return pending(`failed suite: ${failedSuites.join(', ')}`);
-  if (report.success !== true) return pending('success must be true');
-  return { status: 'PASS', evidence: `${counts.numPassedTests}/${counts.numTotalTests} automated tests passed, ${counts.numPendingTests + counts.numTodoTests} skipped/pending/todo (${new Date(report.startTime).toISOString()}); ${evidence.map(item => item.detail).join('; ')}` };
+  if (success !== true) return pending('success must be true');
+  return { status: 'PASS', evidence: `${counts.numPassedTests}/${counts.numTotalTests} automated tests passed, ${counts.numPendingTests + counts.numTodoTests} skipped/pending/todo (${new Date(startTime).toISOString()}); ${evidence.map(item => item.detail).join('; ')}` };
 }
 
 export function releaseGates(report?: unknown) {
@@ -442,9 +465,12 @@ export function releaseGates(report?: unknown) {
       catch { loadError = `report malformed JSON: ${resPath}`; }
     }
   }
+  // Never retain assertions across requests or substitute them for live ledger and audit checks.
+  let reportIndex: ReturnType<typeof indexTestReport> | undefined;
+  const readIndex = () => reportIndex ??= indexTestReport(report);
   const testGate = (id: keyof typeof TEST_GATE_REQUIREMENTS): Pick<Gate, 'status' | 'evidence'> => {
     if (loadError) return { status: 'PENDING', evidence: `${loadError}; run \`npm run qa -w server\` to record evidence; required assertions: ${TEST_GATE_REQUIREMENTS[id].map(ref => `${ref.file} :: ${ref.fullName}`).join('; ')}` };
-    return evaluateTestEvidence(report, TEST_GATE_REQUIREMENTS[id]);
+    return evaluateRequiredTests(TEST_GATE_REQUIREMENTS[id], readIndex);
   };
   const workflows = testGate('G01');
   g.push({ id: 'G01', name: 'Critical frontend & backend workflows pass', ...workflows, status: 'PENDING', evidence: `${workflows.evidence}; browser workflow coverage is not certified by this Vitest report` });
