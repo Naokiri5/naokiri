@@ -264,7 +264,7 @@ test('server readiness explains the disabled session controls and the Live lock'
   await session.getByText('Session readiness checklist').click();
   await expect(session.getByRole('link', { name: 'Review Risk Policy' })).toHaveAttribute('href', '/risk');
   const before = await (await page.request.get('/api/shell')).json();
-  const live = page.getByRole('group', { name: 'Execution environment' }).getByRole('button', { name: 'Live locked' });
+  const live = page.getByRole('group', { name: 'Execution environment' }).getByRole('button', { name: 'Live locked', exact: true });
   const response = page.waitForResponse((result) => result.url().includes('/api/session/preflight?mind=FAST&environment=LIVE'));
   await live.click();
   expect(await (await response).json()).toMatchObject({ mind: 'FAST', environment: 'LIVE', canRun: false, canClose: false });
@@ -317,7 +317,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
     await expect(soak).toContainText('Not verified · 50 target');
     await expect(soak).toContainText('Sample telemetry does not certify continuous operation or authorize trading.');
     await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
-    await page.getByRole('button', { name: 'Live locked' }).click();
+    await page.getByRole('button', { name: 'Live locked', exact: true }).click();
     await expect(soak).toHaveCount(0);
     await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   } finally {
@@ -369,7 +369,7 @@ test('accept risk policy (step-up) → fund → PAPER mode', async () => {
 test('BOUNDED LIVE cannot be enabled', async () => {
   await page.goto('/bot');
   const environment = page.getByRole('group', { name: 'Execution environment' });
-  await expect(environment.getByRole('button', { name: 'Live locked' })).toBeVisible();
+  await expect(environment.getByRole('button', { name: 'Live locked', exact: true })).toBeVisible();
   const response = await page.request.post('/api/control', { headers: { 'x-mia-csrf': '1' }, data: { mode: 'BOUNDED_LIVE', password: PW } });
   expect(response.status()).toBe(400);
   expect(await response.json()).toMatchObject({ error: expect.stringContaining('BOUNDED_LIVE blocked') });
@@ -720,7 +720,7 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   await m.goto('/autopilot');
   const environment = m.getByRole('group', { name: 'Execution environment' });
   const paper = environment.getByRole('button', { name: 'Paper', exact: true });
-  const live = environment.getByRole('button', { name: 'Live locked' });
+  const live = environment.getByRole('button', { name: 'Live locked', exact: true });
   await expect(paper).toBeInViewport();
   await expect(m.getByRole('button', { name: 'Run Session' })).toBeInViewport();
   await expect(m.getByText('Market data is stale or disconnected')).toBeInViewport();

@@ -162,13 +162,13 @@ repository and classifies it. No dependency was added.
 
 | # | Repository | Class | Reason |
 | - | --- | --- | --- |
-| 71 | Gitleaks | CANDIDATE | Second, independent secret scanner in CI next to `scripts/secret-scan.mjs` |
+| 71 | Gitleaks | IMPLEMENTED | Already in CI: v8.30.1 binary, SHA-256 verified, scans full Git history (corrected 2026-12-13) |
 | 72 | TruffleHog | REFERENCE | Overlaps 71; pick one |
 | 73 | Semgrep | CANDIDATE | CI static analysis |
-| 74 | OSV-Scanner | CANDIDATE | CI; complements `npm audit` with the OSV database |
+| 74 | OSV-Scanner | IMPLEMENTED | Via the OSV API, no binary: `scripts/osv-scan.mjs` (`npm run scan:osv`) in CI; fails on high, critical or malicious findings and when OSV is unreachable |
 | 75 | Trivy | REFERENCE | No containers on Vercel |
 | 76 | Cosign | REFERENCE | No published artifacts to sign |
-| 77 | Syft | CANDIDATE | SBOM artifact per release commit |
+| 77 | Syft | BLOCKED | Release binary cannot be checksum-verified from the build container, and `npm sbom` refuses the current tree (pre-existing `ws` override conflict, see section 6) |
 | 78 | OpenBao | BLOCKED | New service; Vercel encrypted env owns secrets |
 | 79 | Open Policy Agent | REFERENCE | Policy is code in `risk/policy.ts` |
 | 80 | OWASP ASVS | REFERENCE | Map `docs/SECURITY.md` controls to ASVS L2 |
@@ -181,7 +181,7 @@ repository and classifies it. No dependency was added.
 | 82 | Prometheus | BLOCKED | New service |
 | 83 | Grafana | BLOCKED | New service |
 | 84 | Pino | IMPLEMENTED | Fastify's logger is pino, with redaction in `server/src/index.ts` |
-| 85 | fast-check | CANDIDATE | Highest value: property tests for `portfolio/money.ts`, ledger and fill invariants |
+| 85 | fast-check | IMPLEMENTED | 4.11.0 (dev, exact pin): `server/test/money.property.test.ts`, fixed seed |
 | 86 | Vitest | IMPLEMENTED | |
 | 87 | Playwright | IMPLEMENTED | |
 | 88 | Testcontainers | IMPLEMENTED | CI runs a PostgreSQL 16 service plus PGlite tests |
@@ -201,30 +201,30 @@ repository and classifies it. No dependency was added.
 | 97 | Perspective | REFERENCE | |
 | 98 | React Grid Layout | REFERENCE | |
 | 99 | Zustand | REFERENCE | No shared-state problem measured |
-| 100 | axe-core | CANDIDATE | `@axe-core/playwright` in the existing e2e suite |
+| 100 | axe-core | IMPLEMENTED | `@axe-core/playwright` 4.14.1 (dev, exact pin): `e2e/wcag.spec.ts` blocks serious/critical WCAG 2.1 A/AA findings |
 
 ## 5. Summary counts
 
 | Class | Count |
 | --- | --- |
-| IMPLEMENTED | 13 |
-| CANDIDATE | 8 |
+| IMPLEMENTED | 17 |
+| CANDIDATE | 3 |
 | REFERENCE | 37 |
 | OFFLINE | 27 |
-| BLOCKED | 15 |
+| BLOCKED | 16 |
 
-## 6. Recommended first increment (needs owner approval: new dev/CI dependencies)
+## 6. First increment (owner approved 2026-12-13)
 
-All four are dev-time or CI-only, add no runtime service, and directly serve the brief's acceptance targets.
+| Item | Result |
+| --- | --- |
+| fast-check | Added. 8 properties over exact money: unit round trip, sign symmetry, monotonic rounding, half-even ties, owner caps never rounded up, cost-basis rounding, NUMERIC(38,18) text round trip, rounding-mode brackets. Mutation-checked: changing ties to round-half-up fails the tie property |
+| axe-core | Added. First run found 3 real issues, all fixed: landing FAST/DEEP buttons, status ribbon buttons and Autopilot mind cards had accessible names that did not contain their visible text; a link inside running text relied on colour only |
+| Gitleaks | Already present in CI; audit corrected |
+| OSV | Added as an API-based CI step (`scripts/osv-scan.mjs`, unit-tested by `scripts/osv-scan.test.mjs`). Current result: no blocking findings; one low `minimatch` note, same as `npm audit` |
+| SBOM | Not shipped. Syft's release binary cannot be fetched and checksum-verified from the build container. `npm sbom` fails on a pre-existing tree error: the root `overrides` entry `viem -> ws 8.23.1` also constrains `isows`, which resolves to the hoisted `ws` 7.5.14. Fixing that changes Privy wallet dependencies and needs its own reviewed change |
 
-1. **fast-check** (dev): property tests for exact money, ledger balance and partial-fill accounting.
-   Target: "zero duplicate financial commits" and replay determinism.
-2. **@axe-core/playwright** (dev): accessibility assertions on the existing e2e routes.
-3. **Gitleaks** and **OSV-Scanner** (CI steps, actions pinned by commit SHA like the existing workflow).
-4. **Syft** SBOM uploaded as a CI artifact on the exact commit.
-
-Next after that, without new dependencies: a FRED macro provider (needs a free key the owner must create),
-and exchange-session data before any stock or forex lane.
+Next, without new dependencies: a FRED macro provider (needs a free key the owner must create), and
+exchange-session data before any stock or forex lane.
 
 ## 7. What this audit does not claim
 
