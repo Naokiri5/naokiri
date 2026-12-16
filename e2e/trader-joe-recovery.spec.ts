@@ -107,3 +107,37 @@ test('Joe expires canonical protection independently of the closing session', as
   await expect(protection.getByText('Current', { exact: true })).toHaveCount(0);
   await expect(protection.getByText('A position needs attention.')).toBeVisible();
 });
+
+test('PAPER review requires an explicit click and stays outside the conversation', async ({ page }) => {
+  await page.route('**/api/shell', async (route) => {
+    const response = await route.fetch();
+    const shell = await response.json();
+    await route.fulfill({ response, json: { ...shell, mode: 'PAPER', display: 'PAPER', offline: false, liveAllowed: false,
+      control: { ...shell.control, mode: 'PAPER', pausedNewOrders: false, emergency: false } } });
+  });
+  await page.route('**/api/joe', (route) => route.fulfill({ json: { llm: false, history: [], paperReview: true } }));
+  const calls: unknown[] = [];
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/joe/paper-review', async (route) => {
+    const req = route.request();
+    calls.push([req.method(), req.headers()['x-mia-csrf'], req.postDataJSON()]);
+    await release.promise;
+    await route.fulfill({ json: { source: 'OPENAI', reply: '<b>Historical sample</b>', asOf: 1_800_000_000_000 } });
+  });
+  await page.goto('/trader-joe');
+  const panel = page.getByRole('region', { name: 'PAPER decision review' });
+  await expect(panel).toContainText('may use API credits');
+  expect(calls).toEqual([]);
+  const button = panel.getByRole('button');
+  try {
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect.poll(() => calls.length).toBe(1);
+  } finally {
+    release.resolve();
+  }
+  await expect(panel).toContainText('OpenAI · Advisory only');
+  await expect(panel).toContainText('<b>Historical sample</b>');
+  await expect(page.getByRole('log', { name: 'Trader Joe conversation' })).not.toContainText('Historical sample');
+  expect(calls).toEqual([['POST', '1', { confirm: true }]]);
+});

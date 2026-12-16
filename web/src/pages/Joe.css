@@ -74,6 +74,20 @@
   padding-top: 12px;
 }
 
+.mia-joe-review {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.mia-joe-review p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .mia-joe-conversation .mia-chat-prompts {
   gap: 6px;
 }

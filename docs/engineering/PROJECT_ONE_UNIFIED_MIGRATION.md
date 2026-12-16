@@ -94,6 +94,42 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
+**Trader Joe PAPER review (Codex, 2026-12-16, stacked on #180 at `947ab7b`, HOLD).**
+
+Claude handoff — keep the existing Claude chat, Academy, provider registry and free Vercel research tick.
+This change adds one optional action to the full Trader Joe page on the persistent Fastify engine.
+The identity-only Vercel deployment cannot run this action. Keep it out of the scheduler, scans,
+worker votes, risk gate and financial writer. No authority, dependency, schema or hosting changes.
+
+- The owner explicitly requests `POST /api/joe/paper-review` with `{"confirm":true}`. Joe's limiter,
+  session, origin and CSRF checks apply. GET only advertises the action when eligible. No chat prompt
+  or model override is accepted. The assistant providers are excluded from shell feed counts.
+- A query-only snapshot counts at most 20 decisions from the last 24 hours after the last control
+  change. Only nine integer counts leave MIA. Risk checks overlap decisions. No instruments, prices,
+  positions, account details, raw reports, instructions from users or Claude history are forwarded.
+  Treat commentary as unverified. The local portion is authoritative for the counts, never for fills.
+- `providers/openai.ts` uses the existing bounded HTTPS transport. One request at most, 160 output
+  tokens, no tools, no retries, storage disabled in the request. One concurrent call per process.
+  Identical counts in the same control period reuse the last explanation for 15 minutes. A changed
+  sample during another review gets local facts. No cross-process cache. Quotas share the SQLite
+  reservation logic with Anthropic, with independent keys and unchanged Anthropic record format.
+  Failed dispatches consume reservations. Exhaustion or outage leaves a local summary.
+- For a pilot after review, configure a dedicated server-side `OPENAI_API_KEY` in the engine secret
+  store, `MIA_OPENAI_DAILY_REQUEST_LIMIT=5`, `MIA_OPENAI_TOTAL_REQUEST_LIMIT=100`, and
+  `MIA_OPENAI_STOP_AT` as a future UTC instant before grant expiration, for example
+  `2027-01-04T00:00:00Z`. Restart the engine. Missing or invalid settings disable the feature.
+  These are attempt limits per persistent database. Configure the provider project spend limit
+  separately. Check Connections for process dispatches and reported tokens. To disable, set either
+  cap to zero and restart. Preserve existing control and budget records.
+- Verify with `npm test -w server -- test/joe-paper-review.test.ts test/anthropic.test.ts test/env-schema.test.ts`,
+  the web chatHistory tests and `e2e/trader-joe-recovery.spec.ts`. The review caught pause and late-response
+  cases. Both now have regression tests. Rerun the full gate on the combined revision before landing.
+  Model access and billing remain unverified. No real provider call is part of offline QA.
+
+Provider contract checked 2026-12-16 06:03 UTC in [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna)
+and the [Responses reference](https://developers.openai.com/api/reference/resources/responses/methods/create/).
+Uses `gpt-6-luna`, `reasoning.effort=none`, `store=false` and `max_output_tokens`.
+
 **Research integration review (Codex, 2026-12-16, stacked on #179 at `9c48cb4`, HOLD).**
 The identity-only runtime summary reuses each mind's readiness label. A stored snapshot can contain two
 unavailable providers. The browser regression covers mixed, unavailable, stale and empty responses with

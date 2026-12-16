@@ -31,6 +31,8 @@ test('accepts clean generated output from both workspaces', (t) => {
 test('blocks injected credential fixtures in compiled bundles and source maps without echoing them', (t) => {
   const cwd = fixture(t);
   const token = 'ghp_' + 'x'.repeat(36);
+  const projectKey = 'sk-' + 'proj-' + 'a_b-'.repeat(12);
+  writeFileSync(join(cwd, 'web/dist/assets/review.js'), JSON.stringify(projectKey));
   const database = 'postgresql://' + 'fixture:sample-password@example.invalid/mia';
   writeFileSync(join(cwd, 'web/dist/assets/index.js'), `const fixture = ${JSON.stringify(token)};`);
   writeFileSync(join(cwd, 'server/dist/index.js.map'), JSON.stringify({ sourcesContent: [database] }));
@@ -40,6 +42,8 @@ test('blocks injected credential fixtures in compiled bundles and source maps wi
   assert.match(result.stderr, /index\.js\.map:1 {2}Database URL with password/);
   assert.ok(!result.stderr.includes(token));
   assert.ok(!result.stderr.includes(database));
+  assert.match(result.stderr, /review\.js:1 {2}OpenAI-style key/);
+  assert.ok(!result.stderr.includes(projectKey));
 });
 
 test('blocks copied environment files and scans extensionless output', (t) => {

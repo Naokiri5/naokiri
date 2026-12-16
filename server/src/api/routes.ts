@@ -76,6 +76,7 @@ import { isObservedPaperSpotSession, paperSpotSessionView } from '../ops/paperSp
 import { durableSessionStatus, authorizePaperSpotSession, requestPaperSpotClose, requirePaperSpotSession, suspendDurableEntries } from '../ops/durableSession.js';
 import { MANDATE_LIMITS } from '../ops/tradingMandate.js';
 import { paperSoakTelemetry } from '../ops/paperSoakTelemetry.js';
+import { paperReviewAvailable, reviewPaperDecisions } from '../joe/paperReview.js';
 import { askJoe, chatHistory, dailyBriefing, JOE_TOOL_NAMES } from '../joe/joe.js';
 import { all, get, isDbOpen, P, readSnapshot, tx } from '../db/db.js';
 import { getSetting, setSetting } from '../core/settings.js';
@@ -411,7 +412,8 @@ export async function routes(app: FastifyInstance) {
 
   // ── shell / overview ──
   app.get('/api/shell', async () => {
-    const ctl = getControl(); const acct = accountState(); const pv = providers(); const gates = releaseGates(); const pol = currentPolicy()?.policy;
+    const ctl = getControl(); const acct = accountState(); const pv = providers().filter(p => !p.markets.includes('assistant'));
+    const gates = releaseGates(); const pol = currentPolicy()?.policy;
     const stale = market.tickersFetchedAt ? Date.now() - market.tickersFetchedAt > 60_000 : true;
     return { mode: ctl.mode, display: displayMode(ctl), control: ctl, bot: botStatusView(), account: { equity: acct.equity, dailyPnlPct: acct.dailyPnlPct, weeklyPnlPct: acct.weeklyPnlPct, drawdownPct: acct.drawdownPct, openRiskPct: acct.openRiskPct, openCount: acct.openCount, deposits: acct.deposits, consecutiveLosses: acct.consecutiveLosses, marksMissing: acct.marksMissing.length },
       policyAccepted: !!pol, riskLimits: pol ? { dailyLossPct: pol.dailyLossPct, weeklyLossPct: pol.weeklyLossPct, drawdownWarnPct: pol.drawdownWarnPct, drawdownHaltPct: pol.drawdownHaltPct, maxOpenRiskPct: pol.maxOpenRiskPct, maxConsecutiveLosses: pol.maxConsecutiveLosses } : null,
@@ -816,7 +818,17 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/audit', async () => recentAudit(200));
 
   // ── Trader Joe ──
-  app.get('/api/joe', async () => ({ history: chatHistory(100), llm: joeModelAvailable(), model: config.joeModel }));
+  app.get('/api/joe', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return { history: chatHistory(100), llm: joeModelAvailable(), model: config.joeModel,
+      ...(paperReviewAvailable() ? { paperReview: true } : {}) };
+  });
+  app.post('/api/joe/paper-review', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    z.object({ confirm: z.literal(true) }).strict().parse(req.body);
+    limit(req, 'joe', 'Trader Joe');
+    return reviewPaperDecisions();
+  });
   app.post('/api/joe', async (req) => { const { message } = z.object({ message: z.string().min(1).max(4000) }).parse(req.body); limit(req, 'joe', 'Trader Joe'); return askJoe(message); });
 }
 const slim = (r: any) => ({ id: r.id, asset: r.asset, instrumentId: r.instrumentId, strategy: r.strategy, regime: r.regime, decision: r.decision, finalDecision: r.finalDecision, score: r.opportunity.score, consensus: r.consensus, createdAt: r.createdAt, entryCondition: r.entryCondition, invalidation: r.invalidation, stopLoss: r.stopLoss, takeProfit: r.takeProfit, risk: r.risk ? { decision: r.risk.decision, reasonCodes: r.risk.reasonCodes } : null, missing: r.missingInformation });

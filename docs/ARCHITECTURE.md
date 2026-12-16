@@ -31,7 +31,7 @@
                 │   Paper venue (live book walk, fees, slippage)   │  Live venues: LOCKED  │
                 │                                   │                                      │
                 │ Ledger ▸ Portfolio ▸ Journal ▸ Profit calendar ▸ Notifications ▸ Audit    │
-                │ Trader Joe (Claude API, advisory evidence tools)                         │
+                │ Trader Joe (Claude chat, optional OpenAI review)                         │
                 └───────────────────────────────┬──────────────────────────────────────────┘
                                                  │ node:sqlite (WAL) — data/mia.db
 ```
@@ -94,7 +94,7 @@ release gate.
 | Screen | **React + Vite** | Industry standard; fast reloads while developing. | Keep |
 | Charts | **lightweight-charts** (TradingView, open source) | Built for financial candlesticks; very light. | Keep |
 | Workers | Plain deterministic functions in a bounded pool | 100 checks finish in ~14 ms with no AI cost; results are repeatable and testable. LLMs would be slow, costly and non-deterministic for this job. | Keep |
-| Assistant | **Claude API** (Trader Joe) | Only place an LLM adds value; isolated from trading authority. | Keep |
+| Assistant | Trader Joe uses Claude for chat and optional OpenAI for owner-requested PAPER summaries | Separate quotas and contexts. Both stay outside execution. See the [engineering handoff](engineering/PROJECT_ONE_UNIFIED_MIGRATION.md#7a-claude--codex-engineering-handoff). | Keep |
 | Message transport | In-process event bus | Measured: internal work is ~40 ms; data-provider round trips dominate. NATS or Aeron would add complexity for no gain. | Keep |
 
 ## Dependencies (direct)
