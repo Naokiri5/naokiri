@@ -10,14 +10,14 @@ import { market } from '../market/store.js';
 import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { correlation } from '../portfolio/correlation.js';
-import { get } from '../db/db.js';
 import { iso } from '../core/util.js';
-import { getSetting } from '../core/settings.js';
 import { openPositionIncidentForAccount } from '../exec/incidents.js';
 import { canonicalActiveStop, unreconciledPaperOrders } from '../exec/recovery.js';
 import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
 import { entryHistoryVerdict, lossStreakVerdict } from './entryThrottleContract.js';
 import { readEntryHistorySqlite } from './sqliteEntryThrottle.js';
+import { strategyAdmissionVerdict } from './strategyAdmissionContract.js';
+import { readStrategyAdmissionSqlite } from './sqliteStrategyAdmission.js';
 
 /** Part 17.9 risk gate contract. Deterministic, fail-closed: any exception ⇒ DENY. */
 export type RiskDecisionKind = 'ALLOW' | 'DENY' | 'NEEDS_REVIEW';
@@ -70,14 +70,11 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   const runtime = runtimeIntegrityStatus(nowTs);
   if (!runtime.ok) deny.push(...runtime.reasons);
   if (ctl.disabledStrategies.includes(p.strategyId)) deny.push(`STRATEGY_DISABLED:${p.strategyId}`);
-  const suspended = getSetting<string[]>('suspendedStrategies', []);
-  if (suspended.includes(p.strategyId)) deny.push(`STRATEGY_SUSPENDED:${p.strategyId}`);
-  // Part 18 lifecycle: only strategies the owner promoted (after reviewing a backtest) may trade.
-  const st = get<{ status: string; version: string }>('SELECT status,version FROM strategies WHERE id=?', p.strategyId);
-  if (!st) deny.push(`STRATEGY_NOT_REGISTERED:${p.strategyId}`);
-  else if (!['PAPER', 'LIVE_CANDIDATE'].includes(st.status)) deny.push(`STRATEGY_NOT_PROMOTED:${p.strategyId} is ${st.status} (promote to PAPER in Strategy Lab)`);
-  else if (p.strategyVersion !== undefined && p.strategyVersion !== st.version) deny.push('STRATEGY_VERSION_MISMATCH');
-  else {
+  // Suspension and lifecycle rules are shared with the PostgreSQL rehearsal (strategyAdmissionContract.ts).
+  // Both reads run unconditionally, as before; a corrupt suspension setting throws and denies the gate closed.
+  const admission = strategyAdmissionVerdict(readStrategyAdmissionSqlite({ strategyId: p.strategyId }), p.strategyId, p.strategyVersion);
+  deny.push(...admission.deny);
+  if (admission.qualify) {
     // Owner-approved: a PAPER strategy trades only while its out-of-sample evidence still qualifies (deflated Sharpe,
     // significant post-cost expectancy, current fill model). A strategy that stops qualifying stops opening positions;
     // its open positions keep their protection, which never passes through this gate.
