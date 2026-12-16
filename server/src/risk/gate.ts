@@ -10,12 +10,14 @@ import { market } from '../market/store.js';
 import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { correlation } from '../portfolio/correlation.js';
-import { all, get } from '../db/db.js';
+import { get } from '../db/db.js';
 import { iso } from '../core/util.js';
 import { getSetting } from '../core/settings.js';
 import { openPositionIncidentForAccount } from '../exec/incidents.js';
 import { canonicalActiveStop, unreconciledPaperOrders } from '../exec/recovery.js';
 import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
+import { entryHistoryVerdict, lossStreakVerdict } from './entryThrottleContract.js';
+import { readEntryHistorySqlite } from './sqliteEntryThrottle.js';
 
 /** Part 17.9 risk gate contract. Deterministic, fail-closed: any exception ⇒ DENY. */
 export type RiskDecisionKind = 'ALLOW' | 'DENY' | 'NEEDS_REVIEW';
@@ -136,38 +138,16 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   if (-acct.weeklyPnlPct >= pol.weeklyLossPct) deny.push(`WEEKLY_LOSS_BREAKER ${acct.weeklyPnlPct.toFixed(2)}%`);
   if (acct.drawdownPct >= pol.drawdownHaltPct) deny.push(`DRAWDOWN_CAPITAL_PRESERVATION ${acct.drawdownPct.toFixed(2)}%`);
   else if (acct.drawdownPct >= pol.drawdownWarnPct) review.push(`DRAWDOWN_WARNING ${acct.drawdownPct.toFixed(2)}%`);
-  if (acct.consecutiveLosses >= pol.maxConsecutiveLosses) {
-    const last = all<{ closed_at: number }>("SELECT closed_at FROM positions WHERE account=? AND status='CLOSED' ORDER BY closed_at DESC LIMIT 1", account)[0];
-    const until = (last?.closed_at ?? 0) + pol.cooldownMinutesAfterLossStreak * 60_000;
-    if (nowTs < until) deny.push(`LOSS_STREAK_COOLDOWN until ${iso(until)}`); else review.push(`LOSS_STREAK_REVIEW (${acct.consecutiveLosses} consecutive losses)`);
-  }
+  // Derive throttles from persisted orders and positions; no resettable in-memory counter.
+  // The rules are shared with the PostgreSQL rehearsal (entryThrottleContract.ts).
+  const history = readEntryHistorySqlite({ account, instrumentId: p.instrumentId, idempotencyKey: p.idempotencyKey,
+    nowTs, windowMs: pol.entryFrequencyWindowMs ?? 0 });
+  const streak = lossStreakVerdict(history, acct.consecutiveLosses, pol, nowTs);
+  deny.push(...streak.deny); review.push(...streak.review);
   deny.push(...positionCapacityDenials(open, p.instrumentId, pol.maxConcurrentPositions));
-  const pending = all("SELECT id FROM orders WHERE account=? AND instrument=? AND status='PENDING_APPROVAL' AND purpose='ENTRY' AND client_order_id<>?", account, p.instrumentId, p.idempotencyKey);
-  if (pending.length) deny.push('PENDING_ENTRY_ORDER_EXISTS');
-  if (all("SELECT id FROM orders WHERE client_order_id=? AND status<>'PENDING_APPROVAL'", p.idempotencyKey).length) deny.push('DUPLICATE_REQUEST (idempotency key reused)');
-  // Derive throttles from persisted positions; no resettable in-memory counter.
-  const cooldown = pol.postExitCooldownMs ?? 0;
-  const stopCooldown = pol.stopLossCooldownMs ?? 0;
-  const window = pol.entryFrequencyWindowMs, cap = pol.maxEntriesPerWindow;
-  if (cooldown > 0 || stopCooldown > 0) {
-    const previous = get<{ closed_at: number; exit_reason: string | null }>(
-      "SELECT closed_at,exit_reason FROM positions WHERE account=? AND instrument=? AND status='CLOSED' ORDER BY closed_at DESC,id DESC LIMIT 1", account, p.instrumentId);
-    if (previous) {
-      if (!Number.isSafeInteger(previous.closed_at) || previous.closed_at <= 0 || previous.closed_at > nowTs) deny.push('INVALID_EXIT_HISTORY');
-      else {
-        const isStop = previous.exit_reason === 'STOP' || previous.exit_reason === 'TRAIL_STOP';
-        const until = previous.closed_at + (isStop ? Math.max(cooldown, stopCooldown) : cooldown);
-        ev.assetCooldownUntilMs = until;
-        if (nowTs < until) deny.push('ASSET_POST_EXIT_COOLDOWN');
-      }
-    }
-  }
-  if (window !== undefined && cap !== undefined) {
-    const count = get<{ n: number }>("SELECT COUNT(*) n FROM positions WHERE account=? AND opened_at>? AND opened_at<=?", account, nowTs-window, nowTs)!.n;
-    ev.recentFilledEntries = count;
-    if (get("SELECT 1 FROM positions WHERE account=? AND opened_at>? LIMIT 1", account, nowTs)) deny.push('INVALID_ENTRY_HISTORY');
-    if (count >= cap) deny.push('ENTRY_FREQUENCY_CAP');
-  }
+  const throttles = entryHistoryVerdict(history, pol, nowTs);
+  deny.push(...throttles.deny);
+  Object.assign(ev, throttles.evaluated);
   // correlation / concentration (conservative when unknown)
   let correlated = 0, correlatedNotional = 0, totalNotional = 0;
   for (const o of open) {
