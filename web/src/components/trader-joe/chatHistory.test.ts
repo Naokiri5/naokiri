@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { JOE_MESSAGE_LIMIT, readJoeHistory, readJoeReply } from './chatHistory';
+import { JOE_MESSAGE_LIMIT, readJoeHistory, readJoeReply, readPaperReview } from './chatHistory';
 
 const message = { id: 1, ts: 1_800_000_000_000, role: 'user', content: 'portfolio' };
 const report = (history: unknown) => ({ history, llm: false, model: 'example' });
@@ -34,5 +34,27 @@ describe('Trader Joe direct reply', () => {
       .toEqual({ reply: 'Paper portfolio', toolsUsed: ['get_portfolio'] });
     expect(readJoeReply({ reply: 'Paper portfolio', toolsUsed: null })).toEqual({ reply: 'Paper portfolio', toolsUsed: [] });
     expect(readJoeReply({ reply: ['Paper portfolio'], toolsUsed: [] })).toBeNull();
+  });
+});
+
+describe('Trader Joe PAPER review', () => {
+  it('requires explicit availability and keeps existing chat usable with unknown flags', () => {
+    expect(readJoeHistory({ ...report([]), paperReview: true })?.paperReview).toBe(true);
+    for (const paperReview of [false, 'true', 1, undefined]) {
+      expect(readJoeHistory({ ...report([]), paperReview })).toEqual({ history: [], llm: false });
+    }
+  });
+
+  it('isolates advisory provenance and rejects missing, malformed or oversized responses', () => {
+    const result = { source: 'OPENAI', asOf: message.ts, reply: 'Historical review' };
+    for (const source of ['OPENAI', 'CACHE', 'LOCAL']) {
+      expect(readPaperReview({ ...result, source, toolsUsed: ['other'] })).toEqual({ ...result, source });
+    }
+    expect(readPaperReview({ ...result, source: 'LOCAL', asOf: null })?.asOf).toBeNull();
+    for (const invalid of [{ source: 'UNKNOWN' }, { asOf: null }, { asOf: -1 }, { asOf: 9e15 },
+      { asOf: String(message.ts) }, { reply: ' ' }, { reply: 'x'.repeat(4001) }, { reply: {} }]) {
+      expect(readPaperReview({ ...result, ...invalid })).toBeNull();
+    }
+    expect(readPaperReview(null)).toBeNull();
   });
 });

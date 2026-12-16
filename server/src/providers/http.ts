@@ -202,7 +202,8 @@ async function readBoundedJson(response: Response, maxBytes: number, controller:
 /** Fetch with timeout, rate limit, latency + health accounting. Never logs credentials. */
 export async function fetchProvider(id: string, url: string, opts: {
   timeoutMs?: number; as?: 'json' | 'text'; headers?: Record<string, string>;
-  jsonRpc?: { request: object; maxResponseBytes: number; decode: (reply: unknown) => unknown };
+  /** Bounded JSON POST. Optional synchronous reservation runs after any throttle wait. */
+  jsonRpc?: { authorizeDispatch?: () => boolean; request: object; maxResponseBytes: number; decode: (reply: unknown) => unknown };
   maxJsonBytes?: number;
   rejectRedirects?: boolean;
 } = {}): Promise<any> {
@@ -225,6 +226,7 @@ export async function fetchProvider(id: string, url: string, opts: {
   if (registry.get(id) !== info) throw new ProviderError(id, 'obsolete provider registration');
   const afterWaitDenial = configuredProviderDenial(id);
   if (afterWaitDenial) throw new ProviderError(id, afterWaitDenial);
+  if (opts.jsonRpc?.authorizeDispatch && !opts.jsonRpc.authorizeDispatch()) throw new ProviderError(id, 'dispatch declined');
   const attempt = beginCircuitAttempt(id);
   const t0 = performance.now();
   const ctl = new AbortController();

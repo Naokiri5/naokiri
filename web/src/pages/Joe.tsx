@@ -1,12 +1,12 @@
 import { SectionIndex } from '../components/SectionIndex';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, fmt, useApi } from '../api';
+import { api, fmt, streamState, useApi } from '../api';
 import { Icon } from '../brand';
-import { Card, ErrorLine, Page } from '../ui';
+import { Action, Card, ErrorLine, Page } from '../ui';
 import joeImage from '../assets/trader-joe.webp';
-import type { ShellState } from '../StatusRibbon';
+import { useRibbon, type ShellState } from '../StatusRibbon';
 import { usePaperSessionObservation } from '../paperSessionObservation';
-import { JOE_MESSAGE_LIMIT, readJoeHistory, readJoeReply } from '../components/trader-joe/chatHistory';
+import { JOE_MESSAGE_LIMIT, readJoeHistory, readJoeReply, readPaperReview } from '../components/trader-joe/chatHistory';
 import { TraderJoeStudio } from '../components/trader-joe/TraderJoeStudio';
 import './Joe.css';
 
@@ -21,10 +21,62 @@ function JoeAvatar({ thinking = false }: { thinking?: boolean }) {
   return <span className="mia-joe-avatar" data-thinking={thinking} aria-hidden="true"><img src={joeImage} alt="" width="800" height="800" /></span>;
 }
 
+function PaperReview({ shell }: { shell: ShellState }) {
+  const { stale } = useRibbon(shell);
+  if (stale || shell.error || shell.requestedAt === null || !streamState.connected ||
+      shell.data?.mode !== 'PAPER' || shell.data.offline !== false || shell.data.liveAllowed !== false ||
+      shell.data.control?.pausedNewOrders !== false || shell.data.control?.emergency !== false) return null;
+  // Unmount the action when the server status is lost so results cannot resurface on reconnect.
+  return <ReviewAction />;
+}
+
+const reviewSources = { OPENAI: 'OpenAI', CACHE: 'Cached OpenAI review', LOCAL: 'Local summary' };
+
+function ReviewAction() {
+  const [result, setResult] = useState<ReturnType<typeof readPaperReview>>(null);
+  const inFlight = useRef<{ request: AbortController; done: Promise<void> } | null>(null);
+  useEffect(() => () => { inFlight.current?.request.abort(); }, []);
+
+  function review() {
+    if (inFlight.current) return inFlight.current.done;
+    const request = new AbortController();
+    const done = loadReview(request);
+    inFlight.current = { request, done };
+    return done;
+  }
+
+  async function loadReview(request: AbortController) {
+    const timeout = window.setTimeout(() => request.abort(), 30_000);
+    setResult(null);
+    try {
+      const raw = await api<unknown>('/api/joe/paper-review', { body: { confirm: true }, signal: request.signal, cache: 'no-store' });
+      const parsed = readPaperReview(raw);
+      if (!parsed) throw new Error('PAPER review unavailable.');
+      if (!request.signal.aborted) setResult(parsed);
+    } catch {
+      throw new Error('The PAPER review is unavailable. Check the server connection and settings.');
+    } finally {
+      window.clearTimeout(timeout);
+      inFlight.current = null;
+    }
+  }
+
+  return <section className="mia-joe-review" aria-label="PAPER decision review">
+    <span className="hint">This review may use API credits. Only aggregate decision and risk counts go to OpenAI.</span>
+    <Action label="Review PAPER decisions" className="sm" run={review} />
+    {result && <div role="status">
+      <div className="hint">{reviewSources[result.source]} · Advisory only
+        {result.asOf !== null && <> · As of <time dateTime={new Date(result.asOf).toISOString()}>{fmt.time(result.asOf)}</time></>}
+      </div>
+      <p>{result.reply}</p>
+    </div>}
+  </section>;
+}
+
 type ChatActivity = 'idle' | 'composing' | 'waiting';
 type DirectReply = { question: string; answer: string; receivedAt: number };
 
-function Chat({ context, compact = false, onActivity }: { context?: string; compact?: boolean; onActivity?: (activity: ChatActivity) => void }) {
+function Chat({ context, compact = false, onActivity, shell }: { context?: string; compact?: boolean; shell?: ShellState; onActivity?: (activity: ChatActivity) => void }) {
   const { data, error, reload, requestedAt, loading } = useApi<unknown>('/api/joe', { nonOverlapping: true });
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState<string | null>(null);
@@ -127,6 +179,7 @@ function Chat({ context, compact = false, onActivity }: { context?: string; comp
         <button type="submit" className="primary" disabled={!!pending || !message.trim()}>Send</button>
       </form>
     </div>
+    {!compact && confirmed?.paperReview && shell && <PaperReview shell={shell} />}
   </div>;
 }
 
@@ -139,7 +192,7 @@ export function JoePage({ shell, identityOnly = false }: { shell: ShellState; id
     <SectionIndex sections={joeSections} label="Trader Joe sections" />
     <div className="mia-joe-layout mia-joe-workspace">
       <Card id="joe-conversation" className="mia-joe-conversation" title={identityOnly ? 'Conversation' : undefined}>
-        {identityOnly ? <p className="muted" role="status">Conversation unavailable.</p> : <Chat onActivity={setActivity} />}
+        {identityOnly ? <p className="muted" role="status">Conversation unavailable.</p> : <Chat shell={shell} onActivity={setActivity} />}
       </Card>
       <aside id="joe-studio" tabIndex={-1} aria-label="Trader Joe workspace context">
         <TraderJoeStudio shell={shell} chat={activity} identityOnly={identityOnly} observation={observation} />
