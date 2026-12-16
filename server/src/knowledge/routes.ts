@@ -70,13 +70,17 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   });
 
   const interval = z.enum(['15m', '1h', '4h']);
+  const expectDataHash = z.string().regex(/^[a-f0-9]{64}$/).optional();
   app.post('/api/academy/experiments', async (req) => {
-    const b = z.object({ kind: z.enum(['volatility_clustering', 'return_autocorrelation', 'strategy_walkforward']), symbol: z.string().regex(/^[A-Z0-9]{5,20}$/), interval, bars: z.number().int().min(500).max(8000).optional(), strategyId: z.string().max(60).optional(), conceptId: id.optional(), seed: z.number().int().min(0).max(2 ** 31).optional() }).strict().parse(req.body);
+    const b = z.object({ kind: z.enum(['volatility_clustering', 'return_autocorrelation', 'strategy_walkforward']), symbol: z.string().regex(/^[A-Z0-9]{5,20}$/), interval, bars: z.number().int().min(500).max(8000).optional(), strategyId: z.string().max(60).optional(), conceptId: id.optional(), seed: z.number().int().min(0).max(2 ** 31).optional(), expectDataHash }).strict().parse(req.body);
     return runExperiment('owner', b);
   });
   app.get('/api/academy/experiments', async () => listExperiments());
   app.get('/api/academy/experiments/:id', async (req) => experimentDetail(pid(req)) ?? Promise.reject(notFound('experiment')));
-  app.post('/api/academy/strategy-comparison', async (req) => { const b = z.object({ symbol: z.string().regex(/^[A-Z0-9]{5,20}$/), interval: interval.default('1h'), bars: z.number().int().min(1500).max(8000).default(4000) }).strict().parse(req.body); return compareStrategies('owner', b.symbol, b.interval, b.bars); });
+  app.post('/api/academy/strategy-comparison', async (req) => {
+    const b = z.object({ symbol: z.string().regex(/^[A-Z0-9]{5,20}$/), interval: interval.default('1h'), bars: z.number().int().min(1500).max(8000).default(4000), expectDataHash }).strict().parse(req.body);
+    return compareStrategies('owner', b.symbol, b.interval, b.bars, b.expectDataHash);
+  });
   app.get('/api/academy/paper-experiment', async () => paperExperimentStatus());
   app.get('/api/academy/candles', async () => candleInventory());
   app.get('/api/academy/memory', async () => memoryOverview());

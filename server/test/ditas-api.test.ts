@@ -175,5 +175,12 @@ describe('DITAS authenticated API and persisted service integration', () => {
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json().actual).toEqual({ label: 'PAPER', orders: 1, fills: 1, closedPositions: 1, realizedPnl: 12.5, fees: 0.1 });
     expect(r.json().twins).toHaveLength(0);
+
+    const overview = await app.inject({ url: '/api/overview', headers: headers() });
+    expect(overview.statusCode, overview.body).toBe(200);
+    expect(overview.json()).toMatchObject({
+      account: { account: 'paper-bot', openCount: 1 },
+      performance: { closedTrades: 1, realizedPnl: 12.5, feesPaid: 9 },
+    });
   });
 });
