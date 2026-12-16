@@ -23,7 +23,7 @@ Only the Privy wallet identity routes (`MIA_WALLET_PRODUCTION`) are served in pr
 | DEX Screener | api.dexscreener.com | Solana token pairs and liquidity | LIVE | 60 requests/min limit |
 | Jupiter | developers.jup.ag (quote API) | Solana quote evidence; swaps stay locked | LIVE (quotes only) | Check current free-tier limits before production load |
 | Raydium | transaction-v1.raydium.io | Solana quote evidence | LIVE (quotes only) | None |
-| Solana public RPC | api.mainnet-beta.solana.com | mint and freeze-authority checks | LIVE, best effort | **Recommended:** a dedicated RPC (Helius, QuickNode or Triton). The public endpoint is shared and often rate-limits cloud servers. Needs a small code change to make the endpoint a server-side setting |
+| Solana public RPC | api.mainnet-beta.solana.com | mint and freeze-authority checks | LIVE, best effort | **Recommended:** a dedicated RPC (Helius, QuickNode or Triton) via `MIA_SOLANA_RPC_URL`. The public endpoint is shared and often rate-limits cloud servers |
 | Frankfurter (ECB) | api.frankfurter.dev | FX reference rate, display only | LIVE | Daily fixing; not tradeable |
 | Google News RSS | news.google.com | headlines | LIVE | **Personal, non-commercial use only.** Replace before any commercial launch |
 
@@ -36,7 +36,7 @@ Set these in Vercel only after the backend is certified (section 1). They are se
 |---|---|---|---|
 | Anthropic Claude (Trader Joe chat) | `ANTHROPIC_API_KEY` (optional `MIA_JOE_MODEL`) | Conversational Trader Joe. Without it Joe uses deterministic commands | High |
 | Telegram alerts | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Owner notifications (protection failures, session events) | High for unattended running |
-| Dedicated Solana RPC | new server setting (code change pending) | Reliable FAST token safety checks | Medium |
+| Dedicated Solana RPC | `MIA_SOLANA_RPC_URL` (https only; may contain the API key, never logged) | Reliable FAST token safety checks | Medium |
 | Solana wallet history | provider with transaction-history access | Wallet discovery and whale tracking research | Low |
 | EVM RPC and explorer | Alchemy/Infura + Etherscan keys | Contract checks, holder maps (EVM tokens) | Low |
 | Equities (Alpaca, Polygon) | broker/data key + exchange data licence | Stocks and ETFs. No stock lane exists yet | Later |

@@ -66,3 +66,44 @@ describe('finalized FAST mint observations', () => {
     expect(fetchRpc).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('dedicated Solana RPC setting', () => {
+  it('is optional and keeps the public node when empty', async () => {
+    const { readSolanaRpcUrl } = await import('../src/config.js');
+    expect(readSolanaRpcUrl(undefined)).toBeNull();
+    expect(readSolanaRpcUrl('  ')).toBeNull();
+  });
+
+  it('accepts an https provider URL and exposes only its hostname separately', async () => {
+    const { readSolanaRpcUrl } = await import('../src/config.js');
+    expect(readSolanaRpcUrl('https://Mainnet.Example-RPC.com/?api-key=test-placeholder'))
+      .toEqual({ url: 'https://mainnet.example-rpc.com/?api-key=test-placeholder', host: 'mainnet.example-rpc.com' });
+  });
+
+  it('refuses unsafe endpoints without echoing the value', async () => {
+    const { readSolanaRpcUrl } = await import('../src/config.js');
+    for (const bad of ['http://rpc.example.com/?api-key=leak-me', 'https://user:leak-me@rpc.example.com/', 'https://rpc.example.com:8899/',
+      'https://10.0.0.5/', 'https://[::1]/', 'https://localhost/', 'https://rpc.localhost/', 'not a url leak-me']) {
+      expect(() => readSolanaRpcUrl(bad), bad).toThrow(/^MIA_SOLANA_RPC_URL must be/);
+      try { readSolanaRpcUrl(bad); } catch (error) { expect(String(error)).not.toContain('leak-me'); }
+    }
+  });
+});
+
+describe('dedicated Solana RPC routing', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+  it('sends mint reads only to the configured host', async () => {
+    vi.stubEnv('MIA_SOLANA_RPC_URL', 'https://mainnet.example-rpc.com/?api-key=test-placeholder');
+    vi.resetModules();
+    const fresh = await import('../src/config.js');
+    fresh.config.offline = false;
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (to: string | URL) => { calls.push(String(to)); return reply([account()]); }));
+    const { fetchFinalizedMintObservations: observe } = await import('../src/providers/solanaRpc.js');
+    const { provider: registered } = await import('../src/providers/http.js');
+    expect(registered('solana_rpc_mint')?.hosts).toEqual(['mainnet.example-rpc.com']);
+    await expect(observe([mint])).resolves.toMatchObject([{ status: 'MINT_CHECKS_PASSED' }]);
+    expect(calls.map(c => new URL(c).hostname)).toEqual(['mainnet.example-rpc.com']);
+  });
+});
