@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { withWalletDatabase } from '../src/security/walletDatabase.js';
 import { handleResearchLatest, handleResearchTick, withResearchStore, type WithResearchStore } from '../src/research/handlers.js';
-import { type PostgresResearchStore, RESEARCH_SCHEMA, type ResearchDatabase } from '../src/research/store.js';
+import { PostgresResearchStore, RESEARCH_SCHEMA, type ResearchDatabase } from '../src/research/store.js';
 import { collectResearchSnapshot, type ResearchSnapshot } from '../src/research/snapshot.js';
 
 /** Same isolated loopback CI fixture as the other PostgreSQL 16 suites. */
@@ -53,7 +53,30 @@ describe.skipIf(!configured)('PostgreSQL research snapshot store', () => {
     }));
 
   it('bootstraps idempotently and reads an empty store', async () => {
-    await run(async store => { await store.bootstrap(); expect(await store.latest()).toBeNull(); });
+    await isolated(fixture => withWalletDatabase(fixture, async query => {
+      // Mirror the deployment guide. The fixture name is generated locally from a UUID.
+      const role = fixture.applicationName;
+      await query('BEGIN');
+      try {
+        await query(`CREATE ROLE ${role} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB`);
+        await query(`CREATE SCHEMA ${RESEARCH_SCHEMA} AUTHORIZATION ${role}`);
+        await query(`SET LOCAL ROLE ${role}`);
+        const [rights] = await query("SELECT has_database_privilege(current_database(), 'CREATE') AS allowed");
+        expect(rights.allowed).toBe(false);
+
+        const store = new PostgresResearchStore(query);
+        await store.bootstrap();
+        await store.bootstrap();
+        expect(await store.latest()).toBeNull();
+        const snapshot = await at(NOW);
+        await store.append(snapshot);
+        expect((await store.latest())?.snapshot).toEqual(snapshot);
+        expect(await store.prune(NOW)).toBe(0);
+      } finally {
+        // The temporary role and its schema belong only to this transaction.
+        await query('ROLLBACK');
+      }
+    }));
   });
 
   it('appends, returns the newest snapshot and round-trips the payload', async () => {

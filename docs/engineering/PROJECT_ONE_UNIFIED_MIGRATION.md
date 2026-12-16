@@ -94,7 +94,16 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
-**Research integration review (Codex, 2026-12-16, stacked on #179 at `9c48cb4`, HOLD).**
+**Research schema permissions (Codex, 2026-12-16, based on #140 at `2322f2e`, review pending).**
+The combined branch already contains #180. Avoid applying its patch again. The scheduled store
+checks for the schema before attempting creation so the dedicated role can use the pre-provisioned
+schema in the deployment guide without database-wide CREATE. The existing PG16 bootstrap case
+uses a temporary schema owner in a rolled-back transaction and exercises repeated setup, append,
+read and prune. The other four cases still exercise initial setup in empty disposable databases.
+Keep the production-only guards, separate owner authentication and LIVE lock. Hosted execution
+requires independent evidence.
+
+**Research integration review (Codex, 2026-12-16, stacked on #179 at `9c48cb4`, integrated into #140).**
 The identity-only runtime summary reuses each mind's readiness label. A stored snapshot can contain two
 unavailable providers. The browser regression covers mixed, unavailable, stale and empty responses with
 execution locked. The existing PG16 evidence inventory now requires the four store cases and a scheduled
@@ -102,10 +111,9 @@ tick through PostgreSQL to the owner read. Provider data and identity are simula
 needs permission to create disposable databases on its isolated loopback cluster. No production data,
 new scheduler, trading authority or additional runtime is involved.
 
-Keep #140's API and provider changes separate from this review. Its Vercel fallback alone would omit
-the owner and research routes. Reconcile both branches before any integration and run the complete
-gate on the combined revision. Require `npm run test:pg16` with all 43 named assertions, the wallet
-browser tests and the normal build and QA checks. Hosted delivery, provider availability and the real
+The combined revision retains the owner and research routes ahead of the Vercel fallback.
+Require `npm run test:pg16` with all 43 named assertions, the wallet browser tests and the normal
+build and QA checks on each revision. Hosted delivery, provider availability and the real
 owner session still need separate evidence. PAPER stays the default and LIVE stays locked.
 
 **MIA and BrainOS performance (Codex, 2026-12-13, isolated on #177 at `9916fb6`, HOLD).**

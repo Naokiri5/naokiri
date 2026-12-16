@@ -38,7 +38,10 @@ export class PostgresResearchStore {
 
   /** Idempotent: safe to run on every scheduled pass. */
   async bootstrap(): Promise<void> {
-    await this.query(`CREATE SCHEMA IF NOT EXISTS ${RESEARCH_SCHEMA}`);
+    // PostgreSQL checks database CREATE before IF NOT EXISTS. The hosted role
+    // owns a pre-provisioned schema and needs no database-wide CREATE grant.
+    const [schema] = await this.query('SELECT to_regnamespace($1) IS NULL AS missing', [RESEARCH_SCHEMA]);
+    if (schema.missing === true) await this.query(`CREATE SCHEMA IF NOT EXISTS ${RESEARCH_SCHEMA}`);
     await this.query(`CREATE TABLE IF NOT EXISTS ${RESEARCH_SCHEMA}.snapshots (
       id bigserial PRIMARY KEY,
       captured_at timestamptz NOT NULL,
