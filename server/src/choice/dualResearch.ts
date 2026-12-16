@@ -6,7 +6,7 @@ import { buildDirectionForecast, type DirectionForecast } from '../ditas/directi
 import { assessAdaptiveInterval, type AdaptiveIntervalEvidence } from '../ditas/adaptiveEvidence.js';
 import { FeatureEngine } from '../features/indicators.js';
 import { FLIN_SOURCE_MAX_AGE_MS, prepareFlinDexSnapshot, type FastRouteObservation, type FastSwapObservation,
-  type FlinPreparation, type FlinPreparationEvidence } from '../market/flinQueue.js';
+  type FlinPreparation, type FlinPreparationEvidence } from '../market/flinPreparation.js';
 import { INTERVAL_MS } from '../market/types.js';
 import type { DexPair } from '../providers/dexscreener.js';
 import { currentFuturesPremiumEvidence, futuresResearchInstrumentId,

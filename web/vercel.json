@@ -39,6 +39,14 @@
       "destination": "/api/auth-gateway"
     },
     {
+      "source": "/api/research/latest",
+      "destination": "/api/research-latest"
+    },
+    {
+      "source": "/api/research-tick",
+      "destination": "/api/research-tick"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/runtime-gate"
     },
@@ -91,5 +99,12 @@
         }
       ]
     }
-  ]
+  ],
+  "schedules": {
+    "brainos-research": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/research-tick",
+      "requestMethod": "GET"
+    }
+  }
 }

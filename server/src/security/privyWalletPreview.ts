@@ -207,6 +207,29 @@ function clientAddress(request: Request) {
   return ip;
 }
 
+export type OwnerSessionCheck = 'authenticated' | 'unauthenticated' | 'rate_limited' | 'unavailable';
+
+/**
+ * Narrow read-only owner check for non-auth endpoints. Every call re-reads the session from the database through the
+ * same per-client and per-instance limits; no authorization decision is cached. `unavailable` covers an inactive
+ * deployment, an unverifiable origin and any dependency failure, so callers fail closed.
+ */
+export async function checkOwnerSession(request: Request, withSessions = withWalletSessions): Promise<OwnerSessionCheck> {
+  const url = new URL(request.url);
+  const config = walletDeployment(url);
+  if (!config || !allowsApiOrigin(Object.fromEntries(request.headers), 'https', url.origin)) return 'unavailable';
+  const cookie = readSessionCookie(request.headers.get('cookie') ?? undefined);
+  if (!cookie || !SESSION_TOKEN.test(cookie)) return 'unauthenticated';
+  try {
+    const state = await readOwnerSession(config, withSessions, cookie, false, forwardedClientAddress(request) ?? 'unknown');
+    return state.expiresAt !== null ? 'authenticated' : 'unauthenticated';
+  } catch (error) {
+    if (error instanceof RateLimitError) return 'rate_limited';
+    if (error instanceof AuthError && error.statusCode === 401) return 'unauthenticated';
+    return 'unavailable';
+  }
+}
+
 /** Undefined hands the request back to the existing fail-closed Vercel gate. */
 export async function handlePrivyWalletPreview(request: Request, withSessions = withWalletSessions): Promise<Response | undefined> {
   const url = new URL(request.url);
