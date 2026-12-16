@@ -340,6 +340,7 @@ function Shell({ onLogout, walletOwnerId, identity }: { onLogout: () => void | P
 function Search() {
   const [q, setQ] = useState('');
   const [res, setRes] = useState<{ id: string; base: string; symbol: string }[]>([]);
+  const [failed, setFailed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const nav = useNavigate();
   useEffect(() => {
@@ -348,11 +349,14 @@ function Search() {
     const timer = window.setTimeout(() => {
       void api<typeof res>(`/api/markets/search?q=${encodeURIComponent(q.trim())}`).then((matches) => {
         if (current) setRes(matches);
-      }).catch(() => {});
+      }).catch(() => {
+        // Say so instead of showing an empty list that reads as "no matching assets".
+        if (current) setFailed(true);
+      });
     }, 200);
     return () => { current = false; window.clearTimeout(timer); };
   }, [q]);
-  const updateQuery = (query: string) => { setQ(query); setRes([]); };
+  const updateQuery = (query: string) => { setQ(query); setRes([]); setFailed(false); };
   const go = (symbol: string) => { updateQuery(''); input.current?.focus(); nav(`/terminal/${encodeURIComponent(symbol)}`); };
   return <form className="search" role="search" aria-label="Binance spot assets" onSubmit={(e) => {
     e.preventDefault();
@@ -365,5 +369,6 @@ function Search() {
     {res.length > 0 && <ul className="results" aria-label="Matching assets">{res.map((r) =>
       <li key={r.id}><button type="button" onClick={() => go(r.symbol)}><b>{r.base}</b> <span className="muted">{r.symbol} · Binance spot</span></button></li>,
     )}</ul>}
+    {failed && <ul className="results" aria-label="Matching assets"><li role="status" className="muted">Asset search is unavailable right now</li></ul>}
   </form>;
 }

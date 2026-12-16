@@ -151,13 +151,23 @@ export function Notifications() {
   </Page>;
 }
 
+/** Gate evidence can list thousands of test names; show a short summary and keep the full text one click away. */
+function GateEvidence({ text }: { text: string }) {
+  const limit = 280;
+  if (text.length <= limit) return <div className="hint">{text}</div>;
+  return <details className="hint mia-gate-evidence">
+    <summary>{text.slice(0, limit).trimEnd()}… <span className="muted">Show all ({fmt.num(text.length, 0)} characters)</span></summary>
+    <div className="mia-gate-evidence-full">{text}</div>
+  </details>;
+}
+
 export function QA() {
   const { data, error } = useApi('/api/qa'); const audit = useApi('/api/audit'); const [tab, setTab] = useState('Release gates');
   return <Page title="Release Gates" sub="Part 12.7 — no real funds until every gate passes with evidence and the owner explicitly authorizes. A profitable paper result alone is never sufficient.">
     <ErrorLine e={error} />
     <div className={`banner ${data?.liveAllowed ? 'info' : 'stale'}`}>{data?.summary}</div>
     <Tabs tabs={['Release gates', 'Audit log']} value={tab} onChange={setTab} />
-    {tab === 'Release gates' && <Card flush><table><tbody>{(data?.gates ?? []).map((g: any) => <tr key={g.id}><td className="mono faint">{g.id}</td><td><b>{g.name}</b><div className="hint">{g.evidence}</div></td><td><Badge v={g.status} /></td></tr>)}</tbody></table></Card>}
+    {tab === 'Release gates' && <Card flush><table><tbody>{(data?.gates ?? []).map((g: any) => <tr key={g.id}><td className="mono faint">{g.id}</td><td><b>{g.name}</b><GateEvidence text={String(g.evidence ?? '')} /></td><td><Badge v={g.status} /></td></tr>)}</tbody></table></Card>}
     {tab === 'Audit log' && <Card flush title={<span>Hash-chained audit log <Badge v={data?.audit.ok ? 'PASS' : 'FAIL'} /> <span className="hint">{data?.audit.entries} entries</span></span>}><div className="tablewrap" style={{ maxHeight: 650 }}><table><tbody>{(audit.data ?? []).map((a: any) => <tr key={a.id}><td className="faint">{fmt.time(a.ts)}</td><td>{a.actor}</td><td className="mono">{a.action}</td><td className="hint" style={{ maxWidth: 520, wordBreak: 'break-all' }}>{a.detail?.slice(0, 240)}</td></tr>)}</tbody></table></div></Card>}
   </Page>;
 }

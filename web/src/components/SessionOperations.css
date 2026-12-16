@@ -4,7 +4,7 @@
 .mia-operation-stage { min-width: 0; padding: 4px 16px; border-inline-start: 1px solid var(--line); overflow-wrap: anywhere; }
 .mia-operation-stage:first-child { border-inline-start: 0; padding-inline-start: 0; }
 .mia-operation-stage:last-child { padding-inline-end: 0; }
-.mia-operation-stage-name { color: var(--muted); text-transform: uppercase; letter-spacing: .1em; font-size: 10px; font-weight: 800; }
+.mia-operation-stage-name { color: var(--muted); font-size: 12px; font-weight: 600; }
 .mia-operation-stage h3 { margin: 5px 0 9px; font-size: 14px; }
 .mia-operation-stage > p { margin: 9px 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .mia-operation-stage dl { margin: 12px 0; font-size: 12px; }

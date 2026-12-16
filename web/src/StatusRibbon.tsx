@@ -9,9 +9,9 @@ const identityStatus: RibbonModel = {
   stale: false,
   lastConfirmedAgo: null,
   segments: [
-    { id: 'mode', label: 'Paper', value: 'PAPER LOCKED', tone: 'locked', detail: 'Paper execution is unavailable on this deployment.', to: '/autopilot' },
+    { id: 'mode', label: 'Paper', value: 'PAPER LOCKED', tone: 'locked', detail: 'Paper execution stays locked until a BrainOS engine is connected to this site.', to: '/autopilot' },
     { id: 'live', label: 'Live', value: 'LOCKED', tone: 'locked', detail: 'Real-money execution is locked.', to: '/settings#settings-guardian' },
-    { id: 'data', label: 'BrainOS', value: 'UNAVAILABLE', tone: 'unknown', detail: 'Trading data and position protection telemetry are unavailable.', to: '/autopilot' },
+    { id: 'data', label: 'BrainOS', value: 'UNAVAILABLE', tone: 'unknown', detail: 'BrainOS runs in the MIA engine, which this site is not connected to yet. Sign-in works; market data, research and paper sessions need the engine.', to: '/autopilot' },
     { id: 'link', label: 'Owner', value: 'VERIFIED', tone: 'ok', detail: 'MIA verified the owner session.', to: '/security' },
   ],
 };

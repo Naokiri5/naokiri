@@ -11,7 +11,7 @@ test('public landing has editorial content and authenticated terminal entry', as
   });
   await page.goto('/');
   await page.waitForFunction(() => performance.getEntriesByName('first-landing-theme-light').length === 1);
-  await expect(page.getByRole('heading', { level: 1, name: /One MIA\. Two minds\. Infinite possibilities\./i })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: /Trading reimagined for the age of intelligence/i })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Landing navigation' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Enter MIA' }).first()).toHaveAttribute('href', '/autopilot');
   for (const id of ['philosophy', 'engine', 'architecture', 'strategy', 'autopilot', 'joe', 'preview', 'guardian', 'roadmap']) {
@@ -73,7 +73,8 @@ test('motion preference is honored and can be saved', async ({ page }) => {
   await page.reload();
   await expect(page.getByRole('button', { name: 'Reduce motion' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.atelier-hero-mia')).toHaveCSS('animation-name', 'none');
-  await expect(page.locator('.atelier-sphere-orbit')).toHaveCSS('animation-name', 'none');
+  // The BrainOS core renders still frames when motion is reduced.
+  await expect(page.locator('.atelier-core')).toHaveAttribute('data-motion', 'off');
 });
 
 test('V4 brand assets switch natively between Daylight black and Midnight white variants with clean HTML head metadata', async ({ page }) => {

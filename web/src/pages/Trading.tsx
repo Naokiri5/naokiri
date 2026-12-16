@@ -13,6 +13,7 @@ import { ResearchWorkspace } from './ResearchPanel';
 import { PaperAllocationControls } from '../components/PaperAllocationControls';
 import { ConnectedWallets } from '../privy/WalletLogin';
 import { StepUp } from '../components/StepUp';
+import { EngineConnection } from '../components/EngineConnection';
 
 const MODES = [
   ['OBSERVE', 'Observe', 'Scan and explain only. No orders.'],
@@ -236,6 +237,7 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
     <Link className="mia-panel-link" to="/overview">Account overview <Icon name="arrow-up-right" size={15} /></Link>
   }>
     <ErrorLine e={error} />
+    {identityOnly && <EngineConnection />}
     <AutopilotSession mind={mind} onMindChange={setMind} shell={shell} environment={environment} onEnvironmentChange={setEnvironment}
       paper={paper} identityOnly={identityOnly} />
     {!identityOnly && <>

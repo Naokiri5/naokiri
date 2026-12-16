@@ -128,7 +128,10 @@ export function CopyTrading() {
 /** Trading history — orders and closed trades with filters + CSV export. */
 export function History() {
   const [f, setF] = useState({ instrument: '', status: '', purpose: '', days: '30' });
-  const qs = new URLSearchParams(Object.entries({ instrument: f.instrument, status: f.status, purpose: f.purpose, from: f.days ? String(Date.now() - Number(f.days) * 86400_000) : '' }).filter(([, v]) => v)).toString();
+  // Anchor the period to when it was chosen. Reading Date.now() on every render made a new URL each time, so
+  // useApi started a new request on every re-render (hundreds a second on an open page).
+  const [periodAnchor, setPeriodAnchor] = useState(() => Date.now());
+  const qs = new URLSearchParams(Object.entries({ instrument: f.instrument, status: f.status, purpose: f.purpose, from: f.days ? String(periodAnchor - Number(f.days) * 86400_000) : '' }).filter(([, v]) => v)).toString();
   const { data, error } = useApi(`/api/history?${qs}`, { topics: ['order', 'position'] }); const [tab, setTab] = useState('Closed trades');
   const s = data?.summary;
   return <Page title="Trading History" sub="Every paper order and closed trade, filterable and exportable. All entries are simulated (paper)."
@@ -136,7 +139,7 @@ export function History() {
     <ErrorLine e={error} />
     <Card><div className="row">
       <input placeholder="Symbol (e.g. BTC)" value={f.instrument} onChange={(e) => setF({ ...f, instrument: e.target.value.replace(/[^A-Za-z0-9]/g, '') })} style={{ width: 150 }} aria-label="Symbol" />
-      <select value={f.days} onChange={(e) => setF({ ...f, days: e.target.value })} aria-label="Period"><option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="365">1 year</option><option value="">All time</option></select>
+      <select value={f.days} onChange={(e) => { setPeriodAnchor(Date.now()); setF({ ...f, days: e.target.value }); }} aria-label="Period"><option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="365">1 year</option><option value="">All time</option></select>
       <select value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })} aria-label="Order status"><option value="">Any status</option>{['FILLED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'ACTIVE', 'PENDING_APPROVAL'].map((x) => <option key={x}>{x}</option>)}</select>
       <select value={f.purpose} onChange={(e) => setF({ ...f, purpose: e.target.value })} aria-label="Order purpose"><option value="">Any purpose</option><option>ENTRY</option><option>EXIT</option><option>PROTECTIVE_STOP</option></select>
     </div></Card>
