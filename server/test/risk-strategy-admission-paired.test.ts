@@ -84,5 +84,10 @@ describe('strategy admission: SQLite and PostgreSQL rehearsal agree', () => {
     run("UPDATE settings SET value='\"trend_pullback\"' WHERE key='suspendedStrategies'");
     expect(() => readStrategyAdmissionSqlite({ strategyId: 'trend_pullback' })).toThrow('SUSPENDED_STRATEGIES_INVALID');
     expect(() => strategyAdmissionFacts('x', { suspended: { value: '5' } })).toThrow('SUSPENDED_STRATEGIES_INVALID');
+    // Malformed list entries cannot name who is suspended; a lifecycle row with non-text fields is corrupt.
+    for (const value of ['[{"id":"x"}]', '[""]', '["x", null]'])
+      expect(() => strategyAdmissionFacts('x', { suspended: { value } })).toThrow('SUSPENDED_STRATEGIES_INVALID');
+    expect(() => strategyAdmissionFacts('x', { strategy: { status: 'PAPER', version: null } })).toThrow('STRATEGY_ROW_INVALID');
+    expect(() => strategyAdmissionFacts('x', { strategy: { status: null, version: '1.0.0' } })).toThrow('STRATEGY_ROW_INVALID');
   });
 });

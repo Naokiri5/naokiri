@@ -38,7 +38,7 @@ test('wallet-only Autopilot composes unavailable trading evidence without openin
   await expect(session.getByRole('link', { name: 'Guardian status' })).toHaveAttribute('href', '/settings#settings-guardian');
   await expect(page.getByRole('heading', { name: 'Session timeline' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open the studio' })).toHaveAttribute('href', '/trader-joe');
-  const deep = page.getByRole('button', { name: 'DEEP', exact: true });
+  const deep = page.getByRole('button', { name: /^DEEP\b/ });
   await deep.focus();
   await deep.press('Enter');
   await expect(deep).toHaveAttribute('aria-pressed', 'true');
@@ -84,7 +84,7 @@ test('legacy PAPER observations use completed checkpoints and clear on a failed 
   await expect(page.getByRole('region', { name: 'Paper account summary' })).toBeVisible();
 
   shellUnavailable = true;
-  await page.getByRole('group', { name: 'Autopilot status' }).getByRole('button', { name: /^Link:/ }).click();
+  await page.getByRole('group', { name: 'Autopilot status' }).getByRole('button', { name: /^Link / }).click();
   await expect(observations.locator('dd')).toHaveText(['Unavailable', 'Unavailable', 'Unavailable']);
   await expect(observations.locator('time')).toHaveCount(0);
 });

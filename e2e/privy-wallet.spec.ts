@@ -145,8 +145,8 @@ test('restores Atelier for a verified wallet-only owner without requesting tradi
   await expect(page.getByRole('region', { name: 'Trading session' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Close Session' })).toBeDisabled();
-  await page.getByRole('button', { name: 'DEEP', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'DEEP', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^DEEP\b/ }).click();
+  await expect(page.getByRole('button', { name: /^DEEP\b/ })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('link', { name: 'Guardian status', exact: true }).click();
   await expect(page.locator('#settings-guardian')).toBeFocused();
 
@@ -264,7 +264,7 @@ test('a scope downgrade closes an already open runtime command palette', async (
   await expect(pause).toBeVisible();
   identityOnly = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.getByRole('button', { name: /Owner: VERIFIED/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Owner VERIFIED/ })).toBeVisible();
   await expect(palette).toHaveCount(0);
   await page.getByRole('button', { name: 'Open command palette' }).click();
   await expect(pause).toHaveCount(0);
@@ -298,7 +298,7 @@ test('unproved Privy runtime access keeps one owner shell without trading reads 
   ]) {
     workspaceFields = fields;
     await page.goto('/app/dashboard');
-    await expect(page.getByRole('button', { name: /Owner: VERIFIED/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Owner VERIFIED/ })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link')).toHaveCount(4);
     const session = page.getByRole('region', { name: 'Trading session' });
     await expect(session).toHaveCount(1);
@@ -562,13 +562,13 @@ test('an identity-only owner sees the latest research-only snapshot and executio
   await expect(page.getByText('BrainOS research mode')).toBeVisible();
   await expect(page.getByText(`BrainOS research last updated ${shown}`, { exact: false })).toBeVisible();
   await expect(page.getByText('paper and live execution stay locked', { exact: false })).toBeVisible();
-  const fast = page.getByRole('button', { name: 'FAST', exact: true });
+  const fast = page.getByRole('button', { name: /^FAST\b/ });
   await expect(fast).toContainText('Research only · Observed');
   await expect(fast).toContainText('Checked');
-  await expect(page.getByRole('button', { name: 'DEEP', exact: true })).toContainText('Provider unavailable');
-  await expect(page.getByRole('button', { name: /BrainOS: UNAVAILABLE/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Paper: PAPER LOCKED/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Live: LOCKED/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^DEEP\b/ })).toContainText('Provider unavailable');
+  await expect(page.getByRole('button', { name: /^BrainOS UNAVAILABLE/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Paper PAPER LOCKED/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Live LOCKED/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   expect(unexpected).toEqual([]);
 });

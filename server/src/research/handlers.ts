@@ -80,6 +80,8 @@ export interface LatestDependencies {
 export async function handleResearchLatest(request: Request, deps: LatestDependencies = {}): Promise<Response> {
   const { env = process.env, now = Date.now, checkOwner = checkOwnerSession, withStore = withResearchStore } = deps;
   if (request.method !== 'GET') return reply({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+  // Preview builds of unreviewed branches must never receive the production research credential.
+  if (env.VERCEL_ENV !== 'production') return reply({ error: 'research_unavailable' }, 503);
   // Authorization is decided per request and is never cached.
   const owner = await checkOwner(request);
   if (owner === 'rate_limited') return reply({ error: 'rate_limited' }, 429, { 'retry-after': '2' });

@@ -17,9 +17,12 @@ export type ResearchDatabase = { connectionString: string; applicationName: stri
  * Accept only a TLS-verified Neon connection string. Connection-string overrides of TLS verification are discarded,
  * and any other host is refused so a mistyped value can never send the snapshot elsewhere.
  */
+/** The research store must use its own least-privilege role, never the database owner or the identity store's role. */
+export const RESEARCH_DATABASE_ROLE = 'mia_research';
+
 export function researchDatabase(raw: string | undefined): ResearchDatabase | null {
   const url = URL.parse(raw?.trim() ?? '');
-  if (!url || url.protocol !== 'postgresql:' || !url.username || !url.password || !url.hostname.endsWith('.neon.tech') ||
+  if (!url || url.protocol !== 'postgresql:' || url.username !== RESEARCH_DATABASE_ROLE || !url.password || !url.hostname.endsWith('.neon.tech') ||
       url.pathname.length < 2) return null;
   url.search = '';
   url.searchParams.set('sslmode', 'verify-full');

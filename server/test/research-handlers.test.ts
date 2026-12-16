@@ -7,7 +7,7 @@ import { researchDatabase } from '../src/research/store.js';
 
 // Synthetic test-only value (no real credential); built at runtime so it is plainly not a key literal.
 const SECRET = 'x'.repeat(24);
-const DB = 'postgresql://owner:pw@ep-test-123.us-east-2.aws.neon.tech/neondb?sslmode=disable';
+const DB = 'postgresql://mia_research:pw@ep-test-123.us-east-2.aws.neon.tech/neondb?sslmode=disable';
 const env = { VERCEL_ENV: 'production', CRON_SECRET: SECRET, MIA_RESEARCH_DATABASE_URL: DB };
 const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
 const tick = (headers: Record<string, string> = { authorization: `Bearer ${SECRET}` }, method = 'GET') =>
@@ -83,6 +83,10 @@ describe('research database URL', () => {
     expect(database.connectionString).not.toMatch(/disable/);
     expect(database.applicationName).toBe('mia_research_snapshots');
   });
+  it('accepts only the dedicated research role, never the owner or another store role', () => {
+    for (const user of ['neondb_owner', 'owner', 'mia_wallet', 'MIA_RESEARCH', ''])
+      expect(researchDatabase(DB.replace('mia_research:', `${user}:`))).toBeNull();
+  });
 });
 
 describe('research-latest', () => {
@@ -93,6 +97,14 @@ describe('research-latest', () => {
     expect(res.status).toBe(401);
     expect(res.headers.get('cache-control')).toMatch(/no-store/);
     expect(withStore).not.toHaveBeenCalled();
+  });
+  it('refuses outside production before any owner check or store access', async () => {
+    const checkOwner = vi.fn(async () => 'authenticated' as const); const withStore = vi.fn();
+    for (const VERCEL_ENV of [undefined, 'preview', 'development']) {
+      const res = await handleResearchLatest(req(), { env: { ...env, VERCEL_ENV }, checkOwner, withStore: withStore as never });
+      expect(res.status).toBe(503);
+    }
+    expect(checkOwner).not.toHaveBeenCalled(); expect(withStore).not.toHaveBeenCalled();
   });
   it('fails closed when the owner check is unavailable or limited', async () => {
     expect((await handleResearchLatest(req(), { env, checkOwner: async () => 'unavailable' })).status).toBe(503);

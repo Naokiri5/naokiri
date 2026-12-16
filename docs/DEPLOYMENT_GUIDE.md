@@ -445,13 +445,18 @@ answers from `web/api/runtime-gate.mjs`.
   non-US function region in Vercel if DEEP is wanted. FAST candidates are capped at 20 per snapshot.
 - **Where it is stored.** Table `mia_research.snapshots` in the Neon database named by `MIA_RESEARCH_DATABASE_URL`
   (created idempotently by the tick). Rows older than 7 days are pruned each pass, always keeping the newest, so the 1 GB
-  free tier is not filled. Use a Neon connection string (host `*.neon.tech`); TLS `verify-full` is forced.
+  free tier is not filled. Use a Neon connection string (host `*.neon.tech`); TLS `verify-full` is forced. The URL must
+  log in as the dedicated role `mia_research`; any other user (including `neondb_owner` or the wallet store's role) is
+  refused, so the internet-facing research function never holds owner rights over the identity schema. Create it once
+  as the owner, ideally in a separate Neon database: `CREATE ROLE mia_research LOGIN PASSWORD '...';
+  CREATE SCHEMA mia_research AUTHORIZATION mia_research;` and grant it nothing else.
 - **Who can read it.** `GET /api/research/latest` (rewritten to `/api/research-latest`) answers only a verified owner
   session (the same session check as sign-in; never cached) and returns 401 otherwise, 503 when the store is unavailable.
   The dashboard shows the capture time; a snapshot older than 45 minutes is labelled stale.
 - **Environment variables (Production scope only).** `CRON_SECRET` (random, at least 16 characters; Vercel sends it as
   `Authorization: Bearer ...` to the schedule) and `MIA_RESEARCH_DATABASE_URL`. The tick does nothing unless
   `VERCEL_ENV=production`, the bearer token matches (constant-time) and both values are valid.
+  `GET /api/research/latest` also refuses outside `VERCEL_ENV=production`, so a preview build never uses the credential.
 - **Authority.** Research only: `rolloutMode: RESEARCH_ONLY`, `tradingAuthority: false`. It places no order, opens no
   paper session and never feeds the decision, risk or order paths; paper and live execution stay locked.
 - **Limits.** Hobby allows schedules as often as every 15 minutes, with a fixed 15-minute jitter window, so a run can

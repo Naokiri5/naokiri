@@ -41,13 +41,15 @@ export function strategyAdmissionFacts(strategyId: string, rows: {
   let list: unknown[] = [];
   if (rows.suspended) {
     const parsed: unknown = JSON.parse(String(rows.suspended.value));
-    if (!Array.isArray(parsed)) throw new Error('SUSPENDED_STRATEGIES_INVALID');
+    // Every element must name a strategy; a malformed entry cannot say who is suspended.
+    if (!Array.isArray(parsed) || !parsed.every(v => typeof v === 'string' && v.length > 0)) throw new Error('SUSPENDED_STRATEGIES_INVALID');
     list = parsed;
   }
   const st = rows.strategy;
+  if (st && (typeof st.status !== 'string' || typeof st.version !== 'string')) throw new Error('STRATEGY_ROW_INVALID');
   return {
     suspended: list.includes(strategyId),
-    strategy: st ? { status: String(st.status), version: String(st.version) } : null,
+    strategy: st ? { status: st.status as string, version: st.version as string } : null,
   };
 }
 

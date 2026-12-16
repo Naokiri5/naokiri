@@ -9,7 +9,10 @@ Every integration below runs inside the MIA backend. On Vercel that backend deli
 (`server/src/config.ts`, ADR-INFRA-001): `/api/*` is rewritten to `/api/runtime-gate`, which answers 503
 `runtime_not_certified`. Adding API keys to Vercel does not change that. The integrations start working on the
 site only after the PostgreSQL cutover and durable-runtime work in `docs/engineering/PROJECT_ONE_UNIFIED_MIGRATION.md`.
-Only the Privy wallet identity routes (`MIA_WALLET_PRODUCTION`) are served in production today.
+Only the Privy wallet identity routes (`MIA_WALLET_PRODUCTION`) are served in production today. PR #179 (not merged or
+configured yet) adds a research-only BrainOS snapshot: a Vercel Schedule calls `/api/research-tick` every 15 minutes (DEX Screener and
+`fapi.binance.com`, no keys) and `/api/research/latest` returns the latest snapshot to the owner. It has no trading
+authority. See `docs/DEPLOYMENT_GUIDE.md` (research mode).
 
 ## 2. Market data (built, no keys needed)
 
@@ -34,7 +37,8 @@ Set these in Vercel only after the backend is certified (section 1). They are se
 
 | Integration | Variable(s) | Why | Priority |
 |---|---|---|---|
-| Anthropic Claude (Trader Joe chat) | `ANTHROPIC_API_KEY` (optional `MIA_JOE_MODEL`) | Conversational Trader Joe. Without it Joe uses deterministic commands | High |
+| Anthropic Claude (Trader Joe chat) | `ANTHROPIC_API_KEY` (optional `MIA_JOE_MODEL`, `MIA_ANTHROPIC_DAILY_REQUEST_LIMIT`) | Conversational Trader Joe. Without the key, or with the daily limit at its default of 0, Joe makes no paid calls and uses deterministic commands | High |
+| BrainOS research snapshot (PR #179, not yet configured) | `CRON_SECRET` (16+ characters), `MIA_RESEARCH_DATABASE_URL` (Neon, role `mia_research` only), Production scope only | Scheduled research-only FAST/DEEP snapshot on the dashboard | Medium |
 | Telegram alerts | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Owner notifications (protection failures, session events) | High for unattended running |
 | Dedicated Solana RPC | `MIA_SOLANA_RPC_URL` (https only; may contain the API key, never logged) | Reliable FAST token safety checks | Medium |
 | Solana wallet history | provider with transaction-history access | Wallet discovery and whale tracking research | Low |
