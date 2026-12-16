@@ -281,6 +281,43 @@ describe('Risk gate (Part 17)', () => {
       expect(throttles(r)).toEqual([expect.stringMatching(/^LOSS_STREAK_COOLDOWN until /), 'PENDING_ENTRY_ORDER_EXISTS', 'DUPLICATE_REQUEST (idempotency key reused)', 'ASSET_POST_EXIT_COOLDOWN']);
     });
   });
+  describe('strategy admission at the gate (shared contract)', () => {
+    const admissionCodes = (r: { reasonCodes: string[] }) => r.reasonCodes.filter(c => /^STRATEGY_(?!DISABLED)/.test(c));
+    beforeEach(() => { acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000); });
+    it('raises no admission code for a promoted, qualified, unsuspended strategy', () => {
+      expect(admissionCodes(evaluateRisk(prop(id, last)))).toEqual([]);
+    });
+    it('denies a suspended strategy', () => {
+      setSetting('suspendedStrategies', ['other', 'trend_pullback']);
+      expect(admissionCodes(evaluateRisk(prop(id, last)))).toEqual(['STRATEGY_SUSPENDED:trend_pullback']);
+    });
+    it('denies an unknown strategy', () => {
+      const r = evaluateRisk(prop(id, last, { strategyId: 'no_such_strategy' }));
+      expect(r.decision).toBe('DENY');
+      expect(admissionCodes(r)).toEqual(['STRATEGY_NOT_REGISTERED:no_such_strategy']);
+    });
+    it('denies a status that is not admissible, after the suspension code, without a qualification verdict', () => {
+      run("UPDATE strategies SET status='DRAFT' WHERE id='trend_pullback'");
+      setSetting('suspendedStrategies', ['trend_pullback']);
+      expect(admissionCodes(evaluateRisk(prop(id, last)))).toEqual([
+        'STRATEGY_SUSPENDED:trend_pullback', 'STRATEGY_NOT_PROMOTED:trend_pullback is DRAFT (promote to PAPER in Strategy Lab)']);
+    });
+    it('denies a version mismatch and skips the qualification verdict', () => {
+      expect(admissionCodes(evaluateRisk(prop(id, last, { strategyVersion: '0.0.0-stale' })))).toEqual(['STRATEGY_VERSION_MISMATCH']);
+    });
+    it('fails closed with a single engine exception on a corrupt suspension setting', () => {
+      run("INSERT INTO settings(key,value,updated_at) VALUES ('suspendedStrategies','{not json',1)");
+      let message = ''; try { JSON.parse('{not json'); } catch (e: any) { message = String(e.message).slice(0, 200); }
+      const r = evaluateRisk(prop(id, last));
+      expect(r.decision).toBe('DENY');
+      expect(r.reasonCodes).toEqual([`RISK_ENGINE_EXCEPTION: ${message}`]);
+      expect(r.sizing).toBeNull();
+    });
+    it('fails closed when the suspension setting is not a list', () => {
+      run("INSERT INTO settings(key,value,updated_at) VALUES ('suspendedStrategies','\"trend_pullback\"',1)");
+      expect(evaluateRisk(prop(id, last)).reasonCodes).toEqual(['RISK_ENGINE_EXCEPTION: SUSPENDED_STRATEGIES_INVALID']);
+    });
+  });
   it('reduces sizing on drawdown and preserves hard breakers', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, adaptiveDrawdownSizing: true });
     updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10000);
