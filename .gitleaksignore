@@ -13,3 +13,7 @@ fb68489d8ce58d2a9901081710f48ea269b45a0d:server/test/fast-bundle-rehearsal.test.
 4ef41a381957e3bc9d128f5a3167faab1a20de8a:scripts/privy-one-preview-grants.sql:generic-api-key:26
 4ef41a381957e3bc9d128f5a3167faab1a20de8a:server/test/postgres-privy-sessions.test.ts:generic-api-key:342
 4ef41a381957e3bc9d128f5a3167faab1a20de8a:server/src/security/postgresPrivyMfa.ts:generic-api-key:31
+
+# Reviewed false positive: synthetic CRON_SECRET test value ('cron-secret-0123456789') in the research handler tests,
+# not a credential. Exact fingerprint for commit 60a636c only; the line was replaced with a generated value afterwards.
+60a636c04f8ec334e6a5d2f577cf92e5a9137971:server/test/research-handlers.test.ts:generic-api-key:8

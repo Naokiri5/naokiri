@@ -5,7 +5,8 @@ import { handleResearchLatest, handleResearchTick, type WithResearchStore } from
 import { collectResearchSnapshot } from '../src/research/snapshot.js';
 import { researchDatabase } from '../src/research/store.js';
 
-const SECRET = 'cron-secret-0123456789';
+// Synthetic test-only value (no real credential); built at runtime so it is plainly not a key literal.
+const SECRET = 'x'.repeat(24);
 const DB = 'postgresql://owner:pw@ep-test-123.us-east-2.aws.neon.tech/neondb?sslmode=disable';
 const env = { VERCEL_ENV: 'production', CRON_SECRET: SECRET, MIA_RESEARCH_DATABASE_URL: DB };
 const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
