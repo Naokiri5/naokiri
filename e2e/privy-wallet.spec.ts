@@ -110,8 +110,9 @@ test('restores Atelier for a verified wallet-only owner without requesting tradi
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.hostname === '127.0.0.1' && url.pathname.startsWith('/api/') &&
-      !['/api/auth/state', '/api/auth/logout', '/api/auth/health'].includes(url.pathname)) unexpected.push(url.pathname);
+      !['/api/auth/state', '/api/auth/logout', '/api/auth/health', '/api/research/latest'].includes(url.pathname)) unexpected.push(url.pathname);
   });
+  await page.route('**/api/research/latest', route => route.fulfill({ status: 503, json: { error: 'research_unavailable' } }));
   await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
   await page.route('**/api/auth/state', route => route.fulfill({
     json: { ...state('cmtestprivyapp00000000001'), setup: true, authenticated, scope: 'wallet-only', readiness,
@@ -280,7 +281,8 @@ test('unproved Privy runtime access keeps one owner shell without trading reads 
       ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, sessionTtlMs: 60_000,
       ...workspaceFields,
     } });
-    unexpected.push(pathname);
+    // The one read an identity-only owner may make: the scheduled research-only snapshot (unavailable here).
+    if (pathname !== '/api/research/latest') unexpected.push(pathname);
     return route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
   });
 
@@ -532,4 +534,41 @@ test('revocation closes the runtime event stream and a late owner reply cannot r
     await expect(page.getByRole('navigation', { name: 'Main', exact: true })).toHaveCount(0);
     expect(events).toEqual(['test-runtime-stream-opened', 'test-runtime-stream-closed']);
   } finally { release.resolve(); }
+});
+
+test('an identity-only owner sees the latest research-only snapshot and execution stays locked', async ({ page }) => {
+  const CAPTURED = '2026-06-01T12:00:00.000Z';
+  const unexpected: string[] = [];
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('mia-joe-3d', 'off'));
+  await page.clock.setFixedTime(new Date('2026-06-01T12:05:00.000Z'));
+  await page.route(/https:\/\/([a-z0-9-]+\.)*(privy\.io|walletconnect\.(com|org))\//, route => route.abort());
+  await page.route('**/api/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/api/auth/state') return route.fulfill({ json: {
+      ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, scope: 'wallet-only', readiness,
+      activeSessions: 1, sessionTtlMs: 30_000, workspaceAccess: walletWorkspaceAccess, mfaEnabled: false,
+    } });
+    if (pathname === '/api/research/latest') return route.fulfill({ json: {
+      schemaVersion: 'mia.research-latest.v1', id: '9', capturedAt: CAPTURED, ageMs: 300_000, stale: false,
+      snapshot: { schemaVersion: 'mia.research-snapshot.v1', capturedAt: CAPTURED, rolloutMode: 'RESEARCH_ONLY', tradingAuthority: false,
+        fast: { status: 'OBSERVED', result: {} }, deep: { status: 'UNAVAILABLE', reason: 'provider_unavailable' } },
+    } });
+    unexpected.push(pathname);
+    return route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
+  });
+  await page.goto('/autopilot');
+  const shown = new Date(CAPTURED).toLocaleString();
+  await expect(page.getByText('BrainOS research mode')).toBeVisible();
+  await expect(page.getByText(`BrainOS research last updated ${shown}`, { exact: false })).toBeVisible();
+  await expect(page.getByText('paper and live execution stay locked', { exact: false })).toBeVisible();
+  const fast = page.getByRole('button', { name: 'FAST', exact: true });
+  await expect(fast).toContainText('Research only · Observed');
+  await expect(fast).toContainText('Checked');
+  await expect(page.getByRole('button', { name: 'DEEP', exact: true })).toContainText('Provider unavailable');
+  await expect(page.getByRole('button', { name: /BrainOS: UNAVAILABLE/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Paper: PAPER LOCKED/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Live: LOCKED/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
+  expect(unexpected).toEqual([]);
 });

@@ -14,6 +14,7 @@ import { PaperAllocationControls } from '../components/PaperAllocationControls';
 import { ConnectedWallets } from '../privy/WalletLogin';
 import { StepUp } from '../components/StepUp';
 import { EngineConnection } from '../components/EngineConnection';
+import { useResearchLatest } from '../research';
 
 const MODES = [
   ['OBSERVE', 'Observe', 'Scan and explain only. No orders.'],
@@ -227,6 +228,8 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
   const [mind, setMind] = useState<Mind>('FAST');
   const [environment, setEnvironment] = useState<Environment>('PAPER');
   const paper = usePaperSession(!identityOnly, environment === 'PAPER');
+  // One read of the scheduled research-only snapshot, shared by the engine notice and the FAST/DEEP cards.
+  const research = useResearchLatest(identityOnly);
   const s = error ? undefined : data?.status; const a = error ? undefined : data?.account;
   const command: CommandStatus | undefined = error ? undefined : data?.command;
   const marksMissing = a?.marksMissing.length ?? 0;
@@ -237,9 +240,9 @@ export function Bot({ legacy = false, shell, identityOnly = false }: { legacy?: 
     <Link className="mia-panel-link" to="/overview">Account overview <Icon name="arrow-up-right" size={15} /></Link>
   }>
     <ErrorLine e={error} />
-    {identityOnly && <EngineConnection />}
+    {identityOnly && <EngineConnection research={research} />}
     <AutopilotSession mind={mind} onMindChange={setMind} shell={shell} environment={environment} onEnvironmentChange={setEnvironment}
-      paper={paper} identityOnly={identityOnly} />
+      paper={paper} identityOnly={identityOnly} research={research} />
     {!identityOnly && <>
     <SectionIndex sections={autopilotSections} label="Autopilot sections" />
     <section id="autopilot-overview" tabIndex={-1} className="card grid g4 mia-dashboard-section mia-account-summary" aria-label="Paper account summary">

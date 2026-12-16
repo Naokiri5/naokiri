@@ -10,8 +10,10 @@ test('wallet-only Autopilot composes unavailable trading evidence without openin
   page.on('request', (request) => {
     const url = new URL(request.url());
     if (url.hostname === '127.0.0.1' && url.pathname.startsWith('/api/') &&
-      !['/api/auth/state', '/api/auth/health'].includes(url.pathname)) tradingRequests.push(url.pathname);
+      // The scheduled research-only snapshot is the one non-auth read an identity-only owner may make; it is not a trading route.
+      !['/api/auth/state', '/api/auth/health', '/api/research/latest'].includes(url.pathname)) tradingRequests.push(url.pathname);
   });
+  await page.route('**/api/research/latest', (route) => route.fulfill({ status: 503, json: { error: 'research_unavailable' } }));
   await page.setViewportSize({ width: 375, height: 800 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route('**/api/auth/state', (route) => route.fulfill({

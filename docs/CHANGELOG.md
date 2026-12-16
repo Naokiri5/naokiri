@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased: landing and dashboard design pass, BrainOS engine explanation (builds on the Codex BrainOS performance tip)
+- Free research mode: a Vercel Schedule runs a bounded FAST and DEEP research pass every 15 minutes (`server/src/research/`,
+  `web/api/research-tick.ts`), stores it in a Neon `mia_research` schema, and the identity-only dashboard reads the latest
+  snapshot from `/api/research/latest` for the signed-in owner. Research only, no trading authority; the full-engine
+  serverless refusal is unchanged. To make this importable on Vercel, `providers/http.ts` reads `runtimeFlags` instead of
+  `config` and the pure FLIN preparation moved to `market/flinPreparation.ts` (re-exported by `flinQueue.ts`).
 - Landing page: the "Intelligence network" ring is replaced with a three.js BrainOS core (`web/src/components/BrainCore.tsx`,
   `brainCoreScene.ts`). It loads lazily when scrolled near, renders only while visible, uses the FAST pink and DEEP blue
   tokens, highlights the selected engine, and shows one still frame under reduced motion. It is an illustration, not

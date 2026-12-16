@@ -10,6 +10,7 @@ import joePortrait from '../assets/trader-joe.webp';
 import { paperObservationRemainingMs, type PaperSessionSnapshot } from '../paperSessionSnapshot';
 import { isSessionCheckList, sessionTopics, usePaperSessionObservation,
   type PaperMandate, type PaperSpotPreflight, type SessionCheck } from '../paperSessionObservation';
+import { researchTime, type ResearchView } from '../research';
 import { presentProtection, type ProtectionPresentation } from '../protectionPresentation';
 import { canReviewPaperAction, observePaperAction, paperActionAcknowledged, type PaperSessionAction, type PaperSessionCommand } from '../paperSessionAction';
 
@@ -202,11 +203,22 @@ function mindReadiness({ preflight, error }: PreflightView) {
   };
 }
 
-function MindCard({ mind, selected, view, onSelect, identityOnly }: { mind: Mind; selected: boolean; view: PreflightView; onSelect: () => void; identityOnly: boolean }) {
+/** Research-only wording for the identity-only workspace, from the scheduled snapshot; today's wording when none. */
+function identityReadiness(research: ResearchView | null, mind: Mind) {
+  const lane = research?.[mind === 'FAST' ? 'fast' : 'deep'];
+  if (!research || !lane) return { label: 'Evidence unavailable', tone: 'b-neutral', detail: 'This deployment has no BrainOS research feed.' };
+  if (lane.status === 'UNAVAILABLE') return { label: 'Provider unavailable', tone: 'b-neutral',
+    detail: 'The last scheduled research pass could not reach this provider. Research only; execution is locked.' };
+  return research.stale
+    ? { label: 'Research only · Stale', tone: 'b-warn', detail: 'The last scheduled research pass is older than 45 minutes. Execution is locked.' }
+    : { label: 'Research only · Observed', tone: 'b-neutral', detail: 'The last scheduled research pass observed this provider. Execution is locked.' };
+}
+
+function MindCard({ mind, selected, view, onSelect, identityOnly, research }: { mind: Mind; selected: boolean; view: PreflightView; onSelect: () => void; identityOnly: boolean; research: ResearchView | null }) {
   const titleId = useId();
   const detailId = useId();
   const card = MIND_CARDS[mind];
-  const readiness = identityOnly ? { label: 'Evidence unavailable', tone: 'b-neutral', detail: 'This deployment has no BrainOS research feed.' } : mindReadiness(view);
+  const readiness = identityOnly ? identityReadiness(research, mind) : mindReadiness(view);
   return <button type="button" className="mia-mind-card" data-mode={mind.toLowerCase()} aria-pressed={selected}
     aria-labelledby={titleId} aria-describedby={detailId} onClick={onSelect}>
     <span className="mia-mind-name">
@@ -218,13 +230,17 @@ function MindCard({ mind, selected, view, onSelect, identityOnly }: { mind: Mind
     {!identityOnly && view.preflight && <span className="mia-mind-clock">
       Checked <time dateTime={new Date(view.preflight.checkedAt).toISOString()}>{fmt.time(view.preflight.checkedAt)}</time>
     </span>}
+    {identityOnly && research && <span className="mia-mind-clock">
+      Checked <time dateTime={new Date(research.capturedAt).toISOString()}>{researchTime(research)}</time>
+    </span>}
     <span id={detailId} hidden>{card.scope}. {readiness.label}. {readiness.detail}</span>
   </button>;
 }
 
-export function AutopilotSession({ mind, onMindChange, shell, environment, onEnvironmentChange, paper, identityOnly = false }: {
+export function AutopilotSession({ mind, onMindChange, shell, environment, onEnvironmentChange, paper, identityOnly = false, research = null }: {
   mind: Mind; onMindChange: (mind: Mind) => void; shell: ShellState; environment: Environment;
   onEnvironmentChange: (environment: Environment) => void; paper: PaperSessionView; identityOnly?: boolean;
+  research?: ResearchView | null;
 }) {
   const environmentDescription = useId();
   const views: Record<Mind, PreflightView> = { FAST: usePreflight('FAST', environment, identityOnly), DEEP: usePreflight('DEEP', environment, identityOnly) };
@@ -246,11 +262,11 @@ export function AutopilotSession({ mind, onMindChange, shell, environment, onEnv
           </span>
         </div>
         <SessionPreflight key={environment} mind={mind} environment={environment} view={views[mind]} shell={shell}
-          identityOnly={identityOnly} paper={paper} />
+          identityOnly={identityOnly} paper={paper} research={research} />
       </div>
       <div className="mia-mind-cards" role="group" aria-label="Intelligence view">
         {(['FAST', 'DEEP'] as const).map((value) => <MindCard key={value} mind={value} selected={mind === value}
-          view={views[value]} onSelect={() => onMindChange(value)} identityOnly={identityOnly} />)}
+          view={views[value]} onSelect={() => onMindChange(value)} identityOnly={identityOnly} research={research} />)}
       </div>
     </div>
     {showOperations && <SessionOperations snapshot={paper.snapshot} requestedAt={paper.requestedAt}
@@ -394,8 +410,8 @@ function PaperActionStatus({ feedback }: { feedback: ActionFeedback }) {
   }
 }
 
-function SessionPreflight({ mind, environment, view, shell, identityOnly, paper }: {
-  mind: Mind; environment: Environment; view: PreflightView; shell: ShellState; identityOnly: boolean; paper: PaperSessionView;
+function SessionPreflight({ mind, environment, view, shell, identityOnly, paper, research }: {
+  mind: Mind; environment: Environment; view: PreflightView; shell: ShellState; identityOnly: boolean; paper: PaperSessionView; research: ResearchView | null;
 }) {
   const headingId = useId();
   const reasonId = useId();
@@ -497,7 +513,7 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper 
         <div><dt>Owner access</dt><dd>Verified</dd></div>
         <div><dt>Trading account</dt><dd>Unavailable</dd></div>
         <div><dt>Runtime and protection evidence</dt><dd>Unavailable</dd></div>
-        <div><dt>FAST and DEEP research data</dt><dd>Unavailable</dd></div>
+        <div><dt>FAST and DEEP research data</dt><dd>{research ? (research.stale ? 'Research only · Stale' : 'Research only · Observed') : 'Unavailable'}</dd></div>
       </dl>
     </div> : environment === 'PAPER' && (paper.snapshot
       ? <details className="mia-session-checklist mia-session-evidence">

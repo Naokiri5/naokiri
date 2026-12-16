@@ -27,9 +27,9 @@ test('no repository-root config that the web-rooted project would silently ignor
   assert.throws(() => readdirSync(new URL('api/', root)), /ENOENT/);
 });
 
-test('only the wallet preview gateway and the inert gate are deployable API functions', () => {
+test('only the wallet gateway, the research functions and the inert gate are deployable API functions', () => {
   const files = readdirSync(new URL('web/api/', root), { withFileTypes: true });
-  assert.deepEqual(files.map(file => file.name).sort(), ['auth-gateway.ts', 'runtime-gate.mjs']);
+  assert.deepEqual(files.map(file => file.name).sort(), ['auth-gateway.ts', 'research-latest.ts', 'research-tick.ts', 'runtime-gate.mjs']);
   assert.ok(files.every(file => file.isFile()));
 });
 
@@ -39,13 +39,19 @@ test('ignored builds use only the verified documentation-only preview helper', (
   assert.match(config.ignoreCommand, /exit 1/);
 });
 
-test('only the eight exact identity routes precede the API fallback', () => {
+test('only the eight exact identity routes and two research routes precede the API fallback', () => {
   const identity = config.rewrites.slice(0, 8);
-  const [api, spa, ...rest] = config.rewrites.slice(8);
+  const research = config.rewrites.slice(8, 10);
+  const [api, spa, ...rest] = config.rewrites.slice(10);
   assert.deepEqual(identity,
     ['/api/auth/state', '/api/auth/privy/config', '/api/auth/privy/login', '/api/auth/logout', '/api/auth/health',
       '/api/auth/sessions/revoke-others', '/api/auth/mfa/enroll', '/api/auth/mfa/verify']
       .map(source => ({ source, destination: '/api/auth-gateway' })));
+  // The tick is reached directly (never through the runtime gate); the latest read keeps its dashboard URL.
+  assert.deepEqual(research, [
+    { source: '/api/research/latest', destination: '/api/research-latest' },
+    { source: '/api/research-tick', destination: '/api/research-tick' },
+  ]);
   assert.deepEqual(api, { source: '/api/:path*', destination: '/api/runtime-gate' });
   assert.equal(spa.destination, '/index.html');
   assert.equal(rest.length, 0);
@@ -55,13 +61,19 @@ test('only the eight exact identity routes precede the API fallback', () => {
   // `/api` alone is safe only because the API rewrite is first and `:path*` accepts zero segments (queries are ignored).
   const apiPattern = /^\/api(?:\/.*)?$/;
   for (const path of ['/api', '/api/', '/api/a/b']) assert.ok(apiPattern.test(path), path);
-  assert.equal(config.rewrites.indexOf(api), 8);
+  assert.equal(config.rewrites.indexOf(api), 10);
+  // Every other API path, including look-alikes, still lands on the runtime gate.
+  const exact = new Set(config.rewrites.slice(0, 10).map(({ source }) => source));
+  for (const path of ['/api/research', '/api/research/other', '/api/research-tick/x', '/api/stream']) assert.ok(!exact.has(path), path);
   const apiHeaders = config.headers.find((entry) => entry.source === '/api/(.*)').headers;
   assert.ok(apiHeaders.some(({ key, value }) => key === 'Cache-Control' && /no-store/.test(value)));
 });
 
-test('grants no runtime authority: no schedules, functions into server/, env or secrets', () => {
-  for (const key of ['crons', 'schedules', 'functions', 'env', 'build', 'routes', 'redirects']) assert.ok(!(key in config), key);
+test('grants no runtime authority: one research schedule, no functions into server/, env or secrets', () => {
+  for (const key of ['crons', 'functions', 'env', 'build', 'routes', 'redirects']) assert.ok(!(key in config), key);
+  assert.deepEqual(config.schedules, {
+    'brainos-research': { schedule: '*/15 * * * *', path: '/api/research-tick', requestMethod: 'GET' },
+  });
   assert.doesNotMatch(read('web/vercel.json'), /server\/src|server\/dist/);
   const gate = read('web/api/runtime-gate.mjs');
   // Self-contained: importing the server would trip its serverless refusal guard; reading env beyond the commit SHA is forbidden.
@@ -132,4 +144,12 @@ test('the static app carries a CSP and an uncached shell document', () => {
   assert.doesNotMatch(csp, /unsafe-eval/);
   const shell = config.headers.find((entry) => entry.source === '/index.html').headers;
   assert.deepEqual(shell, [{ key: 'Cache-Control', value: 'no-cache' }]);
+});
+
+test('research functions are thin, gated wrappers with no trading imports', () => {
+  for (const [file, handler] of [['research-tick.ts', 'handleResearchTick'], ['research-latest.ts', 'handleResearchLatest']]) {
+    const source = read(`web/api/${file}`);
+    assert.match(source, new RegExp(`import \\{ ${handler} \\} from '../../server/src/research/handlers.js'`));
+    assert.doesNotMatch(source, /\/exec\/|\/risk\/|\/portfolio\/|\/decision\/|config\.js/);
+  }
 });

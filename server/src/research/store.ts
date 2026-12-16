@@ -65,12 +65,16 @@ export class PostgresResearchStore {
     return { id: stored.id, capturedAt: stored.captured_at, snapshot: researchSnapshotSchema.parse(stored.payload) };
   }
 
-  /** Delete rows older than the retention window. The newest row is always kept. Returns the deleted count. */
+  /**
+   * Delete rows older than the retention window. The row latest() returns (newest capture, not newest insert) is always
+   * kept, so a late-arriving older snapshot can never cause the current one to be pruned. Returns the deleted count.
+   */
   async prune(now: number, keepMs = RESEARCH_RETENTION_MS): Promise<number> {
     const rows = await this.query(
       `WITH removed AS (
          DELETE FROM ${RESEARCH_SCHEMA}.snapshots
-         WHERE captured_at < $1 AND id <> (SELECT max(id) FROM ${RESEARCH_SCHEMA}.snapshots)
+         WHERE captured_at < $1
+           AND id <> (SELECT id FROM ${RESEARCH_SCHEMA}.snapshots ORDER BY captured_at DESC, id DESC LIMIT 1)
          RETURNING 1)
        SELECT count(*)::int AS removed FROM removed`,
       [new Date(now - keepMs).toISOString()]);
