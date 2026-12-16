@@ -538,6 +538,9 @@ test('revocation closes the runtime event stream and a late owner reply cannot r
 
 test('an identity-only owner sees the latest research-only snapshot and execution stays locked', async ({ page }) => {
   const CAPTURED = '2026-06-01T12:00:00.000Z';
+  const observed = { status: 'OBSERVED', result: {} };
+  const unavailable = { status: 'UNAVAILABLE', reason: 'provider_unavailable' };
+  let scenario: 'mixed' | 'outage' | 'stale' | 'empty' = 'mixed';
   const unexpected: string[] = [];
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(() => localStorage.setItem('mia-joe-3d', 'off'));
@@ -549,11 +552,17 @@ test('an identity-only owner sees the latest research-only snapshot and executio
       ...state('cmtestprivyapp00000000001'), setup: true, authenticated: true, scope: 'wallet-only', readiness,
       activeSessions: 1, sessionTtlMs: 30_000, workspaceAccess: walletWorkspaceAccess, mfaEnabled: false,
     } });
-    if (pathname === '/api/research/latest') return route.fulfill({ json: {
-      schemaVersion: 'mia.research-latest.v1', id: '9', capturedAt: CAPTURED, ageMs: 300_000, stale: false,
-      snapshot: { schemaVersion: 'mia.research-snapshot.v1', capturedAt: CAPTURED, rolloutMode: 'RESEARCH_ONLY', tradingAuthority: false,
-        fast: { status: 'OBSERVED', result: {} }, deep: { status: 'UNAVAILABLE', reason: 'provider_unavailable' } },
-    } });
+    if (pathname === '/api/research/latest') {
+      const schemaVersion = 'mia.research-latest.v1';
+      if (scenario === 'empty') return route.fulfill({ json: { schemaVersion, snapshot: null } });
+      const stale = scenario === 'stale';
+      const capturedAt = stale ? '2026-06-01T11:05:00.000Z' : CAPTURED;
+      return route.fulfill({ json: {
+        schemaVersion, id: '9', capturedAt, ageMs: stale ? 3_600_000 : 300_000, stale,
+        snapshot: { schemaVersion: 'mia.research-snapshot.v1', capturedAt, rolloutMode: 'RESEARCH_ONLY', tradingAuthority: false,
+          fast: scenario === 'outage' ? unavailable : observed, deep: stale ? observed : unavailable },
+      } });
+    }
     unexpected.push(pathname);
     return route.fulfill({ status: 503, json: { status: 'runtime_not_certified' } });
   });
@@ -569,6 +578,25 @@ test('an identity-only owner sees the latest research-only snapshot and executio
   await expect(page.getByRole('button', { name: /BrainOS: UNAVAILABLE/ })).toBeVisible();
   await expect(page.getByRole('button', { name: /Paper: PAPER LOCKED/ })).toBeVisible();
   await expect(page.getByRole('button', { name: /Live: LOCKED/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
-  expect(unexpected).toEqual([]);
+  const summary = page.locator('dl[aria-label="Runtime readiness"]');
+  const checkSummary = async (fastLabel: string, deepLabel: string) => {
+    await expect(summary.getByText('FAST research', { exact: true }).locator('..').locator('dd')).toHaveText(fastLabel);
+    await expect(summary.getByText('DEEP research', { exact: true }).locator('..').locator('dd')).toHaveText(deepLabel);
+    await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Close Session' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /Live: LOCKED/ })).toBeVisible();
+    expect(unexpected).toEqual([]);
+  };
+  await checkSummary('Research only · Observed', 'Provider unavailable');
+  scenario = 'outage';
+  await page.reload();
+  await checkSummary('Provider unavailable', 'Provider unavailable');
+  scenario = 'stale';
+  await page.reload();
+  await checkSummary('Research only · Stale', 'Research only · Stale');
+  scenario = 'empty';
+  const emptyRead = page.waitForResponse(res => new URL(res.url()).pathname === '/api/research/latest');
+  await page.reload();
+  expect((await emptyRead).status()).toBe(200);
+  await checkSummary('Evidence unavailable', 'Evidence unavailable');
 });

@@ -94,6 +94,20 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
+**Research integration review (Codex, 2026-12-16, stacked on #179 at `9c48cb4`, HOLD).**
+The identity-only runtime summary reuses each mind's readiness label. A stored snapshot can contain two
+unavailable providers. The browser regression covers mixed, unavailable, stale and empty responses with
+execution locked. The existing PG16 evidence inventory now requires the four store cases and a scheduled
+tick through PostgreSQL to the owner read. Provider data and identity are simulated. The test service
+needs permission to create disposable databases on its isolated loopback cluster. No production data,
+new scheduler, trading authority or additional runtime is involved.
+
+Keep #140's API and provider changes separate from this review. Its Vercel fallback alone would omit
+the owner and research routes. Reconcile both branches before any integration and run the complete
+gate on the combined revision. Require `npm run test:pg16` with all 43 named assertions, the wallet
+browser tests and the normal build and QA checks. Hosted delivery, provider availability and the real
+owner session still need separate evidence. PAPER stays the default and LIVE stays locked.
+
 **MIA and BrainOS performance (Codex, 2026-12-13, isolated on #177 at `9916fb6`, HOLD).**
 The [benchmark report](MIA_BRAINOS_PERFORMANCE.md) covers indicators, trade bars, volume assessment,
 discovery, research, QA evidence and dashboard startup. Seven offline workloads reproduced the original
