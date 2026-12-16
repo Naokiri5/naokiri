@@ -98,7 +98,7 @@ The owner chose #158 as the sign-in base. #163, #166/#171 and #167 were merged o
 ## What this does not unblock
 
 The tree is runnable and tested offline. BrainOS still cannot run in production, because these remain:
-- **G0**: the Vercel Daemon host, on the owner's paid plan.
+- **G0**: the Vercel Daemon host. Daemons are public beta on all plans; check whether Hobby is enough before any upgrade.
 - **G1–G9**:
   - shared PostgreSQL as the financial writer (F1/F2);
   - the durable lane tick and protection on that host;

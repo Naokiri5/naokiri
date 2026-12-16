@@ -34,6 +34,7 @@ import { PostgresPrivySessions } from '../src/security/postgresPrivySessions.js'
 import { reservePrivyAttempt, settlePrivyAttempt } from '../src/security/postgresPrivyThrottle.js';
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
 import { authFailurePolicy, RateLimitError } from '../src/core/ratelimit.js';
+import { readAccountProtectionPostgres, RISK_READ_TIMEOUT_MS } from '../src/risk/postgresAccountProtection.js';
 
 /** Two actual PostgreSQL sessions, not two adapters over a single embedded connection.
  * Intentionally accept ONLY the ephemeral loopback CI fixture, never a remote/production DSN.
@@ -1246,4 +1247,19 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     }
   }, 60_000);
 
+  it('fails the account protection read closed on a lock wait, then reads normally once the lock is gone', async () => {
+    const reader = new PostgresRehearsalSession(b, schema);
+    await a('BEGIN');
+    try {
+      await a(`LOCK TABLE "${schema}".positions IN ACCESS EXCLUSIVE MODE`);
+      const started = Date.now();
+      await expect(readAccountProtectionPostgres(reader, { account: PAPER_ACCOUNT })).rejects.toThrow(/statement timeout/);
+      expect(Date.now() - started).toBeLessThan(RISK_READ_TIMEOUT_MS + 5_000);
+    } finally { await a('ROLLBACK'); }
+    // The failed read rolled back cleanly: the same connection serves the next read, with integer counts and text ids.
+    const facts = await readAccountProtectionPostgres(reader, { account: PAPER_ACCOUNT });
+    expect(Number.isSafeInteger(facts.unreconciledOrders)).toBe(true);
+    expect(facts.unprotectedPositionIds.every(id => typeof id === 'string')).toBe(true);
+    expect((await b('SHOW statement_timeout'))[0].statement_timeout).toBe('20s');
+  }, 30_000);
 });

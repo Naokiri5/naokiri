@@ -5,20 +5,19 @@ import { aggregateOpenRisk, entryLossPerUnit, exposureNotionalLimit, markedExpos
 import { strategyQualification } from '../lab/evidence.js';
 import { evaluateEvidenceIntegrity } from '../ditas/evidenceIntegrity.js';
 import { accountState, openPositions, PAPER_ACCOUNT, type AccountState } from '../portfolio/ledger.js';
-import { controlAuthority } from '../core/mode.js';
 import { market } from '../market/store.js';
 import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
 import { entrySourceBlockers } from '../fabric/sourceRegistry.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { correlation } from '../portfolio/correlation.js';
 import { iso } from '../core/util.js';
-import { openPositionIncidentForAccount } from '../exec/incidents.js';
-import { canonicalActiveStop, unreconciledPaperOrders } from '../exec/recovery.js';
 import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
 import { entryHistoryVerdict, lossStreakVerdict } from './entryThrottleContract.js';
 import { readEntryHistorySqlite } from './sqliteEntryThrottle.js';
 import { strategyAdmissionVerdict } from './strategyAdmissionContract.js';
 import { readStrategyAdmissionSqlite } from './sqliteStrategyAdmission.js';
+import { controlDenials, incidentDenials, protectionDenials, strategyDisabledDenials } from './accountProtectionContract.js';
+import { readAccountProtectionSqlite } from './sqliteAccountProtection.js';
 
 /** Part 17.9 risk gate contract. Deterministic, fail-closed: any exception ⇒ DENY. */
 export type RiskDecisionKind = 'ALLOW' | 'DENY' | 'NEEDS_REVIEW';
@@ -52,14 +51,11 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   const parsed = RiskPolicy.safeParse(pv.policy);
   if (!parsed.success) return { decision: 'DENY', reasonCodes: ['POLICY_INVALID: stored risk policy fails validation'], evaluated: {}, sizing: null, policyVersion: pv.version, ts: iso(nowTs), traceId: p.traceId };
   const pol: RiskPolicy = parsed.data; const account = PAPER_ACCOUNT;
-  const authority = controlAuthority(), ctl = authority.control;
-  ev.mode = ctl.mode;
-  if (ctl.emergency) deny.push('EMERGENCY_STOP_ACTIVE');
-  if (ctl.pausedNewOrders) deny.push('NEW_ORDERS_PAUSED');
-  if (authority.unavailableMode) deny.push('MODE_NOT_PAPER');
-  else if (ctl.mode === 'OBSERVE') deny.push('MODE_READ_ONLY');
-  else if (ctl.mode !== 'PAPER' && ctl.mode !== 'APPROVAL') deny.push('MODE_NOT_PAPER');
-  if (unreconciledPaperOrders()) deny.push('UNRECONCILED_PAPER_ORDERS');
+  // Owner control, reconciliation, incident and stop facts are shared with the PostgreSQL rehearsal
+  // (accountProtectionContract.ts); the denials stay at their original places, so the reason order is unchanged.
+  const protection = readAccountProtectionSqlite({ account });
+  ev.mode = protection.authority.control.mode;
+  deny.push(...controlDenials(protection));
   // A nearly full volume could reject the fills, settlements and stop updates a new position would need.
   const storage = storageStatus(nowTs); ev.storage = storage.level;
   if (storageBlocksEntries(storage)) deny.push(`STORAGE_${storage.level}: database volume too full to accept new exposure safely`);
@@ -70,7 +66,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   // Database, audit/memory chain, ledger and protective-stop checks re-run by the background lane after takeover.
   const runtime = runtimeIntegrityStatus(nowTs);
   if (!runtime.ok) deny.push(...runtime.reasons);
-  if (ctl.disabledStrategies.includes(p.strategyId)) deny.push(`STRATEGY_DISABLED:${p.strategyId}`);
+  deny.push(...strategyDisabledDenials(protection, p.strategyId));
   // Suspension and lifecycle rules are shared with the PostgreSQL rehearsal (strategyAdmissionContract.ts).
   // Both reads run unconditionally, as before; a corrupt suspension setting throws and denies the gate closed.
   const admission = strategyAdmissionVerdict(readStrategyAdmissionSqlite({ strategyId: p.strategyId }), p.strategyId, p.strategyVersion);
@@ -85,9 +81,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
 
   const inst = market.instruments.get(p.instrumentId);
   if (!inst) { deny.push('INSTRUMENT_UNKNOWN'); return out(); }
-  // Unverified protection on any open position makes aggregate account risk unknowable.
-  const incident = openPositionIncidentForAccount(account);
-  if (incident) deny.push(`PROTECTION_INCIDENT_OPEN:${incident.id}`);
+  deny.push(...incidentDenials(protection));
   if (!pol.approvedMarkets.includes(inst.market as any)) deny.push(`MARKET_NOT_APPROVED:${inst.market}`);
   const safety = assessCexAsset(p.instrumentId); ev.safety = safety.status;
   if (!safety.eligibleForAutomation) deny.push(`ASSET_INELIGIBLE:${safety.status}`);
@@ -104,10 +98,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   if (!(p.stopPrice > 0 && p.stopPrice < px.price)) deny.push('STOP_DIRECTION_INVALID (long stop must be below price)');
 
   const open = openPositions(account);
-  // Missing stops produce no order row to quarantine. Detect them synchronously, before the
-  // next monitor pass can persist an incident; retain genuine risk-reducing exit authority.
-  const unprotected = open.filter(p => !canonicalActiveStop(p.id));
-  if (unprotected.length) deny.push(`POSITION_PROTECTION_INVALID:${unprotected.map(p => p.id).join(',')}`);
+  deny.push(...protectionDenials(protection));
   const acct: AccountState = accountState(account, nowTs, pol);
   Object.assign(ev, { equity: round(acct.equity, 2), dailyPnlPct: round(acct.dailyPnlPct, 3), weeklyPnlPct: round(acct.weeklyPnlPct, 3), drawdownPct: round(acct.drawdownPct, 3), openRiskPct: round(acct.openRiskPct, 3), openCount: acct.openCount, consecutiveLosses: acct.consecutiveLosses });
   if (acct.marksMissing.length) {

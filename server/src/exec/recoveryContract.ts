@@ -32,6 +32,11 @@ export function paperRecoveryQueries(dialect: 'sqlite' | 'postgres') {
       ))
       OR (o.status='ACTIVE' AND NOT COALESCE((${stop}),${falseValue}))
     )`,
+    /** Open positions without the canonical stop, in openPositions() order; same predicate as missingStops. */
+    unprotectedPositions: `SELECT pos.id FROM positions pos
+      WHERE pos.account=${account} AND pos.status='OPEN' AND NOT EXISTS (
+        SELECT 1 FROM orders o WHERE o.account=pos.account AND o.position_id=pos.id AND (${stop})
+      ) ORDER BY pos.opened_at, pos.id`,
     missingStops: `SELECT COUNT(*) AS count FROM positions pos
       WHERE pos.account=${account} AND pos.status='OPEN' AND NOT EXISTS (
         SELECT 1 FROM orders o WHERE o.account=pos.account AND o.position_id=pos.id AND (${stop})

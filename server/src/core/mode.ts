@@ -19,7 +19,15 @@ function effectiveControl(control: ControlState): ControlState {
 // One persisted authority, two views: safe effective state for UI/monitoring,
 // and explicit denial provenance for financial decisions. Read atomically once.
 export function controlAuthority() {
-  const stored = storedControl();
+  return controlAuthorityFrom(getSetting<Partial<ControlState>>('control', {}));
+}
+/**
+ * The same authority from an already-parsed stored `control` setting, so the PostgreSQL rehearsal reader reaches exactly
+ * the incumbent view (risk/accountProtectionContract.ts). Missing fields take the defaults; an unavailable mode is
+ * reported, never silently trusted.
+ */
+export function controlAuthorityFrom(parsed: Partial<ControlState>) {
+  const stored: ControlState = { ...DEFAULT, ...parsed };
   return { control: effectiveControl(stored), unavailableMode: !isAvailableMode(stored.mode) };
 }
 export const getControl = (): ControlState => controlAuthority().control;

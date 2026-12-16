@@ -103,9 +103,9 @@ owner to confirm still wanted: Telegram (#23/#24), Solana/Pump.fun (#46/#50/#52)
 
 | Gap | Requirement | Depends on | Owner action |
 |---|---|---|---|
-| **G0** | Approved continuous host able to run the 15 s protection lane (candidates: Vercel Daemon, or Vercel Functions + Workflows with protection in a continuously running worker) | — | **Yes: choose host and plan.** The Hobby plan cannot sustain this |
+| **G0** | Approved continuous host able to run the 15 s protection lane (candidates: Vercel Daemon, or Vercel Functions + Workflows with protection in a continuously running worker) | — | **Yes: choose the host.** Not yet measured: Vercel Daemons are in public beta on all plans, including Hobby, and are billed for provisioned memory every hour they run. Try the protection lane on Hobby first; Pro is needed only if it does not fit the Hobby allowance or MIA becomes commercial (Hobby is for non-commercial use) |
 | G1 | Provision shared PostgreSQL; import the real backup in an isolated schema | G0 | Yes (storage, backup) |
-| G2 | Port the risk-gate inputs, audit, memory, sessions and recovery to async PostgreSQL under shared locks; two-connection concurrency proof | G1 | — |
+| G2 | Port the risk-gate inputs, audit, memory, sessions and recovery to async PostgreSQL under shared locks; two-connection concurrency proof. In progress: policy, entry throttle, strategy admission and account protection (owner control, unreconciled orders, open incidents, unprotected positions) have shared contracts with paired SQLite/PostgreSQL tests; account protection reads also fail closed on a 2 s statement timeout (PostgreSQL 16 test). Remaining: storage, evidence and runtime integrity, account valuation and marks, qualification, correlation, and one async gate over all of them | G1 | — |
 | G3 | Single authoritative writer switch | G2 | — |
 | G4 | Bind the durable lane tick to the real lanes with a session-bound invocation identity and a transport | G3 | — |
 | G5 | Independent position protection (exit monitor, watchdog, session-loss latch) | G4 | Watchdog host |
