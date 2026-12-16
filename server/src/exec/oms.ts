@@ -27,6 +27,8 @@ import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '
 import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
 import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
+import { bundleDecision, bundleDecisionSuperseded, bundleExpiredAtCommit, bundleLegEvidenceValid, bundleReceiptDenial,
+  type BundleDecisionRow, type BundleLegReceipt, type BundleReceiptRow, type PaperBundleReceipt } from './bundleContract.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
 export { VENUE };
 
@@ -117,9 +119,6 @@ function simulateExitFill(instrumentId: string, qty: number, bufferPct: number, 
 
 /** Entry submission with Part 29 L5 last-moment validation. */
 type EntryResult = { ok: boolean; orderId?: string; positionId?: string; reason?: string };
-interface BundleLegReceipt {
-  decisionId: string; orderId: string; positionId: string; costUnits: number; plannedLossUnits: number;
-}
 interface BundleExecutionScope {
   costUnits: number; riskUnits: number; effects: Deferred; receipts: BundleLegReceipt[];
 }
@@ -312,46 +311,29 @@ function submitEntryInternal(report: DecisionReport, actor: 'bot' | 'owner', exe
   }
 }
 
-export interface PaperBundleReceipt {
-  bundleId: string; thesisId: string; capitalUnits: number; riskUnits: number;
-  costUnits: number; plannedLossUnits: number; legs: BundleLegReceipt[];
-}
+export type { PaperBundleReceipt };
 type PaperBundleResult = { ok: true; replayed: boolean; receipt: PaperBundleReceipt } | { ok: false; reason: string };
 class BundleDenied extends Error {}
 
 /** Read exact, committed receipt links; the order/position/ledger tables remain the financial authorities. */
 function committedBundle(bundleId: string, intentHash: string, plan: PaperBundleIntent): PaperBundleReceipt | null {
-  const row = get<{ thesis_id: string; intent_hash: string; capital_units: number; risk_units: number;
-    cost_units: number; planned_loss_units: number }>('SELECT * FROM paper_bundle_receipts WHERE bundle_id=?', bundleId);
+  const row = get<BundleReceiptRow>('SELECT * FROM paper_bundle_receipts WHERE bundle_id=?', bundleId);
   if (!row) return null;
-  if (row.intent_hash !== intentHash || row.thesis_id !== plan.thesisId) throw new BundleDenied('BUNDLE_INTENT_CONFLICT');
   const legs = all<BundleLegReceipt>(`SELECT decision_id AS decisionId, order_id AS orderId, position_id AS positionId,
     cost_units AS costUnits, planned_loss_units AS plannedLossUnits FROM paper_bundle_legs WHERE bundle_id=? ORDER BY ordinal`, bundleId);
-  const positiveUnits = (value: number) => Number.isSafeInteger(value) && value > 0;
-  if (legs.length !== plan.decisionIds.length || ![row.capital_units, row.risk_units, row.cost_units, row.planned_loss_units].every(positiveUnits) ||
-      row.capital_units > plan.capitalUnits || row.risk_units > plan.riskUnits ||
-      row.cost_units > row.capital_units || row.planned_loss_units > row.risk_units ||
-      legs.reduce((n, l) => n + l.costUnits, 0) !== row.cost_units ||
-      legs.reduce((n, l) => n + l.plannedLossUnits, 0) !== row.planned_loss_units ||
-      legs.some((l, i) => l.decisionId !== plan.decisionIds[i] || ![l.costUnits, l.plannedLossUnits].every(positiveUnits)))
-    throw new Error('BUNDLE_RECEIPT_INTEGRITY');
+  const denial = bundleReceiptDenial(row, legs, plan, intentHash);
+  if (denial === 'conflict') throw new BundleDenied('BUNDLE_INTENT_CONFLICT');
+  if (denial) throw new Error('BUNDLE_RECEIPT_INTEGRITY');
   for (const leg of legs) {
     const settled = get<{ filled_qty: number; avg_price: number; fees: number; planned_risk: number }>(
       `SELECT o.filled_qty,o.avg_price,o.fees,p.planned_risk FROM orders o JOIN positions p ON p.id=o.position_id
        WHERE o.id=? AND p.id=? AND o.decision_id=? AND p.decision_id=? AND o.account=? AND p.account=?
        AND o.venue=? AND o.side='BUY' AND o.purpose='ENTRY' AND o.status='FILLED' AND o.instrument=p.instrument`,
       leg.orderId, leg.positionId, leg.decisionId, leg.decisionId, PAPER_ACCOUNT, PAPER_ACCOUNT, VENUE);
-    if (!settled || toUnits(settled.filled_qty * settled.avg_price) + toUnits(settled.fees) !== leg.costUnits ||
-        lossUnits(settled.planned_risk) !== leg.plannedLossUnits) throw new Error('BUNDLE_RECEIPT_INTEGRITY');
-    // The PAPER adapter books one full entry fill and its two cash-debit rows atomically.
     const fills = all<{ qty: number; price: number; fee: number }>('SELECT qty,price,fee FROM fills WHERE order_id=?', leg.orderId);
     const debits = all<{ kind: string; amount_units: number }>('SELECT kind,amount_units FROM ledger_entries WHERE ref=? AND account=?',
       leg.orderId, PAPER_ACCOUNT);
-    if (fills.length !== 1 || fills[0].qty !== settled.filled_qty || fills[0].price !== settled.avg_price ||
-        fills[0].fee !== settled.fees || debits.length !== 2 ||
-        debits.filter(d => d.kind === 'BUY' && d.amount_units === -toUnits(settled.filled_qty * settled.avg_price)).length !== 1 ||
-        debits.filter(d => d.kind === 'FEE' && d.amount_units === -toUnits(settled.fees)).length !== 1)
-      throw new Error('BUNDLE_RECEIPT_INTEGRITY');
+    if (!bundleLegEvidenceValid(leg, { settled, fills, debits })) throw new Error('BUNDLE_RECEIPT_INTEGRITY');
   }
   return { bundleId, thesisId: row.thesis_id, capitalUnits: row.capital_units, riskUnits: row.risk_units,
     costUnits: row.cost_units, plannedLossUnits: row.planned_loss_units, legs };
@@ -380,24 +362,10 @@ export function submitPaperBundle(input: PaperBundleIntent, fence?: LeaseFence):
         throw new BundleDenied('BUNDLE_PAPER_AUTHORITY_REQUIRED');
       if (plan.expiresAt <= nowTs) throw new BundleDenied('BUNDLE_EXPIRED');
       const reports = plan.decisionIds.map(id => {
-        const row = get<{ report: string; decision: string; candidate_id: string; instrument: string; created_at: number }>(
-          'SELECT report,decision,candidate_id,instrument,created_at FROM decisions WHERE id=?', id);
-        let report: DecisionReport | null = null;
-        try { if (row) report = P<DecisionReport>(row.report); } catch { /* Unusable evidence is denied. */ }
-        if (!row || !report || report.id !== id || report.candidateId !== row.candidate_id ||
-            report.instrumentId !== row.instrument || report.source !== undefined || row.decision !== 'PAPER_TRADE' ||
-            report.decision !== 'PAPER_TRADE' || report.direction !== 'LONG' || report.risk?.decision !== 'ALLOW' ||
-            !report.strategy?.id || !report.strategy.version || !Array.isArray(report.takeProfit) ||
-            classifyEntryScope(report) !== 'BINANCE_SPOT' ||
-            !Number.isSafeInteger(row.created_at) || row.created_at > nowTs ||
-            !Number.isFinite(Date.parse(report.createdAt)) || Date.parse(report.createdAt) > nowTs ||
-            report.scanCheckpoint?.version !== 1 ||
-            !Number.isSafeInteger(report.scanCheckpoint.expiresAt) || report.scanCheckpoint.expiresAt <= nowTs ||
-            !Number.isFinite(Date.parse(report.consensus?.expiresAt)) || Date.parse(report.consensus.expiresAt) <= nowTs)
-          throw new BundleDenied('BUNDLE_DECISION_INVALID_OR_EXPIRED');
-        // Reject source-candle supersession, even inside an otherwise unexpired consensus window.
-        const candle = market.deep.get(report.instrumentId)?.engines['1h'].last?.t;
-        if (candle === undefined || report.scanCheckpoint.key !== `${report.instrumentId}:${report.strategy.id}:${candle}`)
+        const row = get<BundleDecisionRow>('SELECT report,decision,candidate_id,instrument,created_at FROM decisions WHERE id=?', id);
+        const report = bundleDecision(id, row, nowTs, classifyEntryScope);
+        if (!report) throw new BundleDenied('BUNDLE_DECISION_INVALID_OR_EXPIRED');
+        if (bundleDecisionSuperseded(report, market.deep.get(report.instrumentId)?.engines['1h'].last?.t))
           throw new BundleDenied('BUNDLE_DECISION_SUPERSEDED');
         return report;
       });
@@ -431,8 +399,7 @@ export function submitPaperBundle(input: PaperBundleIntent, fence?: LeaseFence):
           !Number.isSafeInteger(costUnits) || !Number.isSafeInteger(plannedLossUnits))
         throw new BundleDenied('BUNDLE_AGGREGATE_LIMIT');
       const commitAt = Date.now();
-      if (commitAt < nowTs || commitAt >= plan.expiresAt || reports.some(r =>
-          Date.parse(r.consensus.expiresAt) <= commitAt || r.scanCheckpoint!.expiresAt <= commitAt))
+      if (bundleExpiredAtCommit(plan, reports, nowTs, commitAt))
         throw new BundleDenied('BUNDLE_EXPIRED_BEFORE_COMMIT');
       if (isShuttingDown() || getControl().mode !== 'PAPER') throw new BundleDenied('BUNDLE_PAPER_AUTHORITY_CHANGED');
       for (const report of reports) {
