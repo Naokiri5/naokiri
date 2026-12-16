@@ -29,7 +29,12 @@ test('wallet-only Autopilot composes unavailable trading evidence without openin
   const session = page.getByRole('region', { name: 'Trading session' });
   const readiness = session.locator('dl[aria-label="Runtime readiness"]');
   await expect(session.getByRole('status')).toHaveText('BrainOS runtime awaiting activation');
-  await expect(readiness.locator('dd')).toHaveText(['Verified', 'Unavailable', 'Unavailable', 'Unavailable']);
+  await expect(readiness.locator('dt')).toHaveText([
+    'Owner access', 'Trading account', 'Runtime and protection evidence', 'FAST research', 'DEEP research',
+  ]);
+  await expect(readiness.locator('dd')).toHaveText([
+    'Verified', 'Unavailable', 'Unavailable', 'Evidence unavailable', 'Evidence unavailable',
+  ]);
   await expect(readiness.locator('time')).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Paper account summary' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Research & positions' })).toHaveCount(0);
@@ -38,7 +43,7 @@ test('wallet-only Autopilot composes unavailable trading evidence without openin
   await expect(session.getByRole('link', { name: 'Guardian status' })).toHaveAttribute('href', '/settings#settings-guardian');
   await expect(page.getByRole('heading', { name: 'Session timeline' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open the studio' })).toHaveAttribute('href', '/trader-joe');
-  const deep = page.getByRole('button', { name: /^DEEP\b/ });
+  const deep = page.getByRole('group', { name: 'Intelligence view' }).getByRole('button', { name: /^DEEP\b/ });
   await deep.focus();
   await deep.press('Enter');
   await expect(deep).toHaveAttribute('aria-pressed', 'true');
