@@ -2,6 +2,7 @@ import type { WorkerDef, WorkerContext, WorkerResult, Domain, WorkerCapability }
 import type { FeatureSnapshot } from '../features/indicators.js';
 import { isNum } from '../features/indicators.js';
 import type { Interval } from '../market/types.js';
+import { assertRegistryPolicyInvariants, bindWorkerTaskPolicy, DOMAIN_PREFIX } from './taskPolicy.js';
 
 /**
  * The 100 cooperative market workers (Part 3), organized into 11 evidence domains.
@@ -21,12 +22,11 @@ const ok = (f: FeatureSnapshot | null, ...k: (keyof FeatureSnapshot)[]) => !!f &
 
 const W: WorkerDef[] = [];
 let seq: Record<string, number> = {};
-const PREFIX: Record<Domain, string> = { trend: 'TRD', momentum: 'MOM', volatility: 'VOL', flow: 'FLW', liquidity: 'LIQ', structure: 'STR', regime: 'REG', news: 'NWS', onchain: 'ONC', risk: 'RSK', execution: 'EXE' };
 const BLOCKED_SOURCES = ['evm_rpc', 'x_api', 'pending'];
 function add(domain: Domain, name: string, dependencyGroup: string, sourceIds: string[], evaluate: WorkerDef['evaluate'], o: { mandatory?: boolean; canVeto?: boolean; constant?: boolean; version?: string } = {}) {
   seq[domain] = (seq[domain] ?? 0) + 1;
   const capability: WorkerCapability = sourceIds.some((x) => BLOCKED_SOURCES.includes(x)) ? 'PROVIDER_BLOCKED' : o.constant ? 'CONSTANT_RULE' : 'DATA_DRIVEN';
-  W.push({ id: `W-${PREFIX[domain]}-${String(seq[domain]).padStart(2, '0')}`, name, domain, version: o.version ?? '1.0.0', dependencyGroup, sourceIds, evaluate, capability, mandatory: o.mandatory, canVeto: o.canVeto });
+  W.push(bindWorkerTaskPolicy({ id: `W-${DOMAIN_PREFIX[domain]}-${String(seq[domain]).padStart(2, '0')}`, name, domain, version: o.version ?? '1.0.0', dependencyGroup, sourceIds, evaluate, capability, mandatory: o.mandatory, canVeto: o.canVeto }));
 }
 const K = (iv: Interval) => [`binance.klines.${iv}`];
 
@@ -133,7 +133,8 @@ add('execution', 'Stop executable (spot stop)', 'venue', ['venue'], () => ({ sta
 add('execution', 'Cross-venue price agreement', 'cross', ['coinbase', 'kraken'], (c) => tri(c.quality.maxDeviationPct, (v) => v < 0.3, (v) => v > 1, 'maxDeviationPct', (v) => `${v.toFixed(2)}%`));
 add('execution', 'Fee tier', 'fees', ['fees'], (c) => tri(c.feeRate, (v) => v <= 0.001, (v) => v > 0.002, 'feeRate'), { constant: true }); // fee rate is a policy constant within one policy version
 
+assertRegistryPolicyInvariants(W);
 export const WORKERS: readonly WorkerDef[] = Object.freeze(W);
-export const DOMAINS: Domain[] = ['trend', 'momentum', 'volatility', 'flow', 'liquidity', 'structure', 'regime', 'news', 'onchain', 'risk', 'execution'];
-export const REQUIRED_DOMAINS: Domain[] = ['trend', 'momentum', 'liquidity', 'risk', 'execution', 'regime'];
+export const DOMAINS: readonly Domain[] = Object.freeze(['trend', 'momentum', 'volatility', 'flow', 'liquidity', 'structure', 'regime', 'news', 'onchain', 'risk', 'execution']);
+export const REQUIRED_DOMAINS: readonly Domain[] = Object.freeze(['trend', 'momentum', 'liquidity', 'risk', 'execution', 'regime']);
 seq = {};

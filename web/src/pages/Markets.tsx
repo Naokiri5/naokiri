@@ -1,29 +1,47 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { createChart, CandlestickSeries, HistogramSeries, LineSeries, type IChartApi, type UTCTimestamp } from 'lightweight-charts';
+import { CandleChart } from '../components/CandleChart';
 import { hierarchy, pack } from 'd3-hierarchy';
 import { api, fmt, useApi } from '../api';
+import { chartIntervalMs, latestClosedEma, readConfirmedPivots, readMarketCandles, readMarketEma, type MarketCandle, type MarketEma } from '../marketEma';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Modal, Page, Tabs, useSort } from '../ui';
 import { DecisionView, IndicatorGrid } from './Intel';
+import { RESEARCH_TIMEFRAMES, type ResearchTimeframe } from '../workspacePreferences';
 
 export function Terminal() {
-  const { symbol = 'BTCUSDT' } = useParams(); const [iv, setIv] = useState<'15m' | '1h' | '4h'>('1h'); const nav = useNavigate();
-  const { data, error } = useApi(`/api/instrument/${symbol}?interval=${iv}`, { topics: ['scan'], every: 15_000 });
+  const { symbol = 'BTCUSDT' } = useParams(); const [iv, setIv] = useState<ResearchTimeframe>('1h'); const nav = useNavigate();
+  const { data, error, loading, requestedAt } = useApi(`/api/instrument/${encodeURIComponent(symbol)}?interval=${iv}`,
+    { topics: ['scan'], every: 15_000, isolatePath: true });
   const watch = useApi('/api/markets', { every: 30_000 });
   const [ana, setAna] = useState<any>(null);
   const t = data?.ticker; const f = data?.features;
+  const candles = readMarketCandles(data?.candles);
+  const ema = error || !candles ? null : readMarketEma(data?.emaSeries, data?.instrument?.id, iv, candles);
+  const pivots = candles ? readConfirmedPivots(data?.chartIntelligence, ema, candles) : undefined;
+  const atrSlope = candles ? readChartAtrSlope(data?.chartIntelligence, ema, candles) : null;
+  const latestEma = candles ? latestClosedEma(ema, candles) : null;
+  // Older responders still expose the canonical latest feature snapshot. A supplied projection is authoritative for this chart.
+  const legacyEma = !error && data && !Object.hasOwn(data, 'emaSeries') ? f : null;
+  const ema200 = latestEma && f?.t === latestEma.t ? f.ema200 : legacyEma?.ema200;
+  const chartLoading = !data && !error && (loading || requestedAt === null);
   // The API answers 404 (unknown symbol) / 503 (data not loaded) with a reason; with nothing loaded yet, show it as the banner.
   const gone: string | null = data?.unavailable ? data.reason : !data && error ? error : null;
-  return <Page title={`Market Terminal · ${data?.instrument?.base ?? symbol}`} sub={data?.instrument ? `${data.instrument.symbol} · Binance spot (public market data) · cross-venue checks: ${Object.keys(data.cross).join(', ') || 'none'}` : ''}
+  return <Page title={`Market Terminal · ${data?.instrument?.base ?? symbol}`} sub={data?.instrument ? `${data.instrument.symbol} · Binance spot (public market data) · cross-venue checks: ${Object.keys(data.cross ?? {}).join(', ') || 'none'}` : ''}
     right={<><Freshness at={t?.receivedAt} label="quote" /><Action className="primary" label="Run full analysis" disabled={!!gone} run={async () => setAna(await api('/api/analyze', { body: { symbol } }))} /></>}>
     <ErrorLine e={gone ? null : error} />
     {gone ? <div className="banner info">No data for {symbol}: {gone}</div> :
-    <div className="grid" style={{ gridTemplateColumns: 'minmax(0,1fr) 300px' }}>
+    <div className="grid terminal-layout">
       <div className="col" style={{ gap: 14 }}>
         <Card title={<span className="row"><span className="mono" style={{ fontSize: 18 }}>{fmt.px(t?.last)}</span><Chg v={t?.changePct} /><span className="hint">H {fmt.px(t?.high)} · L {fmt.px(t?.low)} · Vol {fmt.big(t?.quoteVolume)}</span></span>}
-          right={<>{(['15m', '1h', '4h'] as const).map((x) => <button key={x} className={`sm ${x === iv ? 'primary' : ''}`} onClick={() => setIv(x)}>{x}</button>)}</>}>
-          {data?.candles?.length ? <CandleChart candles={data.candles} features={f} /> : <Empty>Loading candles…</Empty>}
-          <div className="hint" style={{ marginTop: 6 }}>Last candle may be forming (not yet closed); strategies evaluate closed candles only. Lines: EMA20 (blue), EMA50 (violet).</div>
+          right={<div className="row" role="group" aria-label="Chart timeframe">{RESEARCH_TIMEFRAMES.map((x) => <button type="button" key={x} aria-pressed={x === iv} className={`sm ${x === iv ? 'primary' : ''}`} onClick={() => setIv(x)}>{x}</button>)}</div>}>
+          {candles?.length ? <CandleChart candles={candles} ema={ema} pivots={pivots} /> : <Empty>{chartLoading ? 'Loading candles…' : 'Market candles unavailable'}</Empty>}
+          {!!candles?.length && <div className="hint" style={{ marginTop: 6 }}>The most recent candle may still be forming. Strategies evaluate closed candles only.</div>}
+          {atrSlope && <div className="hint" role="group" aria-label="ATR-normalized slope" style={{ marginTop: 6 }}>
+            <strong>ATR-normalized slope ({atrSlope.formulaId} v{atrSlope.formulaVersion})</strong>
+            <div><span title={String(atrSlope.value)}>{fmt.num(atrSlope.value, 4)}</span> ATR per bar · {atrSlope.lookbackBars} closed bars · Research only</div>
+            <div>Close slope {fmt.num(atrSlope.slopePerBar, 4)} per bar · Wilder ATR14 {fmt.px(atrSlope.atr14)}</div>
+            <div>Input available <time dateTime={new Date(atrSlope.knownAt).toISOString()}>{fmt.time(atrSlope.knownAt)}</time></div>
+          </div>}
         </Card>
         <div className="grid g3">
           <Card title="Regime & safety"><div className="col"><div className="row"><Badge v={data?.regime?.regime ?? '…'} /><span className="hint">{data?.regime?.reasons?.join(' · ')}</span></div>
@@ -32,7 +50,7 @@ export function Terminal() {
             {data?.quality?.issues?.length > 0 && <div className="hint warn">{data.quality.issues.join('; ')}</div>}</div></Card>
           <Card title="Key features"><div className="kv mono" style={{ fontSize: 12 }}>
             <span>RSI14</span><span>{fmt.num(f?.rsi14, 1)}</span><span>ATR%</span><span>{fmt.num((f?.atrPct ?? NaN) * 100, 2)}%</span><span>ADX</span><span>{fmt.num(f?.adx14, 1)}</span>
-            <span>EMA20/50/200</span><span>{fmt.px(f?.ema20)} / {fmt.px(f?.ema50)} / {fmt.px(f?.ema200)}</span><span>Rel. volume</span><span>{fmt.num(f?.relVol20, 2)}×</span><span>Taker buy</span><span>{fmt.num((f?.takerBuyRatio ?? NaN) * 100, 1)}%</span></div></Card>
+            <span>EMA20/50/200{ema?.state === 'STALE' && ' (historical)'}</span><span>{fmt.px(latestEma?.ema20 ?? legacyEma?.ema20)} / {fmt.px(latestEma?.ema50 ?? legacyEma?.ema50)} / {fmt.px(ema200)}</span><span>Rel. volume</span><span>{fmt.num(f?.relVol20, 2)}×</span><span>Taker buy</span><span>{fmt.num((f?.takerBuyRatio ?? NaN) * 100, 1)}%</span></div></Card>
           <Card title="Cross-venue prices"><div className="kv mono" style={{ fontSize: 12 }}><span>binance</span><span>{fmt.px(t?.last)}</span>{Object.entries(data?.cross ?? {}).map(([v, q]: any) => <><span key={v}>{v}</span><span key={v + 'p'}>{fmt.px(q.price)} <span className="faint">{t ? fmt.pct((q.price / t.last - 1) * 100, 3) : ''}</span></span></>)}</div>
             {data?.impact && <div className="hint" style={{ marginTop: 8 }}>$10k market buy: spread {fmt.num(data.impact.spreadBps, 2)}bps, impact {fmt.num(data.impact.impactBps, 2)}bps, depth ±1% {fmt.usd(data.impact.depth1pct, 0)}</div>}</Card>
         </div>
@@ -57,29 +75,35 @@ export function Terminal() {
     {ana && <Modal title="Full pipeline analysis" onClose={() => setAna(null)}>{ana.decision ? <DecisionView report={ana} /> : <div className="banner info">{ana.reason}</div>}</Modal>}
   </Page>;
 }
-function CandleChart({ candles, features }: { candles: any[]; features: any }) {
-  const ref = useRef<HTMLDivElement>(null); const chart = useRef<IChartApi | null>(null); const series = useRef<any>({});
-  useEffect(() => {
-    if (!ref.current) return;
-    const css = getComputedStyle(document.documentElement);
-    const c = createChart(ref.current, { autoSize: true, layout: { background: { color: 'transparent' }, textColor: css.getPropertyValue('--muted').trim(), fontFamily: 'IBM Plex Mono' }, grid: { vertLines: { color: css.getPropertyValue('--line').trim() }, horzLines: { color: css.getPropertyValue('--line').trim() } }, timeScale: { timeVisible: true }, rightPriceScale: { borderVisible: false } });
-    series.current.c = c.addSeries(CandlestickSeries, { upColor: '#22c38e', downColor: '#f0505a', borderVisible: false, wickUpColor: '#22c38e', wickDownColor: '#f0505a' });
-    series.current.v = c.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, color: 'rgba(139,150,168,.35)' });
-    c.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-    series.current.e20 = c.addSeries(LineSeries, { color: '#4f8cff', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
-    series.current.e50 = c.addSeries(LineSeries, { color: '#a78bfa', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
-    chart.current = c; return () => { c.remove(); chart.current = null; };
-  }, []);
-  useEffect(() => {
-    const s = series.current; if (!s.c) return;
-    const t = (x: any) => Math.floor(x.t / 1000) as UTCTimestamp;
-    s.c.setData(candles.map((x) => ({ time: t(x), open: x.o, high: x.h, low: x.l, close: x.c })));
-    s.v.setData(candles.map((x) => ({ time: t(x), value: x.v, color: x.c >= x.o ? 'rgba(34,195,142,.35)' : 'rgba(240,80,90,.35)' })));
-    const ema = (p: number) => { const k = 2 / (p + 1); let e: number | null = null; return candles.map((x, i) => { e = e == null ? x.c : x.c * k + e * (1 - k); return { time: t(x), value: e, i }; }).filter((x) => x.i >= p).map(({ time, value }) => ({ time, value })); };
-    s.e20.setData(ema(20)); s.e50.setData(ema(50));
-  }, [candles, features]);
-  return <div ref={ref} className="chart" role="img" aria-label="Candlestick price chart" />;
+
+type ChartAtrSlope = {
+  formulaId: 'F18'; formulaVersion: '1'; unit: 'ATR_PER_BAR'; lookbackBars: 20;
+  windowStart: number; t: number; knownAt: number; slopePerBar: number; atr14: number; value: number;
+};
+
+function readChartAtrSlope(raw: unknown, ema: MarketEma | null, candles: readonly MarketCandle[]): ChartAtrSlope | null {
+  if (!raw || typeof raw !== 'object' || ema?.state !== 'AVAILABLE') return null;
+  const { instrument, timeframe, asOf, status, atrSlope } = raw as Record<string, unknown>;
+  if (instrument !== ema.instrumentId || timeframe !== ema.interval || asOf !== ema.observedAt ||
+      (status !== 'VALID' && status !== 'INSUFFICIENT_DATA') || !atrSlope || typeof atrSlope !== 'object') return null;
+  const slope = atrSlope as Partial<ChartAtrSlope>;
+  if (slope.formulaId !== 'F18' || slope.formulaVersion !== '1' || slope.unit !== 'ATR_PER_BAR' || slope.lookbackBars !== 20 ||
+      typeof slope.knownAt !== 'number' || !Number.isSafeInteger(slope.knownAt) || slope.knownAt > ema.observedAt ||
+      typeof slope.atr14 !== 'number' || !Number.isFinite(slope.atr14) || slope.atr14 <= 0 ||
+      !Number.isFinite(slope.value) || !Number.isFinite(slope.slopePerBar)) return null;
+  const duration = chartIntervalMs[ema.interval];
+  const window = candles.filter((candle) => !candle.forming).slice(-slope.lookbackBars);
+  if (window.length !== slope.lookbackBars) return null;
+  const first = window[0].t, last = window[window.length - 1].t;
+  if (first !== slope.windowStart || slope.t !== last || slope.knownAt < last + duration) return null;
+  const receipts = new Map(ema.points.map(({ t, knownAt }) => [t, knownAt]));
+  const latest = slope.knownAt;
+  return window.every(({ t }, index) => {
+    const receipt = receipts.get(t);
+    return t === first + index * duration && receipt != null && receipt <= latest;
+  }) ? slope as ChartAtrSlope : null;
 }
+
 function Book({ book }: { book: any }) {
   const max = Math.max(...[...book.bids, ...book.asks].map((x: any) => x[0] * x[1]));
   const row = (x: any, side: 'b' | 'a') => <tr key={side + x[0]}><td className={`num ${side === 'b' ? 'up' : 'down'}`} style={{ background: `linear-gradient(to left, ${side === 'b' ? 'rgba(34,195,142,.12)' : 'rgba(240,80,90,.12)'} ${(x[0] * x[1] / max) * 100}%, transparent 0)` }}>{fmt.px(x[0])}</td><td className="num">{fmt.num(x[1], 4)}</td></tr>;
@@ -122,7 +146,7 @@ export function Whales() {
     {tab === 'CEX large prints' && <div className="grid g-2-1"><Card flush title={`${w.data?.prints.length ?? 0} prints (6h window)`}><div className="tablewrap"><table><thead><tr><th>When</th><th>Pair</th><th>Side</th><th className="num">Price</th><th className="num">Notional</th></tr></thead><tbody>{(w.data?.prints ?? []).map((p: any, i: number) => <tr key={i}><td className="faint">{fmt.ago(p.ts)}</td><td><Link to={`/terminal/${p.symbol}`}>{p.symbol}</Link></td><td><Badge v={p.side} /></td><td className="num">{fmt.px(p.price)}</td><td className="num">{fmt.usd(p.notional, 0)}</td></tr>)}</tbody></table>{!w.data?.prints.length && <Empty>No prints above threshold yet.</Empty>}</div></Card>
       <Card title="Thresholds" flush><table><tbody>{(w.data?.thresholds ?? []).map((t: any) => <tr key={t.symbol}><td>{t.symbol}</td><td className="num">{fmt.usd(t.threshold, 0)}</td></tr>)}</tbody></table></Card></div>}
     {tab === 'DEX launches' && <Card flush title="Latest DEX token profiles" right={<Freshness at={d.data?.asOf} />}><div className="banner info" style={{ margin: 12 }}>{d.data?.note}</div><div className="tablewrap"><table><thead><tr><th>Token</th><th>Chain / DEX</th><th className="num">Liquidity</th><th className="num">Vol 24h</th><th className="num">24h</th><th className="num">Buys/Sells</th><th>Safety</th></tr></thead>
-      <tbody>{(d.data?.pairs ?? []).map((p: any) => <tr key={p.pairAddress} className="click" onClick={() => setSel(p)}><td><b>{p.baseSymbol}</b> <span className="faint">{p.baseName}</span></td><td>{p.chainId} · {p.dexId}</td><td className="num">{fmt.usd(p.liquidityUsd, 0)}</td><td className="num">{fmt.big(p.volume24h)}</td><td className="num"><Chg v={p.change24h} /></td><td className="num">{p.buys24h}/{p.sells24h}</td><td><Badge v={p.safety.status} /></td></tr>)}</tbody></table>{!d.data?.pairs?.length && <Empty>Loading DEX listings…</Empty>}</div></Card>}
+      <tbody>{(d.data?.pairs ?? []).map((p: any) => <tr key={p.pairAddress} className="click" onClick={() => setSel(p)}><td><b>{p.baseSymbol}</b> <span className="faint">{p.baseName}</span></td><td>{p.chainId} · {p.dexId}</td><td className="num">{fmt.usd(p.liquidityUsd, 0)}</td><td className="num">{fmt.big(p.volume24h)}</td><td className="num"><Chg v={p.change24h} /></td><td className="num">{fmt.num(p.buys24h, 0)}/{fmt.num(p.sells24h, 0)}</td><td><Badge v={p.safety.status} /></td></tr>)}</tbody></table>{!d.data?.pairs?.length && <Empty>Loading DEX listings…</Empty>}</div></Card>}
     {tab === 'Copy trading' && <Card title="Copy trading (Part 4.4)"><div className="col"><Badge v="PENDING_CREDENTIALS" /><p className="muted">Copy trading mirrors identified wallets. It needs an on-chain indexer (EVM/Solana RPC + explorer API) to discover, rank and validate whale wallets. No wallet data is simulated. When configured, copied trades will still pass the full QCI → decision → risk pipeline and never bypass your limits.</p><Link to="/connections">Configure providers in the Connections Hub →</Link></div></Card>}
     {sel && <Modal title={`${sel.baseSymbol} · ${sel.chainId}`} onClose={() => setSel(null)}><div className="col"><div className="row"><Badge v={sel.safety.status} /><span className="muted">Automation-eligible: no</span><a href={sel.url} target="_blank" rel="noreferrer noopener">DEX Screener ↗</a></div><table><tbody>{sel.safety.checks.map((c: any) => <tr key={c.name}><td>{c.name}</td><td><Badge v={c.result} /></td><td className="muted">{c.detail}</td></tr>)}</tbody></table><div className="hint">Token names and descriptions are untrusted external content.</div></div></Modal>}
   </Page>;

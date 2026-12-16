@@ -1,20 +1,24 @@
-import { all, get, run } from '../db/db.js';
+import { all, get, run, tx } from '../db/db.js';
 import { sha256, now } from './util.js';
+import { auditRecord } from './auditRecord.js';
+
+export { auditRecord } from './auditRecord.js';
 
 /** Append-only, hash-chained audit log (tamper-evident; Part 24.8 / 29.8). */
-export function audit(actor: string, action: string, detail?: unknown) {
-  const prev = get<{ hash: string }>('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1');
-  const ts = now();
-  const d = detail === undefined ? null : JSON.stringify(detail);
-  const hash = sha256(`${prev?.hash ?? 'GENESIS'}|${ts}|${actor}|${action}|${d ?? ''}`);
-  run('INSERT INTO audit_log(ts, actor, action, detail, prev_hash, hash) VALUES (?,?,?,?,?,?)', ts, actor, action, d, prev?.hash ?? null, hash);
+export function audit(actor: string, action: string, detail?: unknown, ts?: number) {
+  tx(() => {
+    const prev = get<{ hash: string }>('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1');
+    const row = auditRecord(prev?.hash ?? null, ts ?? now(), actor, action, detail);
+    run('INSERT INTO audit_log(ts, actor, action, detail, prev_hash, hash) VALUES (?,?,?,?,?,?)',
+      row.ts, row.actor, row.action, row.detail, row.prev_hash, row.hash);
+  });
 }
-/** Verifies the hash chain. `rows` lets a backup check verify a snapshot's rows without touching the live database. */
+/** Verifies both stored predecessor links and recomputed hashes (legacy hash format preserved). `rows` lets a backup check verify a snapshot's rows without touching the live database. */
 export function verifyAuditChain(rows: any[] = all<any>('SELECT * FROM audit_log ORDER BY id')) {
   let prev = 'GENESIS';
   for (const r of rows) {
     const h = sha256(`${prev}|${r.ts}|${r.actor}|${r.action}|${r.detail ?? ''}`);
-    if (h !== r.hash) return { ok: false, brokenAt: r.id, entries: rows.length };
+    if (r.prev_hash !== (prev === 'GENESIS' ? null : prev) || h !== r.hash) return { ok: false, brokenAt: r.id, entries: rows.length };
     prev = r.hash;
   }
   return { ok: true, entries: rows.length };

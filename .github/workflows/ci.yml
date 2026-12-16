@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  TZ: UTC
+  MIA_OFFLINE: "1"
+  MIA_AUTH_MODE: passphrase
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,14 +18,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # For PR events github.sha is GitHub's tested merge commit, not just the source head.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact tested commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo "Tested commit: $EXPECTED_SHA"
+      - name: Scan tested Git history for credentials
+        shell: bash
+        run: |
+          test "$(git rev-parse --is-shallow-repository)" = false
+          scan_dir="$(mktemp -d "$RUNNER_TEMP/mia-gitleaks.XXXXXXXX")"
+          trap 'rm -rf "$scan_dir"' EXIT
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 2 --max-time 60 \
+            'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz' \
+            --output "$scan_dir/gitleaks.tar.gz"
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
+            "$scan_dir/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$scan_dir/gitleaks.tar.gz" -C "$scan_dir" gitleaks
+          "$scan_dir/gitleaks" git --redact=100 --no-banner --no-color --log-opts=HEAD .
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
+      - name: Enforce Vercel-only infrastructure policy
+        run: |
+          npm run verify:infrastructure
       - name: Secret scan
         run: node scripts/secret-scan.mjs
+      - run: npm ci
       - name: Dependency audit (fail on high/critical)
         run: npm audit --audit-level=high
       - name: Typecheck
@@ -30,21 +61,85 @@ jobs:
         run: npm run build
       - name: Unit & integration tests (offline, deterministic)
         run: npm run qa -w server
+      # Same local and CI P0 verification entrypoint, not a release certificate.
+      - name: P0/QIF reliability and synthetic latency (three shuffled runs)
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash scripts/verify-brainos-phases.sh --p0-only
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: p0-offline-verification-evidence
+          path: ${{ runner.temp }}/mia-brainos-verify.*/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Web unit tests (status ribbon model)
         run: npm test -w web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: unit-test-results
           path: data/qa/test-results.json
+  postgres-rehearsal:
+    name: PostgreSQL 16 distributed fencing (synthetic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mia_ci
+          POSTGRES_PASSWORD: mia_ci_local_only
+          POSTGRES_DB: mia_rehearsal_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U mia_ci -d mia_rehearsal_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Test actual independent connections at exact commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          MIA_TEST_POSTGRES_URL: postgresql://mia_ci:mia_ci_local_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/mia_rehearsal_ci
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          npm run test:pg16
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: postgres16-rehearsal-evidence
+          path: ${{ runner.temp }}/mia-pg16-verify.*/logs/
+          if-no-files-found: ignore
+          retention-days: 7
   e2e:
     name: Browser end-to-end (Playwright)
     runs-on: ubuntu-latest
     needs: checks
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # For PR events github.sha is GitHub's tested merge commit, not just the source head.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact tested commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo "Tested commit: $EXPECTED_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -53,8 +148,57 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Build UI and run browser suite
         run: npm run test:e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: playwright-failures
           path: test-results/
+  engineering-evidence:
+    name: Exact-revision offline and PostgreSQL evidence
+    runs-on: ubuntu-latest
+    needs: [checks, postgres-rehearsal]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact tested commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: p0-offline-verification-evidence
+          path: ${{ runner.temp }}/mia-join/p0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: postgres16-rehearsal-evidence
+          path: ${{ runner.temp }}/mia-join/pg16
+      - name: Verify both evidence bundles at the same revision
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          p0_dir="$RUNNER_TEMP/mia-join/p0"
+          pg_dir="$RUNNER_TEMP/mia-join/pg16"
+          # Upload paths currently contain one logs directory per job. The
+          # downloaded layout must resolve to exactly one manifest per bundle.
+          mapfile -t p0_manifest < <(find "$p0_dir" -type f -name p0-manifest.json)
+          mapfile -t pg_manifest < <(find "$pg_dir" -type f -name pg16-manifest.json)
+          test "${#p0_manifest[@]}" -eq 1
+          test "${#pg_manifest[@]}" -eq 1
+          # --silent keeps the report file pure JSON.
+          npm run --silent verify:engineering-evidence -- "$(dirname "${p0_manifest[0]}")" "$(dirname "${pg_manifest[0]}")" "$EXPECTED_SHA" > "$RUNNER_TEMP/mia-join/engineering-evidence.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: engineering-evidence
+          path: ${{ runner.temp }}/mia-join/engineering-evidence.json
+          if-no-files-found: error
+          retention-days: 7

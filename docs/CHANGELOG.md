@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased: landing and dashboard design pass, BrainOS engine explanation (builds on the Codex BrainOS performance tip)
+- Free research mode: a Vercel Schedule runs a bounded FAST and DEEP research pass every 15 minutes (`server/src/research/`,
+  `web/api/research-tick.ts`), stores it in a Neon `mia_research` schema, and the identity-only dashboard reads the latest
+  snapshot from `/api/research/latest` for the signed-in owner. Research only, no trading authority; the full-engine
+  serverless refusal is unchanged. To make this importable on Vercel, `providers/http.ts` reads `runtimeFlags` instead of
+  `config` and the pure FLIN preparation moved to `market/flinPreparation.ts` (re-exported by `flinQueue.ts`).
+- Landing page: the "Intelligence network" ring is replaced with a three.js BrainOS core (`web/src/components/BrainCore.tsx`,
+  `brainCoreScene.ts`). It loads lazily when scrolled near, renders only while visible, uses the FAST pink and DEEP blue
+  tokens, highlights the selected engine, and shows one still frame under reduced motion. It is an illustration, not
+  live telemetry, and the section says so.
+- Landing copy and type: concrete hero lede, no sparkle eyebrow, glow, orbit or radial washes; headings at weight 600;
+  FAST/DEEP use the text-safe `--mia-fast-ink` / `--mia-deep-ink` tokens; one easing curve.
+- Dashboard: uppercase tracked labels are sentence case, 800 weights are 600, and the session card and sign-in screens
+  are flat surfaces. The identity-only workspace shows a "BrainOS engine not connected" panel that explains why data is
+  unavailable and what the owner can do; the status ribbon details say the same. No API call or trading action was added.
+- Asset search shows "Asset search is unavailable right now" when the search request fails instead of an empty list.
+- Trading History no longer rebuilds its request URL from `Date.now()` on every render; the period is anchored when it is
+  chosen. Before, an open History page issued well over a hundred `/api/history` requests a second.
+- Release Gates shows the first 280 characters of long gate evidence with a toggle for the rest (G01 lists thousands of
+  test names). The display toggle's off state now reads as off.
+- `server/test/brainos-parity.test.ts` freezes output digests for FeatureEngine, FAST trade bars and research
+  bootstrap, so the Codex performance change (d9362e3) is checked for identical output in CI, not only by a manual script.
+
 ## Unreleased: engine lease hardening (builds on the Phase 1 engine lease in bot/bot.ts and ops/)
 - The lanes re-check the lease synchronously with the existing holdEngine() right before writing after awaited network
   calls: the position monitor and approval expiry in the ticker lane, OMS writes from onDecision in the scan lane, and

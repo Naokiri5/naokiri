@@ -62,9 +62,15 @@ describe('indicators: flat and NaN input', () => {
     expect(Number.isFinite(e.last!.adx14)).toBe(true);
   });
   it('a NaN close does not poison the moving averages', () => {
-    const cs = synthCandles(250); cs[120] = { ...cs[120], c: NaN, h: NaN, l: NaN };
-    const e = new FeatureEngine(); e.ingest(cs);
-    expect(Number.isFinite(e.last!.ema20)).toBe(true); expect(Number.isFinite(e.last!.ema200)).toBe(true);
+    const cs = synthCandles(250); const malformed = [...cs];
+    malformed[120] = { ...cs[120], c: NaN, h: NaN, l: NaN };
+    const e = new FeatureEngine();
+    expect(e.ingest(malformed)).toBe(120); expect(e.lastT).toBe(cs[119].t);
+    expect(Number.isFinite(e.last!.ema20)).toBe(true);
+    expect(e.ingest(cs.slice(120))).toBe(130);
+    expect(Number.isFinite(e.last!.ema200)).toBe(true);
+    const reference = new FeatureEngine(); reference.ingest(cs);
+    expect(e.last).toEqual(reference.last);
   });
 });
 

@@ -1,36 +1,164 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, useApi } from '../api';
-import { Badge, Card, Page } from '../ui';
+import { SectionIndex } from '../components/SectionIndex';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, fmt, useApi } from '../api';
+import { Icon } from '../brand';
+import { Card, ErrorLine, Page } from '../ui';
+import joeImage from '../assets/trader-joe.webp';
+import type { ShellState } from '../StatusRibbon';
+import { usePaperSessionObservation } from '../paperSessionObservation';
+import { JOE_MESSAGE_LIMIT, readJoeHistory, readJoeReply } from '../components/trader-joe/chatHistory';
+import { TraderJoeStudio } from '../components/trader-joe/TraderJoeStudio';
+import './Joe.css';
 
-function Chat({ context, compact }: { context?: string; compact?: boolean }) {
-  const { data, reload } = useApi('/api/joe'); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false); const [local, setLocal] = useState<any[]>([]);
-  const end = useRef<HTMLDivElement>(null);
-  const hist = [...(data?.history ?? []), ...local];
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [hist.length]);
-  const send = async (text: string) => {
-    if (!text.trim()) return; setBusy(true); setMsg(''); setLocal([{ role: 'user', content: text, id: 'u' }]);
-    try { await api('/api/joe', { body: { message: context && context !== '/' ? `[viewing ${context}] ${text}` : text } }); } catch (e: any) { setLocal((l) => [...l, { role: 'assistant', content: `Error: ${e.message}`, id: 'e' }]); }
-    setBusy(false); setLocal([]); reload();
-  };
-  return <div className="col" style={{ height: '100%', gap: 10 }}>
-    <div className="chat" style={{ flex: 1, overflowY: 'auto', padding: compact ? 10 : 0, minHeight: 0 }}>
-      {!hist.length && <div className="muted">Ask about markets, a symbol, your paper portfolio, or risk. Try “brief”, “analyze SOL”, “why was ETH rejected?”.</div>}
-      {hist.map((m: any, i: number) => <div key={m.id ?? i} className={`msg ${m.role}`}>{m.content}</div>)}
-      {busy && <div className="msg assistant muted">Trader Joe is checking live data…</div>}<div ref={end} />
+const prompts = [
+  { label: 'FAST paper readiness', command: 'session FAST PAPER' },
+  { label: 'DEEP paper readiness', command: 'session DEEP PAPER' },
+  { label: 'Market briefing', command: 'brief' },
+  { label: 'Paper portfolio', command: 'portfolio' },
+];
+
+function JoeAvatar({ thinking = false }: { thinking?: boolean }) {
+  return <span className="mia-joe-avatar" data-thinking={thinking} aria-hidden="true"><img src={joeImage} alt="" width="800" height="800" /></span>;
+}
+
+type ChatActivity = 'idle' | 'composing' | 'waiting';
+type DirectReply = { question: string; answer: string; receivedAt: number };
+
+function Chat({ context, compact = false, onActivity }: { context?: string; compact?: boolean; onActivity?: (activity: ChatActivity) => void }) {
+  const { data, error, reload, requestedAt, loading } = useApi<unknown>('/api/joe', { nonOverlapping: true });
+  const [message, setMessage] = useState('');
+  const [pending, setPending] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [tools, setTools] = useState<string[]>([]);
+  const [lastConfirmed, setLastConfirmed] = useState<ReturnType<typeof readJoeHistory>>(null);
+  const [directReply, setDirectReply] = useState<DirectReply | null>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const inFlight = useRef<AbortController | null>(null);
+  const parsed = useMemo(() => readJoeHistory(data), [data]);
+  const confirmed = error === null ? parsed : null;
+  const conversation = confirmed ?? lastConfirmed;
+  const history = conversation?.history ?? [];
+  const historyError = error !== null || (requestedAt !== null && !parsed);
+  const latestReply = directReply && (!confirmed || requestedAt === null || requestedAt < directReply.receivedAt) ? directReply : null;
+  const empty = !!confirmed && !history.length && !pending && !latestReply;
+  const latest = history.at(-1)?.id;
+  const contextPrefix = conversation?.llm && context ? '[viewing ' + context.slice(0, 160) + '] ' : '';
+  const mode = confirmed ? (confirmed.llm ? 'Conversation mode' : 'Command mode') : historyError ? 'Mode unverified' : 'Connecting…';
+
+  useEffect(() => {
+    if (!confirmed || requestedAt === null) return;
+    setLastConfirmed(confirmed);
+    // Only a validated history request sent after the POST can replace its direct response.
+    setDirectReply((reply) => reply && requestedAt >= reply.receivedAt ? null : reply);
+  }, [confirmed, requestedAt]);
+  useEffect(() => () => { inFlight.current?.abort(); }, []);
+
+  useEffect(() => {
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [latest, latestReply, pending]);
+  const activity: ChatActivity = pending ? 'waiting' : message.trim() ? 'composing' : 'idle';
+  useEffect(() => { onActivity?.(activity); }, [activity, onActivity]);
+
+  async function send(text: string) {
+    const question = text.trim();
+    if (!question || inFlight.current) return;
+    if (contextPrefix.length + question.length > JOE_MESSAGE_LIMIT) {
+      setSendError('Shorten your message before sending.');
+      return;
+    }
+    const request = new AbortController();
+    inFlight.current = request;
+    setPending(question);
+    setSendError(null);
+    try {
+      const response = readJoeReply(await api<unknown>('/api/joe', { body: { message: contextPrefix + question }, signal: request.signal }));
+      setMessage('');
+      setTools(response?.toolsUsed ?? []);
+      if (response) setDirectReply({ question, answer: response.reply, receivedAt: performance.now() });
+      else setSendError('Joe’s reply could not be read. Refresh the conversation for the recorded response.');
+      void reload();
+    } catch (cause) {
+      if (request.signal.aborted) return;
+      setMessage(question);
+      setSendError(cause instanceof Error ? cause.message : 'Message could not be sent.');
+    } finally {
+      inFlight.current = null;
+      if (!request.signal.aborted) setPending(null);
+    }
+  }
+
+  return <div className={'mia-chat' + (compact ? ' mia-chat-compact' : '')}>
+    <div className="mia-chat-header">
+      {compact
+        ? <><JoeAvatar thinking={!!pending} /><div><strong>Trader Joe</strong><div className="hint">{mode}</div></div></>
+        : <><h2>Conversation</h2><span className="mia-chat-mode">{mode}</span></>}
+      {context && <span className="hint mia-chat-context">{context}</span>}
     </div>
-    <form className="row" style={{ padding: compact ? 10 : 0 }} onSubmit={(e) => { e.preventDefault(); send(msg); }}>
-      <input value={msg} onChange={(e) => setMsg(e.target.value)} placeholder="Message Trader Joe…" style={{ flex: 1 }} disabled={busy} aria-label="Message" />
-      <button className="primary" disabled={busy || !msg.trim()}>Send</button>
-    </form>
-    {!compact && <div className="row">{['brief', 'opportunities', 'portfolio', 'risk', 'news', 'analyze BTC', 'pause'].map((c) => <button key={c} className="sm" onClick={() => send(c)} disabled={busy}>{c}</button>)}</div>}
+    <div className="chat mia-chat-transcript" role="log" aria-label="Trader Joe conversation" data-empty={empty} tabIndex={0} ref={transcript}>
+      {empty && <div className="mia-chat-empty">
+        <p>{confirmed.llm ? 'Ask about a recorded decision or your paper account.' : 'Choose a suggested command or enter your own below.'}</p>
+      </div>}
+      {history.map((item) => <div key={item.id} className={'msg ' + item.role}>
+        <span className="mia-chat-author">{item.role === 'assistant' ? 'Joe' : 'You'} <time dateTime={new Date(item.ts).toISOString()} title={fmt.time(item.ts)}>{new Date(item.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></span>
+        {item.content}
+      </div>)}
+      {latestReply && <>
+        <div className="msg user"><span className="mia-chat-author">You</span>{latestReply.question}</div>
+        <div className="msg assistant"><span className="mia-chat-author">Joe · Latest reply</span>{latestReply.answer}</div>
+      </>}
+      {pending && <>
+        <div className="msg user"><span className="mia-chat-author">You</span>{pending}</div>
+        <div className="msg assistant muted" role="status">Waiting for Joe’s reply…</div>
+      </>}
+    </div>
+    {!!tools.length && !pending && <details className="mia-chat-sources"><summary>Tools used in the latest reply</summary><ul>{tools.map((tool) => <li key={tool}>{tool.replaceAll('_', ' ')}</li>)}</ul></details>}
+    <ErrorLine e={sendError} />
+    {historyError && <div className="mia-chat-history-recovery">
+      <ErrorLine e={lastConfirmed ? 'Conversation history could not be verified. Showing the last confirmed history.' : 'Conversation history could not be verified.'} />
+      <button type="button" className="sm" disabled={loading} onClick={() => void reload()}>Refresh conversation</button>
+    </div>}
+    <div className="mia-chat-composer">
+      <div className="mia-chat-prompts" role="group" aria-label="Suggested questions">
+        {(compact ? prompts.slice(0, 2) : prompts).map(({ label, command }) => <button key={label} type="button" className="sm" onClick={() => void send(command)} disabled={!!pending}>{label}</button>)}
+      </div>
+      <form className="mia-chat-form" onSubmit={(event) => { event.preventDefault(); void send(message); }}>
+        <input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Message Trader Joe…" disabled={!!pending}
+          maxLength={JOE_MESSAGE_LIMIT - contextPrefix.length} aria-label="Message" />
+        <button type="submit" className="primary" disabled={!!pending || !message.trim()}>Send</button>
+      </form>
+    </div>
   </div>;
 }
-export function JoePage() {
-  const { data } = useApi('/api/joe');
-  return <Page title="Trader Joe" sub="MIA's assistant. Reads live state through permission-safe tools; can analyze and pause new orders, but cannot trade, change limits or modes, or move funds." right={<Badge v={data?.llm ? `Claude · ${data.model}` : 'COMMAND MODE'} tone={data?.llm ? 'b-good' : 'b-neutral'} />}>
-    <Card><div style={{ height: 'calc(100vh - 300px)', minHeight: 360 }}><Chat /></div></Card>
+
+const joeSections = [{ id: 'joe-conversation', label: 'Conversation' }, { id: 'joe-studio', label: 'Studio' }] as const;
+
+export function JoePage({ shell, identityOnly = false }: { shell: ShellState; identityOnly?: boolean }) {
+  const [activity, setActivity] = useState<ChatActivity>('idle');
+  const observation = usePaperSessionObservation(!identityOnly);
+  return <Page title="Trader Joe">
+    <SectionIndex sections={joeSections} label="Trader Joe sections" />
+    <div className="mia-joe-layout mia-joe-workspace">
+      <Card id="joe-conversation" className="mia-joe-conversation" title={identityOnly ? 'Conversation' : undefined}>
+        {identityOnly ? <p className="muted" role="status">Conversation unavailable.</p> : <Chat onActivity={setActivity} />}
+      </Card>
+      <aside id="joe-studio" tabIndex={-1} aria-label="Trader Joe workspace context">
+        <TraderJoeStudio shell={shell} chat={activity} identityOnly={identityOnly} observation={observation} />
+      </aside>
+    </div>
   </Page>;
 }
+
 export function JoeDrawer({ context, onClose }: { context: string; onClose: () => void }) {
-  return <div className="drawer" role="dialog" aria-label="Trader Joe"><div className="row between" style={{ padding: '10px 12px', borderBottom: '1px solid var(--line)' }}><b>☺ Trader Joe</b><span className="hint">context: {context}</span><button className="ghost sm" onClick={onClose} aria-label="Close">✕</button></div><div style={{ flex: 1, minHeight: 0 }}><Chat context={context} compact /></div></div>;
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement;
+    close.current?.focus();
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); };
+  }, []);
+  return <div className="drawer mia-joe-drawer" role="dialog" aria-label="Trader Joe" onKeyDown={(event) => {
+    if (event.key === 'Escape') onClose();
+  }}>
+    <button ref={close} type="button" className="ghost mia-top-icon mia-drawer-close" onClick={onClose} aria-label="Close"><Icon name="close" size={18} /></button>
+    <Chat context={context} compact />
+  </div>;
 }

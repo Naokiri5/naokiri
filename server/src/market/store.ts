@@ -25,6 +25,8 @@ export interface DeepState {
 class MarketStore {
   instruments = new Map<string, Instrument>();
   tickers = new Map<string, TickerState>(); // by instrumentId
+  /** Conflicting normalized quotes at one source timestamp cannot be restored by replay of that timestamp. */
+  tickerConflicts = new Map<string, number>(); // instrumentId -> quarantined providerTs
   deep = new Map<string, DeepState>();
   universe: string[] = []; // instrumentIds in T2
   cg = new Map<string, CgMarket>(); // by symbol
@@ -37,7 +39,11 @@ class MarketStore {
   deepState(inst: Instrument): DeepState {
     let d = this.deep.get(inst.id);
     if (!d) {
-      d = { instrument: inst, engines: { '15m': new FeatureEngine(), '1h': new FeatureEngine(), '4h': new FeatureEngine() }, forming: {}, candleFetchedAt: {}, book: null, cross: {} };
+      d = { instrument: inst, engines: {
+        '15m': new FeatureEngine({ chartObservations: true }),
+        '1h': new FeatureEngine({ chartObservations: true }),
+        '4h': new FeatureEngine({ chartObservations: true }),
+      }, forming: {}, candleFetchedAt: {}, book: null, cross: {} };
       this.deep.set(inst.id, d);
     }
     return d;
@@ -52,12 +58,16 @@ class MarketStore {
     const t = this.tickers.get(id); const d = this.deep.get(id);
     const book = d?.book;
     if (book && book.bids.length && book.asks.length && (!t || book.ts > t.receivedAt)) {
-      const bid = book.bids[0][0], ask = book.asks[0][0];
-      return { price: (bid + ask) / 2, bid, ask, ts: book.ts };
+      const bid = book.bids[0]?.[0], ask = book.asks[0]?.[0];
+      // A crossed, zero or non-finite top of book is not a price. Ignore it rather than let it mark positions
+      // or move a stop; the ticker (with its own freshness checks downstream) or null is used instead.
+      if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && bid < ask && Number.isFinite(book.ts)) {
+        return { price: (bid + ask) / 2, bid, ask, ts: book.ts };
+      }
     }
     if (!t) return null;
     return { price: t.last, bid: t.bid, ask: t.ask, ts: t.receivedAt };
   }
-  reset() { this.instruments.clear(); this.tickers.clear(); this.deep.clear(); this.universe = []; this.cg.clear(); this.dex = []; this.fx = []; }
+  reset() { this.instruments.clear(); this.tickers.clear(); this.tickerConflicts.clear(); this.tickersFetchedAt = 0; this.deep.clear(); this.universe = []; this.cg.clear(); this.dex = []; this.fx = []; }
 }
 export const market = new MarketStore();
