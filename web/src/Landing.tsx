@@ -16,44 +16,25 @@ const navigation = [
 const highlights: { label: string; detail: string; icon: IconName; target: string; mode?: IntelligenceMode }[] = [
   { label: 'FAST Intelligence', detail: 'Market discovery', icon: 'bolt', target: 'engine', mode: 'fast' },
   { label: 'DEEP Intelligence', detail: 'Strategy research', icon: 'layers', target: 'engine', mode: 'deep' },
-  { label: 'Guardian', detail: 'Built-in risk controls', icon: 'shield', target: 'guardian' },
+  { label: 'Guardian', detail: 'Live execution remains locked', icon: 'shield', target: 'guardian' },
 ];
 
 function HeroArt({ mode, setMode }: { mode: IntelligenceMode; setMode: (mode: IntelligenceMode) => void }) {
   return <div className="atelier-hero-art" data-mode={mode} aria-label="MIA character and intelligence modes">
-    <svg className="atelier-orbit" viewBox="0 0 624 556" aria-hidden="true">
-      <g fill="none" stroke="currentColor">
-        <circle cx="325" cy="266" r="225" opacity=".42" strokeDasharray="1.4 4.8" />
-        <circle cx="325" cy="266" r="200" opacity=".28" />
-        <circle cx="325" cy="266" r="163" opacity=".19" />
-        <ellipse cx="325" cy="266" rx="259" ry="148" transform="rotate(-33 325 266)" opacity=".28" />
-        <ellipse cx="325" cy="266" rx="263" ry="143" transform="rotate(27 325 266)" opacity=".16" />
-        <path d="M325 20v492M61 266h528" opacity=".18" strokeDasharray="2 7" />
-        <path d="M325 32v17m0 434v17m-233-234h17m432 0h17M492 95l-9 9m-316 321-9 9M158 95l9 9m316 321 9 9" opacity=".65" />
-      </g>
-      <g fill="currentColor">
-        <circle cx="476" cy="99" r="3" /><circle cx="171" cy="382" r="2" /><circle cx="515" cy="360" r="3" />
-        <circle cx="248" cy="53" r="1.7" /><circle cx="65" cy="161" r="1.5" /><circle cx="142" cy="455" r="1.5" />
-        <circle cx="572" cy="127" r="1.5" /><circle cx="507" cy="491" r="1.4" />
-      </g>
-      <path d="M530 71l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6ZM112 351l1.6 4.4 4.4 1.6-4.4 1.6-1.6 4.4-1.6-4.4-4.4-1.6 4.4-1.6 1.6-4.4Z" fill="currentColor" />
-    </svg>
     <div className="atelier-hero-shadow" aria-hidden="true" />
     <div className="atelier-hero-companion">
       <img className="atelier-hero-mia" src={miaImage} alt="MIA, a hovering pearl and lavender robot with a luminous lime visor" width="1080" height="1080" fetchPriority="high" />
-      <span className="atelier-hero-signal" aria-hidden="true"><Icon name={mode === 'fast' ? 'spark' : 'network'} size={26} /></span>
     </div>
     <div className="atelier-hero-modes" role="group" aria-label="Preview intelligence modes">
-      <button type="button" className="atelier-holo holo-fast" aria-label="Preview FAST" aria-pressed={mode === 'fast'} onClick={() => setMode('fast')}>
+      <button type="button" className="atelier-holo holo-fast" aria-pressed={mode === 'fast'} onClick={() => setMode('fast')}>
         <span className="atelier-icon-tile"><Icon name="bolt" size={20} /></span>
         <span><strong>FAST</strong><small>Discovery radar</small></span>
       </button>
-      <button type="button" className="atelier-holo holo-deep" aria-label="Preview DEEP" aria-pressed={mode === 'deep'} onClick={() => setMode('deep')}>
+      <button type="button" className="atelier-holo holo-deep" aria-pressed={mode === 'deep'} onClick={() => setMode('deep')}>
         <span className="atelier-icon-tile"><Icon name="layers" size={20} /></span>
         <span><strong>DEEP</strong><small>Strategy architect</small></span>
       </button>
     </div>
-    <span className="atelier-art-caption"><span aria-hidden="true" />MIA / INTELLIGENCE COMPANION</span>
   </div>;
 }
 
@@ -70,6 +51,8 @@ export default function Landing({ memberAccess = false }: { memberAccess?: boole
     setMotionOff(!motionOff);
   };
   const menuButton = useRef<HTMLButtonElement>(null);
+  const systemReduced = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const reduceMotion = motionOff || systemReduced;
 
   useEffect(() => {
     if (!menu) return;
@@ -110,14 +93,13 @@ export default function Landing({ memberAccess = false }: { memberAccess?: boole
       <section className="atelier-masthead" aria-labelledby="atelier-hero-heading" data-mode={mode}>
         <div className="atelier-container atelier-hero">
           <div className="atelier-hero-copy">
-            <div className="atelier-eyebrow"><Icon name="spark" size={15} /> The Living Intelligence Atelier</div>
-            <h1 id="atelier-hero-heading"><span>One MIA.</span>{' '}<span>Two minds.</span>{' '}<em>Infinite possibilities.</em></h1>
-            <p>MIA discovers market opportunities, reconstructs strategies, evaluates risk, and coordinates authorized trading through one unified intelligence system.</p>
+            <h1 id="atelier-hero-heading"><span>Trading reimagined</span>{' '}<em>for the age of intelligence</em></h1>
+            <p>MIA watches crypto markets, tests strategy ideas on paper and records why every trade was taken or refused.
+              FAST looks for early signals. DEEP checks the structure behind them.</p>
             <div className="atelier-actions">
               <Link className="atelier-button atelier-button-primary" to="/autopilot">Enter MIA <Icon name="arrow-up-right" size={18} /></Link>
               <a className="atelier-button atelier-button-outline" href="#engine">Explore Intelligence <Icon name="arrow-down" size={16} /></a>
             </div>
-            <a className="atelier-hero-lock" href="#guardian"><Icon name="lock" size={14} /> Live execution remains locked</a>
           </div>
           <HeroArt mode={mode} setMode={setMode} />
         </div>
@@ -133,13 +115,13 @@ export default function Landing({ memberAccess = false }: { memberAccess?: boole
         </div>
       </section>
 
-      <AtelierStory mode={mode} setMode={setMode} />
+      <AtelierStory mode={mode} setMode={setMode} theme={theme} reduced={reduceMotion} />
     </main>
 
     <footer className="atelier-footer">
       <div className="atelier-container atelier-footer-row">
         <a href="#top" className="atelier-home" aria-label="MIA home"><MiaWordmark primary /></a>
-        <p>Discover Faster. Think Deeper. Execute with Discipline.</p>
+        <p>Discover faster. Think deeper. Execute with discipline.</p>
         <div className="atelier-footer-actions">
           {memberAccess && <Link to="/account">Member sign-in</Link>}
           <button type="button" className="atelier-button atelier-button-outline" aria-pressed={motionOff} onClick={toggleMotion}>Reduce motion</button>

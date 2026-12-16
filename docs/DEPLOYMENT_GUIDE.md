@@ -443,6 +443,46 @@ and `scripts/vercel-ignore-build.sh` (which `web/vercel.json` makes take precede
 `VERCEL_PROJECT_ID` is not `miaai`'s, production included. Nothing was deleted; reverting either setting restores
 the previous behavior. Deleting the two projects is irreversible and is left for explicit owner approval.
 
+### Free research mode (Vercel Hobby + Neon free)
+
+A research-only mode that makes the signed-in dashboard show real BrainOS evidence without the full engine. It does not
+change the hard runtime gate: `server/src/config.ts` still refuses serverless runtimes and every other `/api/*` path still
+answers from `web/api/runtime-gate.mjs`.
+
+- **What runs.** A Vercel Schedule (`brainos-research` in `web/vercel.json`, `*/15 * * * *`, GET `/api/research-tick`)
+  runs one bounded pass: the FAST research (DEX Screener profiles through `assessFastMemecoinResearch`) and the DEEP
+  research (Binance USD-M public candles for BTCUSDT through `reconstructDeepFuturesResearch`). Each lane has a 12 s limit;
+  a failed lane is stored as UNAVAILABLE with a fixed reason (`provider_unavailable`, `timeout`, `invalid_response`).
+  `fapi.binance.com` is blocked from some US regions, so DEEP can legitimately read "Provider unavailable"; choose a
+  non-US function region in Vercel if DEEP is wanted. FAST candidates are capped at 20 per snapshot.
+- **Where it is stored.** Table `mia_research.snapshots` in the Neon database named by `MIA_RESEARCH_DATABASE_URL`
+  (created idempotently by the tick). Rows older than 7 days are pruned each pass, always keeping the newest, so the 1 GB
+  free tier is not filled. Use a Neon connection string (host `*.neon.tech`); TLS `verify-full` is forced. The URL must
+  log in as the dedicated role `mia_research`; any other user (including `neondb_owner` or the wallet store's role) is
+  refused, so the internet-facing research function never holds owner rights over the identity schema. Create it once
+  as the owner, ideally in a separate Neon database: `CREATE ROLE mia_research LOGIN PASSWORD '...';
+  CREATE SCHEMA mia_research AUTHORIZATION mia_research;` and grant it nothing else.
+- **Who can read it.** `GET /api/research/latest` (rewritten to `/api/research-latest`) answers only a verified owner
+  session (the same session check as sign-in; never cached) and returns 401 otherwise, 503 when the store is unavailable.
+  The dashboard shows the capture time; a snapshot older than 45 minutes is labelled stale.
+- **Environment variables (Production scope only).** `CRON_SECRET` (random, at least 16 characters; Vercel sends it as
+  `Authorization: Bearer ...` to the schedule) and `MIA_RESEARCH_DATABASE_URL`. The tick does nothing unless
+  `VERCEL_ENV=production`, the bearer token matches (constant-time) and both values are valid.
+  `GET /api/research/latest` also refuses outside `VERCEL_ENV=production`, so a preview build never uses the credential.
+- **Authority.** Research only: `rolloutMode: RESEARCH_ONLY`, `tradingAuthority: false`. It places no order, opens no
+  paper session and never feeds the decision, risk or order paths; paper and live execution stay locked.
+- **Limits.** Hobby allows schedules as often as every 15 minutes, with a fixed 15-minute jitter window, so a run can
+  start up to 15 minutes after its slot. Path-target runs are not retried, and a run can occasionally be delivered twice
+  (a duplicate snapshot is harmless: the newest capture wins). That is why the dashboard reports the capture time and
+  labels a snapshot stale after 45 minutes. Neon free allows 1 GB of storage and 100 compute-hours per month per project.
+  Each pass wakes the database, which then stays up for about five minutes before it scales to zero, so expect it to be
+  awake about a third of the time: roughly 60 compute-hours a month at the minimum 0.25 CU size. Keep scale-to-zero on
+  and the compute size at its minimum.
+- **Why a path target.** Vercel recommends a private `function` target for new schedules. This mode uses a `path` target
+  with a constant-time `CRON_SECRET` check because the function target needs the beta `@vercel/schedules` package and a
+  `functions` trigger entry that cannot be verified offline. The tick does no provider or database work before the
+  secret matches. Moving to a function target is a reasonable follow-up once it can be tested on a preview.
+
 ### Preview-only ignored build helper
 
 `scripts/vercel-ignore-build.sh` is offline-tested and wired through `web/vercel.json`.

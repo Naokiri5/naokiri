@@ -3,6 +3,7 @@
   "version": "4.1.0",
   "private": true,
   "workspaces": [
+    "packages/contracts",
     "server",
     "web"
   ],
@@ -18,6 +19,7 @@
     "test:e2e": "npm run build -w web && playwright test -c e2e/playwright.config.ts",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
     "scan:secrets": "node scripts/secret-scan.mjs",
+    "scan:osv": "node scripts/osv-scan.mjs",
     "verify:infrastructure": "node --test scripts/check-infrastructure-policy.test.mjs scripts/vercel-ignore-build.test.mjs scripts/vercel-config.test.mjs scripts/secret-scan.test.mjs && node scripts/check-infrastructure-policy.mjs",
     "test:pg16": "bash scripts/verify-postgres16.sh",
     "verify:post-deploy": "node --import tsx server/src/qa/verify-post-deploy.ts",
@@ -26,6 +28,7 @@
     "report:bundle": "node scripts/bundle-report.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "^1.63.0",
     "concurrently": "^10.0.7"
   },

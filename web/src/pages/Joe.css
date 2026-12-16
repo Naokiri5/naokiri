@@ -63,6 +63,12 @@
   gap: 8px;
 }
 
+.mia-chat-history-recovery {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
 .mia-joe-conversation .mia-chat-composer {
   border-top: 1px solid var(--line);
   padding-top: 12px;
@@ -142,6 +148,44 @@
   height: 6px;
   border-radius: 50%;
   background: currentColor;
+}
+
+.mia-joe-scene-recovery,
+.mia-joe-protection {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
+.mia-joe-scene-recovery > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mia-joe-scene-recovery button,
+.mia-chat-history-recovery button {
+  min-height: 36px;
+}
+
+.mia-joe-scene-recovery p,
+.mia-joe-protection p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.mia-joe-protection {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.mia-joe-protection h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .mia-joe-workspace-links {

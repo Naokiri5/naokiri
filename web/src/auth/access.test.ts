@@ -1,12 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import { runtimeWorkspaceAccess, walletWorkspaceAccess } from '@mia/contracts/workspace-access';
 import {
-  CAPABILITIES, IDENTITY_ONLY_RUNTIME, afterLinkStillOwner, canAccess, loadEntryState, mayBeginLink, safeReturnPath,
+  CAPABILITIES, IDENTITY_ONLY_RUNTIME, afterLinkStillOwner, canAccess, hasRuntimeWorkspaceAccess, loadEntryState, mayBeginLink, safeReturnPath,
   type AuthState, type RuntimeReadiness,
 } from './access';
 
 const owner: AuthState = { kind: 'authenticated', ownerId: 'did:privy:owner12345', mfaVerified: false };
 const ownerMfa: AuthState = { ...owner, mfaVerified: true };
 const everythingCertified: RuntimeReadiness = { dashboardReadCertified: true, paperCertified: true, liveCertified: true, liveLocked: false };
+
+describe('hasRuntimeWorkspaceAccess', () => {
+  const runtime = { authenticated: true, workspaceAccess: runtimeWorkspaceAccess };
+
+  it('requires a valid runtime claim on a verified owner reply', () => {
+    expect(hasRuntimeWorkspaceAccess(runtime)).toBe(true);
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, authenticated: false })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ authenticated: true, workspaceAccess: walletWorkspaceAccess })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ authenticated: true })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, workspaceAccess: { ...runtimeWorkspaceAccess, liveExecution: 'UNLOCKED' } })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, workspaceAccess: { ...runtimeWorkspaceAccess, schemaVersion: 'future' } })).toBe(false);
+  });
+
+  it('keeps the identity workspace when legacy scope or hosted readiness are present', () => {
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, scope: 'wallet-only' })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, scope: 'unknown' })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, readiness: { dashboardData: 'unavailable', paperExecution: 'locked' } })).toBe(false);
+    expect(hasRuntimeWorkspaceAccess({ ...runtime, readiness: 'malformed' })).toBe(false);
+  });
+});
 
 describe('canAccess', () => {
   it('denies every capability before authentication', () => {

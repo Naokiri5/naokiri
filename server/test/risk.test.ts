@@ -219,6 +219,105 @@ describe('Risk gate (Part 17)', () => {
     expect(later.reasonCodes).not.toContain('ASSET_POST_EXIT_COOLDOWN');
     expect(later.reasonCodes).not.toContain('ENTRY_FREQUENCY_CAP');
   });
+  describe('entry-history throttles at the gate (shared contract)', () => {
+    const throttleCodes = /^(LOSS_STREAK|PENDING_ENTRY|DUPLICATE_REQUEST|INVALID_EXIT|ASSET_POST_EXIT|INVALID_ENTRY|ENTRY_FREQUENCY)/;
+    const throttles = (r: { reasonCodes: string[] }) => r.reasonCodes.filter(c => throttleCodes.test(c));
+    function closed(pid: string, inst: string, openedAt: number, closedAt: unknown, exitReason: string) {
+      run("INSERT INTO positions(id,account,instrument,market,direction,strategy,qty,entry_price,stop_price,initial_stop,targets,status,opened_at,closed_at,realized_pnl,fees,planned_risk,exit_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        pid, PAPER_ACCOUNT, inst, 'crypto', 'LONG', 'trend_pullback', 0, last, last * 0.97, last * 0.97, '{}', 'CLOSED', openedAt, closedAt, -1, 0, 10, exitReason);
+    }
+    const throttled = { ...DEFAULT_POLICY, postExitCooldownMs: 10000, stopLossCooldownMs: 30000, entryFrequencyWindowMs: 60000, maxEntriesPerWindow: 5 };
+    beforeEach(() => { updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10000); });
+
+    it.each(['0x10', 'abc', '12abc'])('denies INVALID_EXIT_HISTORY for a non-integer closed_at (%s), never reads it as a number', (bad) => {
+      acceptPolicy('owner', throttled);
+      const now = Date.now();
+      closed('corrupt-exit', id, now - 120000, bad, 'TP');
+      const r = evaluateRisk(prop(id, last), now);
+      expect(throttles(r)).toEqual(['INVALID_EXIT_HISTORY']);
+      expect(r.evaluated.assetCooldownUntilMs).toBeUndefined();
+    });
+    it('denies INVALID_EXIT_HISTORY for a missing close time and INVALID_ENTRY_HISTORY for a future entry, in order', () => {
+      acceptPolicy('owner', throttled);
+      const now = Date.now();
+      closed('null-exit', id, now - 120000, null, 'TP');
+      closed('future-entry', 'crypto:binance:OTHERUSDT', now + 5000, now + 6000, 'TP');
+      const r = evaluateRisk(prop(id, last), now);
+      expect(throttles(r)).toEqual(['INVALID_EXIT_HISTORY', 'INVALID_ENTRY_HISTORY']);
+      expect(r.evaluated.recentFilledEntries).toBe(0);
+    });
+    it('applies only the stop-loss cooldown to stops and none to ordinary exits when no post-exit cooldown is set', () => {
+      acceptPolicy('owner', { ...DEFAULT_POLICY, stopLossCooldownMs: 30000 });
+      const now = Date.now();
+      closed('tp-exit', id, now - 20000, now - 5000, 'TP');
+      const tp = evaluateRisk(prop(id, last), now);
+      expect(throttles(tp)).toEqual([]);
+      expect(tp.evaluated.assetCooldownUntilMs).toBe(now - 5000);
+      expect(tp.evaluated).not.toHaveProperty('recentFilledEntries');
+      closed('stop-exit', id, now - 20000, now - 4000, 'TRAIL_STOP');
+      expect(throttles(evaluateRisk(prop(id, last), now))).toEqual(['ASSET_POST_EXIT_COOLDOWN']);
+    });
+    it('records no throttle fields and runs no throttle when the policy configures none', () => {
+      acceptPolicy('owner', DEFAULT_POLICY);
+      const now = Date.now();
+      closed('corrupt-exit', id, now + 5000, 'abc', 'STOP');
+      const r = evaluateRisk(prop(id, last), now);
+      expect(throttles(r)).toEqual([]);
+      expect(r.evaluated).not.toHaveProperty('assetCooldownUntilMs');
+      expect(r.evaluated).not.toHaveProperty('recentFilledEntries');
+    });
+    it('orders the loss-streak cooldown before the pending, duplicate and asset checks', () => {
+      acceptPolicy('owner', throttled);
+      const now = Date.now();
+      for (let i = 0; i < DEFAULT_POLICY.maxConsecutiveLosses; i++) {
+        closed(`loss-${i}`, id, now - 30000 + i * 1000, now - 20000 + i * 1000, 'STOP');
+      }
+      run("INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,status,purpose,created_at,updated_at) VALUES ('o-pend','other-key',?,?,?,?,?,?,?,?,?,?)",
+        PAPER_ACCOUNT, VENUE, id, 'BUY', 'MARKET', 1, 'PENDING_APPROVAL', 'ENTRY', now, now);
+      run("INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,status,purpose,created_at,updated_at) VALUES ('o-used','used-key',?,?,?,?,?,?,?,?,?,?)",
+        PAPER_ACCOUNT, VENUE, id, 'BUY', 'MARKET', 1, 'FILLED', 'ENTRY', now, now);
+      const r = evaluateRisk(prop(id, last, { idempotencyKey: 'used-key' }), now);
+      expect(r.evaluated.consecutiveLosses).toBeGreaterThanOrEqual(DEFAULT_POLICY.maxConsecutiveLosses);
+      expect(throttles(r)).toEqual([expect.stringMatching(/^LOSS_STREAK_COOLDOWN until /), 'PENDING_ENTRY_ORDER_EXISTS', 'DUPLICATE_REQUEST (idempotency key reused)', 'ASSET_POST_EXIT_COOLDOWN']);
+    });
+  });
+  describe('strategy admission at the gate (shared contract)', () => {
+    const admissionCodes = (r: { reasonCodes: string[] }) => r.reasonCodes.filter(c => /^STRATEGY_(?!DISABLED)/.test(c));
+    beforeEach(() => { acceptPolicy('owner', DEFAULT_POLICY); updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10_000); });
+    it('raises no admission code for a promoted, qualified, unsuspended strategy', () => {
+      expect(admissionCodes(evaluateRisk(prop(id, last)))).toEqual([]);
+    });
+    it('denies a suspended strategy', () => {
+      setSetting('suspendedStrategies', ['other', 'trend_pullback']);
+      expect(admissionCodes(evaluateRisk(prop(id, last)))).toEqual(['STRATEGY_SUSPENDED:trend_pullback']);
+    });
+    it('denies an unknown strategy', () => {
+      const r = evaluateRisk(prop(id, last, { strategyId: 'no_such_strategy' }));
+      expect(r.decision).toBe('DENY');
+      expect(admissionCodes(r)).toEqual(['STRATEGY_NOT_REGISTERED:no_such_strategy']);
+    });
+    it('denies a status that is not admissible, after the suspension code, without a qualification verdict', () => {
+      run("UPDATE strategies SET status='DRAFT' WHERE id='trend_pullback'");
+      setSetting('suspendedStrategies', ['trend_pullback']);
+      expect(admissionCodes(evaluateRisk(prop(id, last)))).toEqual([
+        'STRATEGY_SUSPENDED:trend_pullback', 'STRATEGY_NOT_PROMOTED:trend_pullback is DRAFT (promote to PAPER in Strategy Lab)']);
+    });
+    it('denies a version mismatch and skips the qualification verdict', () => {
+      expect(admissionCodes(evaluateRisk(prop(id, last, { strategyVersion: '0.0.0-stale' })))).toEqual(['STRATEGY_VERSION_MISMATCH']);
+    });
+    it('fails closed with a single engine exception on a corrupt suspension setting', () => {
+      run("INSERT INTO settings(key,value,updated_at) VALUES ('suspendedStrategies','{not json',1)");
+      let message = ''; try { JSON.parse('{not json'); } catch (e: any) { message = String(e.message).slice(0, 200); }
+      const r = evaluateRisk(prop(id, last));
+      expect(r.decision).toBe('DENY');
+      expect(r.reasonCodes).toEqual([`RISK_ENGINE_EXCEPTION: ${message}`]);
+      expect(r.sizing).toBeNull();
+    });
+    it('fails closed when the suspension setting is not a list', () => {
+      run("INSERT INTO settings(key,value,updated_at) VALUES ('suspendedStrategies','\"trend_pullback\"',1)");
+      expect(evaluateRisk(prop(id, last)).reasonCodes).toEqual(['RISK_ENGINE_EXCEPTION: SUSPENDED_STRATEGIES_INVALID']);
+    });
+  });
   it('reduces sizing on drawdown and preserves hard breakers', () => {
     acceptPolicy('owner', { ...DEFAULT_POLICY, adaptiveDrawdownSizing: true });
     updateControl('owner', { mode: 'PAPER' }); ledger(PAPER_ACCOUNT, 'DEPOSIT', 10000);

@@ -364,6 +364,15 @@ describe('research laboratory', () => {
     const c = seedHistory(1000); run('DELETE FROM research_candles WHERE t=?', c[500].t);
     await expect(runExperiment('owner', { kind: 'volatility_clustering', symbol: 'TESTUSDT', interval: '1h', bars: 1000 })).rejects.toThrow(/gap/);
   });
+  it('reproduces the seeded bootstrap bounds across empty and odd-sized samples', () => {
+    const metrics = (values: number[], seed: number) =>
+      performanceMetrics(values.map(r => ({ r, bars: 4 })) as Parameters<typeof performanceMetrics>[0], 1, 1000, '1h', seed);
+    expect(metrics([], 7).expectancyR95CI).toBeNull();
+    expect(metrics([2], 7).expectancyR95CI).toEqual([2, 2]);
+    const rs = [8, -2.3, 6, 4.1, 1.3, -4, -2, 0, 0.011, 0.7, 3];
+    expect(metrics(rs, 7).expectancyR95CI).toEqual([-0.6535, 3.4909]);
+    expect(metrics(rs, 39).expectancyR95CI).toEqual([-0.6545, 3.3465]);
+  });
   it('metrics are computed from trades and flag small samples', () => {
     const m = performanceMetrics([{ r: 2, bars: 5 }, { r: -1, bars: 3 }, { r: 1, bars: 4 }] as any, 1, 1000, '1h');
     expect(m.trades).toBe(3); expect(m.winRate).toBeCloseTo(2 / 3, 3); expect(m.profitFactor).toBe(3); expect(m.uncertainty).toMatch(/highly uncertain/);

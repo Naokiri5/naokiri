@@ -10,7 +10,7 @@ const production = {
   MIA_WALLET_DATABASE_URL: 'postgresql://mia_wallet_production:fixture-secret@ep-fixture.neon.tech/neondb',
 };
 const stub = (env: Record<string, string>) => { for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v); };
-const health = (open: unknown) => handlePrivyWalletPreview(new Request(SITE + '/api/auth/health'), open as never);
+const health = (open: unknown, site = SITE) => handlePrivyWalletPreview(new Request(site + '/api/auth/health'), open as never);
 
 describe('auth health tick', () => {
   beforeEach(() => _resetAuthHealthCache());
@@ -70,8 +70,21 @@ describe('auth health tick', () => {
 
   it('bounds database probes from anonymous callers with a per-instance cache', async () => {
     stub(production);
-    const open = vi.fn(async (_c: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState: async () => ({}) }));
+    const open = vi.fn(async (_c: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState: async () => ({ linked: true }) }));
     await Promise.all([health(open), health(open), health(open)]);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('keeps health across canonical and inactive origins isolated (canonical first: %s)', async canonicalFirst => {
+    stub(production);
+    const open = vi.fn(async (_c: unknown, work: (s: unknown) => Promise<unknown>) => work({ sessionState: async () => ({ linked: true }) }));
+    for (const canonical of [canonicalFirst, !canonicalFirst]) {
+      const reply = await health(open, canonical ? SITE : 'https://fixture.vercel.app');
+      // An unapproved host is not answered at all (see the unapproved-host test above).
+      if (!canonical) { expect(reply).toBeUndefined(); continue; }
+      expect(reply?.status).toBe(200);
+      expect(await reply!.json()).toMatchObject({ status: 'ok', checks: { database: 'ok' } });
+    }
     expect(open).toHaveBeenCalledTimes(1);
   });
 

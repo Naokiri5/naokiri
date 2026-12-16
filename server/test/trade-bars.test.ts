@@ -67,6 +67,22 @@ describe('trade-built bars: golden values', () => {
 });
 
 describe('trade-built bars: ordering, lateness and quarantine', () => {
+  it('preserves sorted participant admission across capped coarse bars and isolated base bars', () => {
+    const b = build({ maxParticipantsPerBar: 2 });
+    for (const [at, participant, quantity, aggressor] of [
+      [100, 'X', 1n, 'buy'], [1100, 'Z', 100n, 'buy'], [1200, 'A', 3n, 'buy'], [1300, 'A', 2n, 'sell'],
+    ] as const) {
+      b.ingest(trade(T0 + at, FP, quantity * FP, { participant, aggressor }), T0 + at);
+    }
+    b.advance(T0 + 7000);
+    expect(b.finalBars(1_000)[1]).toMatchObject({
+      topParticipantQuoteFp: 100n * FP, twoSidedQuoteFp: 5n * FP, quality: { participantsTruncated: false },
+    });
+    expect(b.finalBars(5_000)[0]).toMatchObject({
+      participants: 2, topParticipantQuoteFp: 5n * FP, twoSidedQuoteFp: 5n * FP, quality: { participantsTruncated: true },
+    });
+  });
+
   it('produces identical bars and digests whether on-time trades arrive in order or shuffled', () => {
     const ordered = [0, 150, 300, 800, 1_100, 1_700, 2_300].map((dt, i) =>
       trade(T0 + dt, BigInt(10 + i) * FP, FP, { eventId: `ordered${i}:0`, participant: `w${i % 3}` }));
@@ -319,3 +335,13 @@ describe('trade-built bars: review regressions', () => {
   });
 });
 
+
+it('expires an id strictly inside a base interval even when no output bar is due', () => {
+  const b = build({ intervalsMs: [5_000] });
+  const tick = trade(T0 + 100, FP, FP);
+  expect(b.ingest(tick, T0 + 100).status).toBe('ACCEPTED');
+  b.advance(T0 + 13_000);
+  expect(b.ingest(tick, T0 + 13_100)).toEqual({ status: 'DUPLICATE', finalized: [] });
+  expect(b.ingest(tick, T0 + 13_101)).toEqual({ status: 'QUARANTINED_LATE', finalized: [] });
+  expect(b.finalBars(5_000).map(bar => bar.trades)).toEqual([1, 0]);
+});

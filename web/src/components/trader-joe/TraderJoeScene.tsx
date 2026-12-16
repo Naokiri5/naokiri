@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type { JoeState } from './JoeStateMapper';
 import { JoeStudio, type MonitorId } from './studio';
-import { JoeFallback } from './JoeFallback';
 import { createRenderLifecycle } from './renderLifecycle';
 
 /**
@@ -9,14 +8,14 @@ import { createRenderLifecycle } from './renderLifecycle';
  * on 3D. The render loop runs only while the canvas is on screen and the tab is visible; with reduced motion it
  * draws a single still frame per state change instead of animating. Any WebGL failure falls back to static art.
  */
-export default function TraderJoeScene({ state, reducedMotion, onMonitor }: {
+export default function TraderJoeScene({ state, reducedMotion, onMonitor, onFailure }: {
   state: JoeState;
   reducedMotion: boolean;
   onMonitor: (monitor: MonitorId) => void;
+  onFailure: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const studio = useRef<JoeStudio | null>(null);
-  const [failed, setFailed] = useState(false);
   const stateRef = useRef(state); stateRef.current = state;
   const motionRef = useRef(reducedMotion); motionRef.current = reducedMotion;
   /** Redraw now and resume the loop if it may run; replaced by the mounted studio. */
@@ -26,7 +25,7 @@ export default function TraderJoeScene({ state, reducedMotion, onMonitor }: {
     const target = canvas.current; if (!target) return;
     const el = target;
     let s: JoeStudio;
-    try { s = new JoeStudio(el); } catch { setFailed(true); return; }
+    try { s = new JoeStudio(el); } catch { onFailure(); return; }
     studio.current = s;
     let width = 0, height = 0;
     let closed = false;
@@ -51,7 +50,7 @@ export default function TraderJoeScene({ state, reducedMotion, onMonitor }: {
         s.setState(stateRef.current, time);
         s.render(time / 1000, animate);
       },
-      onError: () => { cleanup(); setFailed(true); },
+      onError: fail,
     });
     const checkIntersection = () => lifecycle.update({ onScreen: intersects() });
     const resized = () => { if (!observesIntersection) checkIntersection(); lifecycle.invalidate(); };
@@ -69,12 +68,15 @@ export default function TraderJoeScene({ state, reducedMotion, onMonitor }: {
     window.addEventListener('resize', resized);
     const vis = () => lifecycle.update({ visible: document.visibilityState === 'visible' });
     document.addEventListener('visibilitychange', vis);
-    const lost = (event: Event) => { event.preventDefault(); cleanup(); setFailed(true); };
+    const lost = (event: Event) => { event.preventDefault(); fail(); };
     el.addEventListener('webglcontextlost', lost);
     kick.current = () => {
       lifecycle.update({ reducedMotion: motionRef.current });
       lifecycle.invalidate();
     };
+    function fail() {
+      try { cleanup(); } finally { onFailure(); }
+    }
     function cleanup() {
       if (closed) return;
       closed = true;
@@ -90,18 +92,19 @@ export default function TraderJoeScene({ state, reducedMotion, onMonitor }: {
       s.dispose();
     }
     return cleanup;
-  }, []);
+  }, [onFailure]);
 
   // A state or motion-preference change redraws once (reduced motion) or resumes the loop.
   useEffect(() => { kick.current(); }, [state, reducedMotion]);
 
-  if (failed) return <JoeFallback caption="3D view unavailable on this device." />;
   return <canvas ref={canvas} className="mia-joe-canvas" aria-hidden="true"
     onClick={(event) => {
       const s = studio.current; if (!s) return;
       const r = event.currentTarget.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
-      const hit = s.pick(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+      let hit: MonitorId | null;
+      try { hit = s.pick(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1); }
+      catch { onFailure(); return; }
       if (hit) onMonitor(hit);
     }} />;
 }

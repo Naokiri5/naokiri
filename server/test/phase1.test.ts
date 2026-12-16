@@ -39,6 +39,11 @@ describe('Phase 1 workspaces API', () => {
   it('revoking other sessions needs step-up and keeps the current session', async () => {
     const other = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: PW } }); const otherCookie = String(other.headers['set-cookie']).split(';')[0];
     expect((await app.inject({ method: 'POST', url: '/api/security/sessions/revoke-others', headers: H(), payload: {} })).statusCode).toBe(403);
+    // An empty proof is still a 403 step-up refusal; a non-proof field or a non-string proof is rejected as input (400).
+    expect((await app.inject({ method: 'POST', url: '/api/security/sessions/revoke-others', headers: H(), payload: { password: '' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/security/sessions/revoke-others', headers: H(), payload: { password: PW, extra: 1 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/security/sessions/revoke-others', headers: H(), payload: { password: { $ne: '' } } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/wallet/validate', headers: H(), payload: { network: 'x'.repeat(41), address: 'a' } })).statusCode).toBe(400);
     const r = await app.inject({ method: 'POST', url: '/api/security/sessions/revoke-others', headers: H(), payload: { password: PW } });
     expect(r.json().revoked).toBe(1);
     expect((await app.inject({ url: '/api/shell', headers: { cookie: otherCookie } })).statusCode).toBe(401);

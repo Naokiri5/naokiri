@@ -45,6 +45,9 @@ export function PrivyShell({ appId, loginMethods = WALLET_LOGIN_METHODS, childre
   const solana = useMemo(() => toSolanaWalletConnectors({ shouldAutoConnect: false }), []);
   return <PrivyProvider appId={appId} config={{
     loginMethods,
+    // Privy's redirect allowlist is exact. Keep callback state on the same origin and
+    // return to a route that mounts this provider, irrespective of the starting page.
+    customOAuthRedirectUrl: new URL('/app/wallet', window.location.origin).href,
     appearance: {
       theme: 'dark', accentColor: '#4f8cff', showWalletLoginFirst: true, walletChainType: 'ethereum-and-solana',
       walletList: ['metamask', 'phantom', 'coinbase_wallet', 'rainbow', 'detected_ethereum_wallets',

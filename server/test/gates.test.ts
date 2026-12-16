@@ -262,6 +262,24 @@ describe('release gate manifest and certification gaps', () => {
     expect(result.liveAllowed).toBe(false);
   });
 
+  it('rechecks a reused report, rejects duplicate names in the same file and keeps other files distinct', () => {
+    const input = report(gates.TEST_GATE_REQUIREMENTS.G01);
+    const required = gates.TEST_GATE_REQUIREMENTS.G09[0];
+    const source = input.testResults.find(s => s.name === join(REPO_ROOT, required.file))!;
+    const other = input.testResults.find(s => s !== source)!;
+    const gate = () => gates.releaseGates(input).gates.find(g => g.id === 'G09');
+    const duplicate = { fullName: required.fullName, status: 'passed' };
+    input.numPassedTests++;
+    input.numTotalTests++;
+    other.assertionResults.push(duplicate);
+    expect(gate()?.status).toBe('PASS');
+    other.assertionResults.pop();
+    source.assertionResults.push(duplicate);
+    expect(gate()).toMatchObject({ status: 'PENDING', evidence: expect.stringContaining('duplicate assertion (2 matches)') });
+    source.assertionResults.pop();
+    expect(gate()).toMatchObject({ status: 'PENDING', evidence: expect.stringContaining('assertion counts do not match') });
+  });
+
   it('keeps G02 pending in an offline report with skipped live provider assertions', () => {
     const input = report(gates.TEST_GATE_REQUIREMENTS.G01);
     const live = input.testResults.find(file => basename(file.name) === 'live.providers.test.ts')!;

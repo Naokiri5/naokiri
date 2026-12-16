@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useWorkspacePreferences } from '../workspacePreferences';
 
 export type SectionLink = { id: string; label: string };
+const stickyOffset = (nav: HTMLElement | null) => nav && getComputedStyle(nav).position === 'sticky' ? nav.offsetHeight : 0;
 
 /** Scroll-spy uses the actual scroll root and DOM order, without changing URL or route state. */
 export function currentSection(sections: readonly { id: string; top: number }[], line: number, atEnd: boolean, preferred?: string): string | undefined {
@@ -18,7 +20,7 @@ export function SectionIndex({ sections, label }: { sections: readonly SectionLi
   const nav = useRef<HTMLElement>(null);
   const [active, setActive] = useState(sections[0]?.id ?? '');
   const { reducedMotion } = useWorkspacePreferences();
-  const stickyOffset = () => nav.current && getComputedStyle(nav.current).position === 'sticky' ? nav.current.offsetHeight : 0;
+  const { hash } = useLocation();
   useEffect(() => {
     const main = nav.current?.closest('main');
     if (!main) return;
@@ -29,7 +31,7 @@ export function SectionIndex({ sections, label }: { sections: readonly SectionLi
     });
     const refresh = () => {
       frame = undefined;
-      const line = main.getBoundingClientRect().top + stickyOffset() + 18;
+      const line = main.getBoundingClientRect().top + stickyOffset(nav.current) + 18;
       const distance = main.scrollHeight - main.clientHeight;
       const next = currentSection(targets().map(el => ({ id: el.id, top: el.getBoundingClientRect().top })), line,
         distance > 2 && main.scrollTop >= distance - 2, document.activeElement?.id);
@@ -52,19 +54,24 @@ export function SectionIndex({ sections, label }: { sections: readonly SectionLi
     };
   }, [sections]);
 
-  function jump(id: string) {
+  const jump = useCallback((id: string, behavior: ScrollBehavior) => {
     const main = nav.current?.closest('main');
     const el = document.getElementById(id);
     if (!el || !main?.contains(el)) return;
     setActive(id);
     el.focus({ preventScroll: true });
-    main.scrollTo({ top: Math.max(0, main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - stickyOffset() - 16), behavior: reducedMotion ? 'instant' : 'smooth' });
-  }
+    main.scrollTo({ top: Math.max(0, main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - stickyOffset(nav.current) - 16), behavior });
+  }, []);
+  useEffect(() => {
+    const id = hash.slice(1);
+    if (sections.some(section => section.id === id)) jump(id, 'instant');
+  }, [hash, jump, sections]);
+  const behavior = reducedMotion ? 'instant' : 'smooth';
   return <nav ref={nav} className="mia-section-index" aria-label={label}>
     <span className="mia-section-index-label">On this page</span>
     <div className="mia-section-index-links">{sections.map(({ id, label }) =>
-      <button key={id} type="button" aria-current={active === id ? 'location' : undefined} onClick={() => jump(id)}>{label}</button>)}</div>
-    <select className="mia-section-index-select" aria-label={label + ' section'} value={active} onChange={e => jump(e.target.value)}>
+      <button key={id} type="button" aria-current={active === id ? 'location' : undefined} onClick={() => jump(id, behavior)}>{label}</button>)}</div>
+    <select className="mia-section-index-select" aria-label={label + ' section'} value={active} onChange={e => jump(e.target.value, behavior)}>
       {sections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
     </select>
   </nav>;

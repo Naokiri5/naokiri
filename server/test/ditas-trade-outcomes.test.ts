@@ -123,7 +123,7 @@ describe('closed-trade learning linker', () => {
 
   it('detects a record altered after linking', async () => {
     const { positionId } = closedTrade(id, last);
-    linkClosedTrades(Date.now() + 1);
+    linkClosedTrades(); // A link stamped in the future is not yet evidence for the review.
     const performance = async () => (await intelligenceEvaluation()).areas.find((area) => area.area === 'PERFORMANCE');
     expect(await performance()).toMatchObject({ sample: 1 });
     run('DROP TRIGGER ditas_trade_outcomes_no_update');

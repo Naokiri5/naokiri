@@ -5,7 +5,7 @@ import { ConnectedAccounts } from './WalletLogin';
 import { AuthenticatorSetup } from './AuthenticatorSetup';
 
 const CAPABILITY_LABELS: Record<Capability, string> = {
-  'dashboard:read': 'View the dashboard',
+  'dashboard:read': 'Read BrainOS dashboard data',
   'paper:run': 'Run PAPER trading',
   'strategy:edit': 'Edit strategies',
   'wallet:sign': 'Sign with a wallet',
@@ -63,6 +63,7 @@ export function SecurityCenter({ auth, mfaEnabled = false, mfaEnrolled = false, 
             <td>{allowed ? 'Allowed' : 'Locked'}</td></tr>;
         })}
       </tbody></table>
+      <p className="hint">BrainOS data requires a certified runtime. Wallet signing and LIVE execution are locked.</p>
     </div></section>
   </div>;
 }

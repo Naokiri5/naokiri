@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { runtimeWorkspaceAccess } from '@mia/contracts/workspace-access';
 
 /** MIA 6.0 four-section navigation. Real pages and existing authority stay unchanged. */
 const PW = 'e2e owner passphrase';
@@ -28,6 +29,9 @@ async function login(p: Page) {
   await p.locator('form button').first().click();
   // The login form has its own h1; wait for the authenticated Main navigation so a pending or failed login cannot pass.
   await expect(p.getByRole('navigation', { name: 'Main' })).toBeVisible();
+  const auth = await p.request.get('/api/auth/state');
+  expect(auth.ok()).toBe(true);
+  expect(await auth.json()).toMatchObject({ mode: 'passphrase', authenticated: true, workspaceAccess: runtimeWorkspaceAccess });
 }
 test.beforeAll(async ({ browser }) => {
   page = await browser.newPage();
@@ -130,6 +134,43 @@ test('asset search supports keyboard selection beyond the first result', async (
     await expect(results).toBeHidden();
   } finally {
     await page.unroute('**/api/markets/search?**');
+  }
+});
+
+test('asset search says when the search request fails instead of showing an empty list', async () => {
+  const before = errors.length;
+  await page.route('**/api/markets/search?**', (route) => route.fulfill({ status: 503, json: { error: 'unavailable' } }));
+  try {
+    await page.goto('/app');
+    const search = page.getByRole('searchbox', { name: 'Search assets' });
+    await search.fill('sol');
+    await expect(page.getByRole('status').filter({ hasText: 'Asset search is unavailable right now' })).toBeVisible();
+    await search.fill('');
+    await expect(page.getByText('Asset search is unavailable right now')).toBeHidden();
+  } finally {
+    await page.unroute('**/api/markets/search?**');
+    // The deliberate 503 logs a resource-load error; keep any other error for the final check.
+    const added = errors.splice(before).filter((message) => !/Failed to load resource/.test(message));
+    errors.push(...added);
+  }
+});
+
+test('trading history requests its data once per filter change, not on every render', async () => {
+  let requests = 0;
+  const count = (request: { url(): string }) => { if (new URL(request.url()).pathname === '/api/history') requests += 1; };
+  page.on('request', count);
+  try {
+    await page.goto('/history');
+    await expect(page.getByRole('heading', { name: 'Trading History' })).toBeVisible();
+    await page.waitForTimeout(1500);
+    // The first load plus a stream-driven refresh are fine; a render loop issued over a hundred a second.
+    expect(requests).toBeLessThanOrEqual(4);
+    const settled = requests;
+    await page.getByRole('combobox', { name: 'Period' }).selectOption('7');
+    await page.waitForTimeout(1500);
+    expect(requests - settled).toBeLessThanOrEqual(4);
+  } finally {
+    page.off('request', count);
   }
 });
 

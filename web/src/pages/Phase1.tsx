@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, fmt, useApi } from '../api';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Page, Stat, Tabs } from '../ui';
-import { StepUp } from './Trading';
+import { StepUp } from '../components/StepUp';
 import { LatencyReliabilityCockpit } from '../components/LatencyReliabilityCockpit';
 import { qhefBudgetSummary, qhefStageView } from '../qhefObservation';
 import { ConnectedAccounts } from '../privy/WalletLogin';
+import { SecurityCenter as PrivySecurityCenter } from '../privy/SecurityCenter';
 
 /** Asset Discovery — ranked lists from live feeds only. */
 export function Discover() {
@@ -68,7 +69,24 @@ export function Qhef() {
 }
 
 /** Security Center — live checks, sessions, auth events. Never shows secret values. */
-export function SecurityCenter({ walletOwnerId }: { walletOwnerId?: string }) {
+/** Server-derived MFA status for the identity workspace (#158); never computed in the browser. */
+export type IdentityMfa = { mfaEnabled: boolean; mfaEnrolled: boolean; mfaVerified: boolean };
+
+export function SecurityCenter({ identity, walletOwnerId }: { identity?: IdentityMfa & {
+  ownerId?: string; sessionDeadline?: number; activeSessions?: number; onSessionsChanged: () => void;
+}; walletOwnerId?: string } = {}) {
+  if (!identity) return <RuntimeSecurityCenter walletOwnerId={walletOwnerId} />;
+  const { ownerId, sessionDeadline, activeSessions, onSessionsChanged, mfaEnabled, mfaEnrolled, mfaVerified } = identity;
+  return <Page title="Security Center" sub="Owner identity, sign-in methods, and session permissions.">
+    {/* Preview deployments omit the owner id; MFA setup and session revocation must still be available there. */}
+    <PrivySecurityCenter auth={{ kind: 'authenticated', ownerId, mfaVerified: mfaEnabled && mfaVerified }}
+      mfaEnabled={mfaEnabled} mfaEnrolled={mfaEnrolled}
+      sessionRemainingMs={sessionDeadline === undefined ? undefined : Math.max(0, sessionDeadline - performance.now())}
+      activeSessions={Number.isSafeInteger(activeSessions) ? activeSessions : undefined} onSessionsChanged={onSessionsChanged} />
+  </Page>;
+}
+
+function RuntimeSecurityCenter({ walletOwnerId }: { walletOwnerId?: string }) {
   const { data, error, reload } = useApi('/api/security'); const [pw, setPw] = useState(''); const [area, setArea] = useState('All');
   const areas = ['All', ...new Set<string>((data?.checks ?? []).map((c: any) => c.area))];
   const checks = (data?.checks ?? []).filter((c: any) => area === 'All' || c.area === area);
@@ -110,7 +128,10 @@ export function CopyTrading() {
 /** Trading history — orders and closed trades with filters + CSV export. */
 export function History() {
   const [f, setF] = useState({ instrument: '', status: '', purpose: '', days: '30' });
-  const qs = new URLSearchParams(Object.entries({ instrument: f.instrument, status: f.status, purpose: f.purpose, from: f.days ? String(Date.now() - Number(f.days) * 86400_000) : '' }).filter(([, v]) => v)).toString();
+  // Anchor the period to when it was chosen. Reading Date.now() on every render made a new URL each time, so
+  // useApi started a new request on every re-render (hundreds a second on an open page).
+  const [periodAnchor, setPeriodAnchor] = useState(() => Date.now());
+  const qs = new URLSearchParams(Object.entries({ instrument: f.instrument, status: f.status, purpose: f.purpose, from: f.days ? String(periodAnchor - Number(f.days) * 86400_000) : '' }).filter(([, v]) => v)).toString();
   const { data, error } = useApi(`/api/history?${qs}`, { topics: ['order', 'position'] }); const [tab, setTab] = useState('Closed trades');
   const s = data?.summary;
   return <Page title="Trading History" sub="Every paper order and closed trade, filterable and exportable. All entries are simulated (paper)."
@@ -118,7 +139,7 @@ export function History() {
     <ErrorLine e={error} />
     <Card><div className="row">
       <input placeholder="Symbol (e.g. BTC)" value={f.instrument} onChange={(e) => setF({ ...f, instrument: e.target.value.replace(/[^A-Za-z0-9]/g, '') })} style={{ width: 150 }} aria-label="Symbol" />
-      <select value={f.days} onChange={(e) => setF({ ...f, days: e.target.value })} aria-label="Period"><option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="365">1 year</option><option value="">All time</option></select>
+      <select value={f.days} onChange={(e) => { setPeriodAnchor(Date.now()); setF({ ...f, days: e.target.value }); }} aria-label="Period"><option value="1">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="365">1 year</option><option value="">All time</option></select>
       <select value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })} aria-label="Order status"><option value="">Any status</option>{['FILLED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'ACTIVE', 'PENDING_APPROVAL'].map((x) => <option key={x}>{x}</option>)}</select>
       <select value={f.purpose} onChange={(e) => setF({ ...f, purpose: e.target.value })} aria-label="Order purpose"><option value="">Any purpose</option><option>ENTRY</option><option>EXIT</option><option>PROTECTIVE_STOP</option></select>
     </div></Card>

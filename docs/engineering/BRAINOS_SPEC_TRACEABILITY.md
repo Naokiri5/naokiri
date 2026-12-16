@@ -505,8 +505,8 @@ template heads only; dynamically constructed SQL still relies on code review and
 
 | Incumbent SQLite writer | Financial tables | PostgreSQL rehearsal counterpart | Open work package |
 |---|---|---|---|
-| `exec/oms.ts` | orders, fills, positions, paper_bundle_receipts, paper_bundle_legs; ledger via `ledger` | none | F6.02/F6.05 entry, exit, approval, bundle, fill, settlement, shared account lock, durable reservation |
-| `exec/incidents.ts` | protection_incidents | `exec/postgresIncidents.ts` (shared `exec/incidentContract.ts`) | F6.02 not yet inside the PostgreSQL OMS exit transaction; F6.06 alert delivery via durable outbox |
+| `exec/oms.ts` | orders, fills, positions, paper_bundle_receipts, paper_bundle_legs; ledger via `ledger` | none as a whole; entry, exit, approvals in `exec/postgresSettlement.ts`, bundles in `exec/postgresBundle.ts` | F6.02/F6.05 risk gate and admission on PostgreSQL state, shared account lock, durable reservation, single-writer switch |
+| `exec/incidents.ts` | protection_incidents | `exec/postgresIncidents.ts` (shared `exec/incidentContract.ts`), committed with the exit in `exec/postgresProtectedExit.ts` | F6.06 alert delivery via durable outbox |
 | `risk/policy.ts` | risk_policy_versions | none | F6.02/F6.04 policy versions, environment/account scope |
 | `portfolio/ledger.ts` | ledger_entries | `portfolio/postgresAllocation.ts` (allocation only) | F6.02 OMS BUY/SELL/FEE entries and settings-held portfolio marks unported |
 | `portfolio/allocation.ts` | ledger via `appendLedgerEntry` | `portfolio/postgresAllocation.ts` | F6.02/F6.03 table locks instead of the common account-row lock |
@@ -543,6 +543,36 @@ happens inside a transaction.
 Open before this port gains runtime authority: commit the latch inside the PostgreSQL OMS exit transaction (F6.02);
 deliver alerts through the durable dispatch outbox, because a lost COMMIT acknowledgement makes the retry report
 `alert=false` (F6.06). Independent trading-risk and security reviews found no blockers. LIVE remains locked.
+
+## Phase 6 / F6.02 slice 2 - bundles, protected exit and the single-writer switch point
+
+Owner decision (2026-12-11): prepare the PostgreSQL order engine and keep SQLite as the only runtime writer. Nothing
+below is wired to the runtime, routes or workers; the F6.01 inventory still pins every PostgreSQL module as
+rehearsal-only. LIVE remains locked.
+
+| Feature | Canonical owner | Status | Evidence |
+|---|---|---|---|
+| Bundle rules (decision eligibility, candle supersession, commit expiry, receipt and leg-evidence integrity) | `exec/bundleContract.ts`, extracted from `exec/oms.ts` | verified, behaviour-preserving | `brainos-paper-flow.test.ts` bundle suite unchanged and passing |
+| Atomic PAPER bundle settlement (PH04) | `exec/postgresBundle.ts`, legs through the shared entry unit `settlePostgresEntryUnit` | rehearsal-only | `bundle-settlement-paired.test.ts`: identical legs, receipt and exact cash against the SQLite OMS; earlier leg rolled back when a later leg is refused; invalid, expired, superseded and over-budget denials; stale fence; replay integrity. Mutation check: removing the per-leg allocation cap fails the suite |
+| Protection latch inside the exit transaction | `exec/postgresProtectedExit.ts` (shared incident write units in `exec/postgresIncidents.ts`) | rehearsal-only | `protected-exit-paired.test.ts`: same incident and exit end state as SQLite; latch fault rolls back a written exit; lost lease rolls back the incident; lost COMMIT ack without a duplicate. Mutation check: dropping the recovery fails the suite |
+| Single-writer switch point (PH07) | `ops/financialWriter.ts`, `config.financialWriter`, `MIA_FINANCIAL_WRITER` | SQLite only | `financial-replay-paired.test.ts`: `postgres` is refused at startup |
+| Paired replay (F2) | `financial-replay-paired.test.ts` | verified for one lifecycle | filled entry, recorded rejection, retries, partial exit, stale exit retry and a lost-ACK close end with identical orders, fills, positions, ledger, exact cash and reconciliation |
+
+Design: a bundle holds the engine fence, session, ledger and audit locks for all legs; each leg is capped at its equal
+share of the bundle's cost and risk budgets and needs full-size exit depth; any refusal rolls every leg back and leaves
+no REJECTED order. The protected exit takes the incident row after the position and before the ledger and audit
+(fence, position, incident, ledger, audit), compatible with the standalone latch and owner acknowledgement.
+
+An independent trading-risk review (project subagent) found no blockers. Its three should-fix items are closed in
+this slice: the bundle scope is judged from the stored decision, the caller's risk budget is bound to the first
+decision, the current policy version and a bounded evaluation age, and a stale ticker at commit refuses the bundle as
+in SQLite. A protected exit that throws rolls back whole, so the caller records the incident through the standalone
+fenced latch, as `oms.ts executeExit` does.
+
+Open before the switch: the risk gate and admission evaluated on PostgreSQL state (the ports still take the incumbent
+gate's authorization), the shared account-row lock (F6.03), durable reservation, durable alert delivery (F6.06), a
+real PG16 two-connection race for bundles and protected exits in the exact-revision suite, the runtime wiring, a
+qualified hosted database with backup and reconciliation, and an explicit owner decision.
 
 ## Phase 6 / F6.04 PostgreSQL PAPER entry admission
 

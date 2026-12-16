@@ -43,7 +43,10 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(preflight.statusCode).toBe(200);
     expect(preflight.headers['cache-control']).toBe('no-store');
     expect(preflight.json()).toMatchObject({ canRun: false, canClose: false, mandate: null,
-      authorization: { minDurationHours: 1, maxDurationHours: 720 } });
+      authorization: { minDurationHours: 1, maxDurationHours: 720 }, snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', session: null, runtimeGeneration: null,
+        entry: { status: 'BLOCKED' }, protection: { status: 'UNAVAILABLE', lastCompletedAt: null, expiresAt: null }, lifecycle: [],
+      } });
     const mandate = { capitalCeiling: 1_000, durationHours: 24 };
     expect((await post('run', mandate, { cookie, 'x-mia-csrf': '0' })).statusCode).toBe(403);
     expect((await post('run', mandate)).statusCode).toBe(403);
@@ -212,6 +215,20 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     await denied('/api/control', { pausedNewOrders: false });
     expect((await post('/api/control', { disabledStrategies: [id] })).statusCode).toBe(200);
     await denied('/api/control', { disabledStrategies: [] });
+    // An older tab must not undo a concurrent revocation, even with a valid owner step-up.
+    const second = STRATEGIES[1].id;
+    expect((await post('/api/control', { expectedDisabledStrategies: [id], disabledStrategies: [id, second] })).statusCode).toBe(200);
+    const bothDisabled = snapshot();
+    const failures = () => all("SELECT id FROM audit_log WHERE action = 'auth.stepup.failed' ORDER BY id");
+    const beforeConflict = failures();
+    expect((await post('/api/control', { expectedDisabledStrategies: [], disabledStrategies: [id] })).statusCode).toBe(409);
+    expect(snapshot()).toEqual(bothDisabled);
+    expect((await post('/api/control', { expectedDisabledStrategies: [id], disabledStrategies: [], password })).statusCode).toBe(409);
+    expect(snapshot()).toEqual(bothDisabled);
+    expect(failures()).toEqual(beforeConflict);
+    expect((await post('/api/control', { expectedDisabledStrategies: [id, second], disabledStrategies: [second], password })).statusCode).toBe(200);
+    expect(getControl().disabledStrategies).toEqual([second]);
+    expect(getControl()).not.toHaveProperty('expectedDisabledStrategies');
     expect((await post('/api/control', { disabledStrategies: [], password })).statusCode).toBe(200);
     expect(getControl().disabledStrategies).toEqual([]);
     expect((await post('/api/emergency/stop', {})).statusCode).toBe(200);

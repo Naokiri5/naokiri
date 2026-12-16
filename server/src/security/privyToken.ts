@@ -1,9 +1,8 @@
 import { createLocalJWKSet, createRemoteJWKSet, errors, exportJWK, importSPKI, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
+import { privyAppIdSchema } from '@mia/contracts/workspace-access';
 import { AuthError } from './authSession.js';
 
-/** Privy app ids are exactly 25 characters (the React SDK refuses anything else). */
-const APP_ID_RE = /^[A-Za-z0-9]{25}$/;
 const DID_RE = /^did:privy:[A-Za-z0-9_-]{8,128}$/;
 const ISSUER = 'privy.io';
 
@@ -24,8 +23,8 @@ export function isPrivyUserId(value: unknown): value is string {
 }
 
 export function privyAppId(): string | null {
-  const v = process.env.MIA_PRIVY_APP_ID?.trim();
-  return v && APP_ID_RE.test(v) ? v : null;
+  const parsed = privyAppIdSchema.safeParse(process.env.MIA_PRIVY_APP_ID?.trim());
+  return parsed.success ? parsed.data : null;
 }
 export const privyEnabled = () => privyAppId() !== null && privyLoginMethods() !== null;
 
@@ -38,7 +37,7 @@ export function privyClientConfig(linked: boolean, ownerConfigured = linked, emb
 /** A set-but-invalid MIA_PRIVY_APP_ID leaves Privy OFF; this explains why (for the startup log). */
 export function privyConfigProblem(): string | null {
   const v = process.env.MIA_PRIVY_APP_ID?.trim();
-  if (v && !APP_ID_RE.test(v)) return 'MIA_PRIVY_APP_ID is set but is not a 25-character Privy app id; Privy sign-in stays OFF';
+  if (v && !privyAppIdSchema.safeParse(v).success) return 'MIA_PRIVY_APP_ID is set but is not a 25-character Privy app id; Privy sign-in stays OFF';
   if (!privyLoginMethods()) return 'MIA_PRIVY_LOGIN_METHODS must contain wallet and optional unique email, google and passkey entries';
   return null;
 }

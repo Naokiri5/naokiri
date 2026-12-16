@@ -94,6 +94,39 @@ Integrated head (four PR merges, the locator fix and the owner's `4bfce4d` merge
 Single shared register for both coding agents. Update this section in the same commit as the work.
 Last updated at integration head `8adae56` (branch `naokiri/jolly-wozniak-8q7ial`, PR #140).
 
+**Research schema permissions (Codex, 2026-12-16, based on #140 at `2322f2e`, review pending).**
+The combined branch already contains #180. Avoid applying its patch again. The scheduled store
+checks for the schema before attempting creation so the dedicated role can use the pre-provisioned
+schema in the deployment guide without database-wide CREATE. The existing PG16 bootstrap case
+uses a temporary schema owner in a rolled-back transaction and exercises repeated setup, append,
+read and prune. The other four cases still exercise initial setup in empty disposable databases.
+Keep the production-only guards, separate owner authentication and LIVE lock. Hosted execution
+requires independent evidence.
+
+**Research integration review (Codex, 2026-12-16, stacked on #179 at `9c48cb4`, integrated into #140).**
+The identity-only runtime summary reuses each mind's readiness label. A stored snapshot can contain two
+unavailable providers. The browser regression covers mixed, unavailable, stale and empty responses with
+execution locked. The existing PG16 evidence inventory now requires the four store cases and a scheduled
+tick through PostgreSQL to the owner read. Provider data and identity are simulated. The test service
+needs permission to create disposable databases on its isolated loopback cluster. No production data,
+new scheduler, trading authority or additional runtime is involved.
+
+The combined revision retains the owner and research routes ahead of the Vercel fallback.
+Require `npm run test:pg16` with all 43 named assertions, the wallet browser tests and the normal
+build and QA checks on each revision. Hosted delivery, provider availability and the real
+owner session still need separate evidence. PAPER stays the default and LIVE stays locked.
+
+**MIA and BrainOS performance (Codex, 2026-12-13, isolated on #177 at `9916fb6`, HOLD).**
+The [benchmark report](MIA_BRAINOS_PERFORMANCE.md) covers indicators, trade bars, volume assessment,
+discovery, research, QA evidence and dashboard startup. Seven offline workloads reproduced the original
+results at 2.47× speed. Independent review identified a stale strategy-list risk. The optional list
+precondition now rejects conflicts before step-up and inside the write transaction. Owner authentication,
+PAPER controls, LIVE lock and financial writer remain in place. No schema or dependency change.
+The original #177 and #140 heads already conflict in the root package files and AutopilotSession.
+A local integration rehearsal retained both package additions, the restricted identity view and #140's
+accessible names. Two wallet-only tests need the longer DEEP button label on that mixed tree.
+Keep this work isolated until the merged revision passes the full review and verification protocol.
+
 **#140 review follow-up (Codex):** Academy and Trader Joe pass retrieved text and metadata in
 bounded, untrusted document blocks. Trader Joe explains the Risk Center pause action and cannot
 change execution controls. The owner keeps the existing pause and emergency options. PAPER
@@ -183,8 +216,8 @@ contract is combined with #157's dispatcher.
 | R1 Restart-safe runner identity | Claude (after F1/F2: a serverless process model needs shared transactional storage) | `bot/bot.ts`, `ops/lease*.ts`, `ops/laneCheckpoint*.ts`, takeover/recovery in `ops/durableSession.ts`: bind a durable runner identity to the owner session so a new process per tick does not start a new lease generation that suspends the session. | NOT STARTED (next) |
 | R2 Durable tick dispatch | Claude | `ops/postgresLaneCheckpoint.ts`, `ops/postgresLease.ts`: drive `runBoundedTick` from the existing PG dispatch intents. | PARTIAL: #157 contains the PostgreSQL lane transport. Domain wiring and independently scheduled protection depend on the shared writer and restart-safe runner. |
 | REFORGE X stabilization | Codex | PR #147. Shared-file scope covers queued approval limits in `exec/oms.ts`, fill reconciliation in `portfolio/` and integrity classification in `bot/bot.ts`. The acceptance cases for RFX-01 through RFX-04 are in the [BrainOS traceability tracker](BRAINOS_SPEC_TRACEABILITY.md#reforge-x-stabilization). | INTEGRATED into #140 (`0af9796`, Claude review + full gate) |
-| F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) portfolio marks (increment 4) and risk-policy persistence (PH05) done; risk gate/admission on PG state and bundles open |
-| F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | NOT STARTED (with F1) |
+| F1 PostgreSQL financial port (F6.02-F6.05) | Claude (reassigned by the owner) | `exec/oms.ts`, `exec/paperOrders.ts`, `exec/fillEvents.ts`, `portfolio/ledger.ts`, `portfolio/calendar.ts`, `core/audit.ts`, `risk/policy.ts`, `db/db.ts`, new PG repositories behind shared domain contracts; SQLite stays default. | IN PROGRESS: exit (increment 1) and entry settlement under the ledger lock (increment 2) ported for rehearsal with paired tests; recorded entry rejections (DB05) and the owner approval lifecycle (increment 3) portfolio marks (increment 4) and risk-policy persistence (PH05) done; atomic bundles (PH04) and the exit with its incident latch in one transaction done (2026-12-11); risk gate/admission on PG state open |
+| F2 Single-writer switch + paired replay | Claude (reassigned by the owner) | Durable backend flag; paired SQLite/PG replay equality incl. partial/rejected fills, retries, idempotency, lost commit ack. | STARTED: `MIA_FINANCIAL_WRITER` switch point accepts only `sqlite` (owner decision 2026-12-11: keep SQLite); one paired replay lifecycle passes. Runtime wiring, hosted database and the owner's switch decision open |
 | V1 Adversarial verification | Codex | Independent review and fault injection of F1/F2 and R1/R2 (do not reimplement them); findings recorded here. | PARTIAL: paired F1 owner approval rollback, lost-COMMIT-ack and pre-existing execution evidence tests in rehearsal; actual PG16 independent-connection fault lifecycle, admission/reconciliation, F2/R1/R2 remain open |
 | V1 bounded protection report | Codex | Shared-file scope in `bot/bot.ts`. Verify the protection heartbeat and the same lease generation at the end of a bounded invocation. Exact P0 regressions exercise lease replacement and heartbeat expiry while lanes run. | IMPLEMENTED (stacked review) |
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry and logout against canonical PostgreSQL rehearsal settings and sessions. | Rehearsal only. Vercel serves the wallet interface and its API remains gated. |
@@ -337,6 +370,93 @@ and checks the signed proof's expiry again at the database clock. Each session i
 binding. The PostgreSQL store uses a different hash input from SQLite so imported cookies cannot open a session.
 
 | P2 Privy session rehearsal | Codex | Share the existing Privy verifier and test sign-in, expiry, throttling and logout against canonical PostgreSQL rehearsal settings and sessions. | #153 integrated. Follow-up implements durable login throttling. Vercel serves the wallet interface and its API remains gated. |
+| Atelier V22 dashboard restoration | Codex | Starts at deployed wallet recovery `a866067` (#163), which already contains the #142 merge. Use the shared Atelier shell for verified owner sessions. Keep BrainOS requests scoped to the runtime and surface existing auth health, security checks, and release evidence in Guardian. | IMPLEMENTED (production-line review) |
+| Atelier operating readiness | Codex | Starts at `983461c` (#166). `web/src/pages/Trading.tsx`, `web/src/pages/AutopilotSession.tsx` and `web/src/status.ts` consolidate unavailable wallet-only panels into session readiness and show completed scan/protection times from the existing shell in full-runtime PAPER. `e2e/autopilot-operations.spec.ts` covers capability isolation and failed status refresh. | TESTED (workspace typecheck, 134 web unit and 11 focused browser cases passed) |
+| Session operating evidence | Codex | Separate `codex/mia-session-evidence-enhancement` branch from #166 `b4c37db`; read-only `ops/paperSessionOperations.ts` and the existing PAPER session response, frontend validation/presentation, backend and real owner-journey browser checks. Reads existing provider observations, generation-bound lane checkpoints, decision commitments and session-bound fill receipts. No financial writer, auth, execution gate, schema or existing PR changes. | IMPLEMENTED AND VERIFIED LOCALLY (2026-12-06 Asia/Manila): typecheck/build; server 2,042 passed / 21 skipped; web 189; final browser 104; infrastructure 19; source security 27; secret scan. [Implementation, screenshot and verification record](MIA_SESSION_OPERATING_EVIDENCE.md). Full gate on the combined #140 head and hosted qualification remain open. |
+
+**Session operating evidence (Codex, separate branch from #166 `b4c37db`):** the new panel reuses the
+canonical owner observation and exposes bounded receipt evidence for the exact opening authorization.
+Source and scanner deadlines expire independently; optional observation failures retain the existing
+session and Close observation. Independent architecture, data, accounting-linkage, security, UI and
+query-bound review found no unresolved blocker. Final review reproduced and fixed an inherited-property
+decision-label render failure with four client regressions. The first full browser run had one unexplained
+search-result failure; the unchanged navigation suite and two later full browser runs passed. No search
+expectation or timeout was weakened. A read-only merge-tree/patch check against #140 `3971946` was clean;
+the full gate on that combined tree has not run. The linked guide records the test environment and limits.
+
+**Autopilot current PAPER session (Codex, #166 from `66d86a8`):** the existing owner session response adds
+a query-only observation of the current Binance spot mandate, generation, entry checks, protection,
+account reconciliation and durable lifecycle events. The existing OMS inspection receives one as-of
+clock and reports the expiry of its quote and book evidence. This shared-file change is scoped to
+inspection. Protection and Run readiness expire independently of the recorded lifecycle and eligible Close.
+An owner API regression exercises one real simulated authorization, duplicate Run and Close requests, and
+the existing protection lane completing reconciliation. The account activity feed retains its account scope.
+Candidate and outcome attribution to this session needs durable links for each event.
+
+**Dashboard observations and owner journey (Codex, #166 from `44bcddf`):** Overview,
+Decision and DITAS validate the existing account, freshness and control responses before
+displaying a value or status. A Chromium test uses the existing confirmed Run and Close paths
+against isolated Fastify and SQLite. Synthetic Binance inputs exercise the canonical OMS stop,
+reconciliation and DITAS settlement without injecting browser API responses. Auth integration
+with #158 and hosted run qualification remain release gates.
+
+**V22 unified recovery (Codex, #166 from `781aabe`, 2026-12-06 Asia/Manila):** the Atelier shell keeps
+its original Brand V4 art and four routes. Autopilot puts the existing versioned controls, protection
+verdict and recorded timeline first, with FAST and DEEP as research views. Joe and Autopilot use the
+same expiring owner observation. Joe recovers locally from a failed scene load or unverified chat
+history and suppresses event reactions without an original session and generation binding. The still
+uses the existing `web/src/assets/trader-joe.webp`. The approved rigged asset and authenticated
+preview comparison remain open. Owner MFA, runtime capability admission and command authority
+stay in their existing modules.
+
+Relevant parts of the revision-pinned integration inventory are below. At the review snapshot there
+were 123 open PRs, including 97 drafts and 13 pairs with a shared head. A shared head alone does not
+establish that the contributions are interchangeable across different bases.
+
+| Candidate baseline | Owner and disposition |
+|---|---|
+| `main` `a39ddaa`, #140 `3971946` | Incumbent release and Claude integration base. The default branch and hosted financial authority stay under their existing approvals. |
+| #142 `49038ed` / merge `7ee3a4e` | Included Atelier V22 and Brand V4 design baseline. |
+| #154 `a5363b4`, #155 `2d8764b`, #163 `a866067`, #166 `781aabe` | Codex identity-to-Atelier dependency chain. Keep the existing shared owner shell, capability validation and versioned session commands. |
+| #167 `814ac40` | The OAuth recovery already carried by #166 is retained. The separate owner shell is superseded. |
+| #159 `d4c17c0` | Ported bounded SSE coalescing into the current API client. The generic route-splitting work remains on its existing branch. |
+| #157 `b15bf37`, #168 `6c4777a`, #169 `02e303e` | Claude durable transport plus Codex return-time protection and dispatch verification. Preserve first-touch forecasts and the separate protection timing tests. Hosted cadence remains unverified. |
+| #161 `58b269b`, #170 `95a2718` | Codex evidence, data recovery and separate PostgreSQL rehearsal work. Retain both PostgreSQL evidence inventories, the guarded research invoker, Joe's advisory authority and exact allocation receipts. |
+| #156 `c176ca0`, #160 `de79e16`, #162 `7d1e2fb` | Candidate ingress, causal SMC and defense work. Preserve unique deltas after shared-module and current-base review. |
+| #141 `9ad129d` | Superseded by the approved Vercel direction. |
+
+The combined stack needs independent review before integration. Authoritative PostgreSQL cutover,
+continuous protection, authentic-data strategy qualification and prospective PAPER evidence remain
+release gates. TESTNET and LIVE are still gated. Ordinary reverts on the owned PR branches are the
+rollback for this interface and evidence package.
+
+V1 reproduced the protection scheduling dependency locally. On #168 at `6c4777a`, a 15-second held book refresh
+prevented the real simulated stop monitor from running until the refresh completed. On #157 at
+`b15bf37`, a second PostgreSQL 16 connection observed the protection group queued while the book
+executor was held. Independent hosted protection remains an R2 release requirement.
+
+**Track 0 workspace capability contract (MIA-T0-01 / plan #10, Codex, #166):** the current
+Fastify and hosted Privy auth-state routes emit the same versioned workspace claim for an
+authenticated owner. The browser validates it before mounting runtime routes or starting
+the runtime stream. An expired session, invalid Privy app configuration, missing proof, or
+identity-only claim keeps runtime controls unavailable. This claim grants workspace access.
+PAPER admission still requires the existing session preflight and owner step-up.
+The shared Zod Mini contract runs directly on Node and the browser. The existing Atelier
+shell and route aliases consume it. Broader lifecycle DTO and UI-state consolidation remains
+separate work.
+
+**Roadmap #60, #72 and #83 (Codex, #166):** the existing Run and Close commands accept the
+session version observed by Autopilot. The server compares that version inside the mutation
+transaction, so a stale tab cannot apply its action to a replacement session. Autopilot tracks
+the response and refreshes the canonical session view after an uncertain outcome without
+automatically resubmitting. Portfolio distinguishes a pending read, confirmed empty records,
+and unavailable data. Failed or malformed reads hide unverified balances and position controls.
+
+**Wallet gateway request handling (Codex, #166):** the existing hosted Privy gateway from #155
+now cancels oversized, stalled or aborted login bodies before authentication. Malformed session
+cookies cannot reach the revocation database path. Logout clears the same secure cookie and uses
+PostgreSQL only when the request carries a well-formed token. This incorporates the focused #162
+defenses. Owner MFA and hosted trading verification remain separate release work.
 
 **Operation Wallet Nexus handoff to Claude.** After Claude integrated #153, Codex is extending P2 on `94dd29e` to
 make login limits durable and isolate auth runtime dependencies. The F1 file request covers extracting the audit
@@ -413,6 +533,13 @@ exposure on invalid hash-check evidence through the existing risk gate. The back
 exit path handle recovery. Hosted release verification and the requirements for an independent REFLEX worker
 remain with the existing Vercel cutover gates.
 
+**Wallet to Autopilot recovery.** Codex prepared a hotfix from deployed `ba7192d` for the wallet retry and
+the signed-in owner workspace. The browser keeps an explicit wallet attempt available while the Privy retry
+dialog is active. MIA verifies the same owner before opening Wallet, Autopilot, or Security Center. Autopilot
+reports the identity deployment's data availability. The existing trading API and stream require the separate
+runtime qualification. Test the canonical owner sign-in, dashboard navigation, refresh, and sign-out during
+release verification.
+
 **Project NEXUS (Phase 12) N-ID map.** The owner's 100-package blueprint is filed at
 [`NEXUS_PHASE12_BLUEPRINT.md`](NEXUS_PHASE12_BLUEPRINT.md). Its N-IDs are tracked against the packages above, not as new
 work: F1/F2 = N36-N42, N45, N46, N65-N76; R1/R2 = N01, N02, N06-N08, N47, N53, N61, N63, N71; the six LOW items below
@@ -452,11 +579,11 @@ against the existing packages, not new systems. Status at `d339476`+:
 | PH | Existing package | Status |
 |---|---|---|
 | PH01-PH02 inventory, PR reconciliation | section 4 register, AEGIS-100 gate | #147/#149 integrated; #148 superseded; older drafts per section 4 |
-| PH03 PostgreSQL risk admission | F1 (F6.04) | PARTIAL: rehearsal rechecks current open-risk and position capacity, canonical stops and unresolved orders. The broader risk and evidence gate still depends on the incumbent runtime. |
-| PH04 bundle settlement | F1 | OPEN |
+| PH03 PostgreSQL risk admission | F1 (F6.04) | PARTIAL: rehearsal rechecks current open-risk and position capacity, canonical stops and unresolved orders. The entry-history throttles (loss-streak cooldown, post-exit and stop-loss cooldown, entries-per-window cap, pending entry, idempotency reuse) now share one contract (`risk/entryThrottleContract.ts`) with a SQLite reader used by the gate and a PostgreSQL reader; `test/risk-entry-throttle-paired.test.ts` proves equal facts and reason codes. Strategy admission (owner suspension list and strategy lifecycle row: suspended, not registered, not promoted, version mismatch) shares `risk/strategyAdmissionContract.ts` the same way, with `test/risk-strategy-admission-paired.test.ts`; the owner kill list and the evidence qualification verdict stay in the gate. A suspension setting that is not a JSON list now fails the gate closed (previously a JSON string matched by substring). The PostgreSQL readers are not wired into any runtime path. Policy, evidence, market-quality, drawdown and exposure checks still depend on the incumbent runtime. |
+| PH04 bundle settlement | F1 | REHEARSAL PORTED (`exec/postgresBundle.ts`, shared `exec/bundleContract.ts`, paired tests) |
 | PH05 risk-policy persistence | F1 (F6.02) | REHEARSAL PORTED (`risk/postgresPolicy.ts`, paired tests) |
 | PH06 capital reservation | F1 | PARTIAL: exact cash units and session ceiling under the ledger lock; no reservation table |
-| PH07 single-writer switch | F2 | NOT STARTED (owner approval) |
+| PH07 single-writer switch | F2 | SWITCH POINT ONLY: `ops/financialWriter.ts` refuses `postgres`; flipping it needs the owner's approval |
 | PH08 migration/restore rehearsal | F2, backup tooling | PARTIAL: encrypted backup/restore/import used by every paired test; hosted rehearsal blocked on provider |
 | PH09-PH12 runner identity, scheduling, fencing, checkpoints | R1/R2 | Lease epoch fencing and checkpoint transport exist in rehearsal. Restart-safe runner identity and R2 domain wiring are open. |
 | PH13-PH15 REFLEX, watchdog, recovery | R2, existing protection lane | in-process; independent hosted protection blocked on runtime plan |

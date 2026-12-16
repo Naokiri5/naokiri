@@ -89,13 +89,14 @@ export const ALL_PAGES: NavPage[] = [
 ];
 
 const matches = (path: string, to: string) => path === to || path.startsWith(`${to}/`);
-const canonicalPath = (path: string) =>
-  path === '/app' || path === '/app/' ? '/autopilot' :
-    path.startsWith('/app/') ? path.slice(4) : path;
+export function workspacePath(path: string) {
+  const normalized = path.replace(/^\/app(?=\/|$)/, '').replace(/\/+$/, '');
+  return !normalized || normalized === '/dashboard' ? '/autopilot' : normalized;
+}
 
 /** Map any known legacy deep link to its MIA 6.0 owning surface. */
 export function groupForPath(path: string): NavGroup | null {
-  const normalized = canonicalPath(path);
+  const normalized = workspacePath(path);
   return NAV_GROUPS.find((group) =>
     group.pages.some((page) => matches(normalized, page.to)) ||
     group.also?.some((prefix) => matches(normalized, prefix)),
@@ -103,4 +104,4 @@ export function groupForPath(path: string): NavGroup | null {
 }
 
 export const pageForPath = (path: string) =>
-  ALL_PAGES.find((page) => matches(canonicalPath(path), page.to)) ?? null;
+  ALL_PAGES.find((page) => matches(workspacePath(path), page.to)) ?? null;

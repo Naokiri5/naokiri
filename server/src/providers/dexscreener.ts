@@ -61,13 +61,18 @@ function preferPair(pair: DexPair, previous: DexPair | undefined): boolean {
   return (pair.liquidityUsd ?? -1) > (previous.liquidityUsd ?? -1);
 }
 
+/** Provider text is untrusted: keep strings only, bounded, and https links only. */
+const text = (v: unknown, max: number, fallback: string) => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : fallback);
+const httpsUrl = (v: unknown) => (typeof v === 'string' && v.length <= 256 && v.startsWith('https://') ? v : '');
+const DEX_MAX_JSON_BYTES = 512 * 1024;
+
 function mapPair(raw: unknown): DexPair | null {
   const p = raw as RawPair | null;
   if (!p || !isChainId(p.chainId) || !isAddress(p.chainId, p.pairAddress) || !isAddress(p.chainId, p.baseToken?.address)) return null;
   const quoteAddress = p.quoteToken?.address;
   return {
-    chainId: p.chainId, dexId: p.dexId ?? '', pairAddress: p.pairAddress, url: p.url ?? '', baseSymbol: p.baseToken.symbol ?? '?', baseName: p.baseToken.name ?? '?',
-    baseAddress: p.baseToken.address, quoteSymbol: p.quoteToken?.symbol ?? '?',
+    chainId: p.chainId, dexId: text(p.dexId, 32, ''), pairAddress: p.pairAddress, url: httpsUrl(p.url), baseSymbol: text(p.baseToken.symbol, 32, '?'),
+    baseName: text(p.baseToken.name, 64, '?'), baseAddress: p.baseToken.address, quoteSymbol: text(p.quoteToken?.symbol, 32, '?'),
     ...(isAddress(p.chainId, quoteAddress) ? { quoteAddress } : {}),
     priceUsd: metric(p.priceUsd), liquidityUsd: metric(p.liquidity?.usd),
     fdv: metric(p.fdv), marketCap: metric(p.marketCap), volume24h: metric(p.volume?.h24), volume1h: metric(p.volume?.h1),
@@ -86,7 +91,7 @@ function pairRows(raw: unknown): unknown[] {
 
 /** Latest token profiles (new/updated listings) → their pairs. */
 export async function latestTokenPairs(max = 30): Promise<DexPair[]> {
-  const profiles: unknown = await fetchProvider('dexscreener', 'https://api.dexscreener.com/token-profiles/latest/v1');
+  const profiles: unknown = await fetchProvider('dexscreener', 'https://api.dexscreener.com/token-profiles/latest/v1', { maxJsonBytes: DEX_MAX_JSON_BYTES });
   if (!Array.isArray(profiles)) throw new Error('INVALID_DEX_PROFILE_RESPONSE');
   const byChain = new Map<string, Map<string, string>>();
   for (const raw of profiles.slice(0, max)) {
@@ -103,7 +108,7 @@ export async function latestTokenPairs(max = 30): Promise<DexPair[]> {
       const batch = tokens.slice(i, i + 30);
       const requested = new Set(batch.map(([key]) => key));
       const path = batch.map(([, address]) => encodeURIComponent(address)).join(',');
-      const raw = await fetchProvider('dexscreener', `https://api.dexscreener.com/tokens/v1/${chain}/${path}`);
+      const raw = await fetchProvider('dexscreener', `https://api.dexscreener.com/tokens/v1/${chain}/${path}`, { maxJsonBytes: DEX_MAX_JSON_BYTES });
       const best = new Map<string, DexPair>();
       for (const row of pairRows(raw)) {
         const pair = mapPair(row);

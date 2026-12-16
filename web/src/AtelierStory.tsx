@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon, MiaMark, type IconName } from './brand';
+import { BrainCore } from './components/BrainCore';
 import miaImage from './assets/mia-companion.webp';
 import joeImage from './assets/trader-joe.webp';
 
@@ -103,7 +104,7 @@ function MeetMia() {
       <img src={miaImage} alt="" loading="lazy" width="1080" height="1080" />
     </div>
     <div className="atelier-meet-copy">
-      <StoryTitle label="Meet MIA" title="A little character. A big intelligence.">Follow a market observation from its source to a recorded decision.</StoryTitle>
+      <StoryTitle label="Meet MIA" title="From a market observation to a recorded decision.">Step through the four stages every idea passes before it can become a paper trade.</StoryTitle>
       <div className="atelier-steps" role="group" aria-label="Decision stages">
         {decisionStages.map(({ title, icon }, i) =>
           <button type="button" key={title} aria-pressed={i === stage} onClick={() => setStage(i)}><Icon name={icon} size={16} />{title}</button>)}
@@ -135,17 +136,13 @@ function Intelligence({ mode, setMode }: { mode: IntelligenceMode; setMode: (mod
   </section>;
 }
 
-function IntelligenceNetwork() {
+function IntelligenceNetwork({ theme, reduced }: { theme: string; reduced: boolean }) {
   const [active, setActive] = useState(0);
   return <section className="atelier-section atelier-container" id="architecture">
-    <StoryTitle label="The intelligence network" title="One system, connected." />
+    <StoryTitle label="BrainOS" title="One intelligence, four engines.">Select an engine to see its job. The core is an illustration of the system, not live telemetry.</StoryTitle>
     <div className="atelier-network-layout atelier-glass">
       <div className="atelier-network-map" role="group" aria-label="Intelligence engines">
-        <div className="atelier-network-ring" aria-hidden="true">
-          <span className="atelier-sphere-pulse" />
-          <span className="atelier-sphere-orbit" />
-          <MiaMark size={54} />
-        </div>
+        <BrainCore active={active} theme={theme} reduced={reduced} />
         {engines.map(({ name, icon }, i) =>
           <button type="button" key={name} className={'atelier-network-node node-' + i} aria-pressed={active === i} onClick={() => setActive(i)}>
             <Icon name={icon} size={17} />{name}
@@ -235,11 +232,11 @@ const safety: { title: string; description: string; icon: IconName }[] = [
   { title: 'Owner authorization', description: 'Review readiness, permissions, and the audit trail in the workspace.', icon: 'lock' },
 ];
 
-export function AtelierStory({ mode, setMode }: { mode: IntelligenceMode; setMode: (mode: IntelligenceMode) => void }) {
+export function AtelierStory({ mode, setMode, theme, reduced }: { mode: IntelligenceMode; setMode: (mode: IntelligenceMode) => void; theme: string; reduced: boolean }) {
   return <>
     <MeetMia />
     <Intelligence mode={mode} setMode={setMode} />
-    <IntelligenceNetwork />
+    <IntelligenceNetwork theme={theme} reduced={reduced} />
     <StrategyStory />
     <AutopilotStory />
     <JoeStory />

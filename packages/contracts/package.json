@@ -1,0 +1,12 @@
+{
+  "name": "@mia/contracts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./workspace-access": "./src/workspaceAccess.mjs"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

@@ -1,6 +1,6 @@
 import { bus } from '../core/bus.js';
 import { record } from '../core/latency.js';
-import { config } from '../config.js';
+import { runtimeFlags } from '../core/runtimeFlags.js';
 import { recordProviderDispatch } from './usage.js';
 
 export type ProviderStatus = 'LIVE' | 'DEGRADED' | 'DOWN' | 'PENDING_CREDENTIALS' | 'DISABLED' | 'IDLE';
@@ -33,7 +33,7 @@ const circuits = new Map<string, Circuit>();
 
 export function registerProvider(p: Omit<ProviderInfo, 'status' | 'lastOkAt' | 'lastErrorAt' | 'lastError' | 'okCount' | 'errorCount' | 'lastLatencyMs'> & { status?: ProviderStatus }) {
   const info: ProviderInfo = { status: 'IDLE', lastOkAt: null, lastErrorAt: null, lastError: null, okCount: 0, errorCount: 0, lastLatencyMs: null, ...p };
-  if (config.offline && info.status === 'IDLE') info.status = 'DISABLED';
+  if (runtimeFlags.offline && info.status === 'IDLE') info.status = 'DISABLED';
   registry.set(p.id, info);
   if (p.status === 'DISABLED') explicitlyDisabled.add(p.id);
   else explicitlyDisabled.delete(p.id);
@@ -208,7 +208,7 @@ export async function fetchProvider(id: string, url: string, opts: {
 } = {}): Promise<any> {
   const info = registry.get(id);
   if (!info) throw new ProviderError(id, 'unregistered provider');
-  if (config.offline) throw new ProviderError(id, 'offline mode');
+  if (runtimeFlags.offline) throw new ProviderError(id, 'offline mode');
   const maxBytes = opts.jsonRpc?.maxResponseBytes ?? opts.maxJsonBytes;
   if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || opts.as === 'text'))
     throw new ProviderError(id, 'invalid JSON byte limit');

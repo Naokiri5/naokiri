@@ -162,7 +162,17 @@ export function performanceMetrics(trades: BtTrade[], riskPct: number, bars: num
   const netReturn = eq - 1; const cagr = years > 0 && eq > 0 ? eq ** (1 / years) - 1 : NaN;
   const gains = rs.filter((r) => r > 0).reduce((a, b) => a + b, 0), losses = -rs.filter((r) => r <= 0).reduce((a, b) => a + b, 0);
   const sorted = [...rets].sort((a, b) => a - b); const tail = sorted.slice(0, Math.max(1, Math.floor(sorted.length * 0.05)));
-  const rand = rng(seed); const boots = Array.from({ length: 1000 }, () => mean(Array.from({ length: rs.length }, () => rs[Math.floor(rand() * rs.length)] ?? 0))).sort((a, b) => a - b);
+  // Accumulate each resample in draw order without allocating a trade-sized array 1,000 times.
+  const rand = rng(seed);
+  const boots: number[] = [];
+  if (rs.length) {
+    for (let sample = 0; sample < 1000; sample++) {
+      let sum = 0;
+      for (let i = 0; i < rs.length; i++) sum += rs[Math.floor(rand() * rs.length)] ?? 0;
+      boots.push(sum / rs.length);
+    }
+    boots.sort((a, b) => a - b);
+  }
   const exposureBars = trades.reduce((s, t) => s + Math.max(1, t.bars), 0);
   const expectedShortfall = empiricalExpectedShortfall(rs.map(r => -r), EXPECTED_SHORTFALL_ALPHA);
   return {

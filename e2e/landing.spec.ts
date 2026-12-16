@@ -2,8 +2,16 @@ import { test, expect } from '@playwright/test';
 
 /** Public marketing page must never require auth or expose live trading data. */
 test('public landing has editorial content and authenticated terminal entry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const firstFrame = () => {
+      if (!document.querySelector('.atelier-nav a')) return void requestAnimationFrame(firstFrame);
+      performance.mark('first-landing-theme-' + document.documentElement.dataset.theme);
+    };
+    requestAnimationFrame(firstFrame);
+  });
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1, name: /One MIA\. Two minds\. Infinite possibilities\./i })).toBeVisible();
+  await page.waitForFunction(() => performance.getEntriesByName('first-landing-theme-light').length === 1);
+  await expect(page.getByRole('heading', { level: 1, name: /Trading reimagined for the age of intelligence/i })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Landing navigation' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Enter MIA' }).first()).toHaveAttribute('href', '/autopilot');
   for (const id of ['philosophy', 'engine', 'architecture', 'strategy', 'autopilot', 'joe', 'preview', 'guardian', 'roadmap']) {
@@ -16,8 +24,8 @@ test('public landing has editorial content and authenticated terminal entry', as
 
 test('mode previews, strategy stages, and Joe examples are interactive and illustrative', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Preview DEEP' }).click();
-  await expect(page.getByRole('button', { name: 'Preview DEEP' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^DEEP\s*Strategy architect$/ }).click();
+  await expect(page.getByRole('button', { name: /^DEEP\s*Strategy architect$/ })).toHaveAttribute('aria-pressed', 'true');
   const comparison = page.getByRole('group', { name: 'Intelligence comparison' });
   await expect(comparison.getByRole('button', { name: 'DEEP' })).toHaveAttribute('aria-pressed', 'true');
   await comparison.getByRole('button', { name: 'FAST' }).click();
@@ -65,7 +73,8 @@ test('motion preference is honored and can be saved', async ({ page }) => {
   await page.reload();
   await expect(page.getByRole('button', { name: 'Reduce motion' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.atelier-hero-mia')).toHaveCSS('animation-name', 'none');
-  await expect(page.locator('.atelier-sphere-orbit')).toHaveCSS('animation-name', 'none');
+  // The BrainOS core renders still frames when motion is reduced.
+  await expect(page.locator('.atelier-core')).toHaveAttribute('data-motion', 'off');
 });
 
 test('V4 brand assets switch natively between Daylight black and Midnight white variants with clean HTML head metadata', async ({ page }) => {

@@ -50,6 +50,28 @@ test('owner setup and sign-in', async () => {
   } finally { await other.close(); }
 });
 
+test('strategy rows share the owner snapshot and refuse a missing list', async () => {
+  const tab = await page.context().newPage();
+  try {
+    let reads = 0;
+    tab.on('request', req => { if (new URL(req.url()).pathname === '/api/shell') reads++; });
+    await tab.goto('/bot');
+    const row = tab.getByRole('row').filter({ hasText: 'Trend Pullback' });
+    await expect(row.getByRole('button', { name: 'Revoke', exact: true })).toBeVisible();
+    expect(reads).toBe(1);
+
+    await tab.route('**/api/shell', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      delete json.control.disabledStrategies;
+      await route.fulfill({ response, json });
+    });
+    await tab.reload();
+    await expect(tab.locator('.mode')).toHaveText('READ-ONLY');
+    await expect(row.getByRole('button', { name: 'Unavailable' })).toBeDisabled();
+  } finally { await tab.close(); }
+});
+
 test('status ribbon tells the truth about an offline server', async () => {
   const ribbon = page.getByRole('group', { name: 'Autopilot status' });
   await expect(ribbon.locator('[data-seg=live]')).toHaveText(/LOCKED/);
@@ -74,7 +96,7 @@ test('Central Command renders offline, paper reconciliation and research states 
   await expect(command.getByText('Awaiting samples', { exact: true })).toHaveCount(2);
   await expect(command.getByRole('link', { name: 'Release gates' })).toHaveAttribute('href', '/qa');
   await expect(page.getByText('REFLEX · Protection observation', { exact: true })).toBeVisible();
-  await expect(page.getByText('No fresh protection evidence.', { exact: true })).toBeVisible();
+  await expect(page.getByText('No recorded protection observation.', { exact: true })).toBeVisible();
   await expect(page.getByText('REFLECT · Learning evidence', { exact: true })).toBeVisible();
   await expect(page.getByText('Read-only observation. Neither process grants order authority or certifies trading readiness.', { exact: true })).toBeVisible();
 });
@@ -367,7 +389,7 @@ test('server readiness explains the disabled session controls and the Live lock'
   await session.getByText('Session readiness checklist').click();
   await expect(session.getByRole('link', { name: 'Review Risk Policy' })).toHaveAttribute('href', '/risk');
   const before = await (await page.request.get('/api/shell')).json();
-  const live = page.getByRole('group', { name: 'Execution environment' }).getByRole('button', { name: 'Live locked' });
+  const live = page.getByRole('group', { name: 'Execution environment' }).getByRole('button', { name: 'Live locked', exact: true });
   const response = page.waitForResponse((result) => result.url().includes('/api/session/preflight?mind=FAST&environment=LIVE'));
   await live.click();
   expect(await (await response).json()).toMatchObject({ mind: 'FAST', environment: 'LIVE', canRun: false, canClose: false });
@@ -404,6 +426,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
     await page.goto('/app');
     await firstStarted;
     const session = page.getByRole('region', { name: 'Trading session' });
+    await session.getByText('PAPER qualification telemetry', { exact: true }).click();
     const soak = session.getByRole('region', { name: 'Prospective PAPER soak' });
     await expect(soak).toContainText('Waiting for telemetry');
     await session.getByText('Session readiness checklist').click();
@@ -420,7 +443,7 @@ test('Autopilot polls PAPER sample telemetry serially and never reports qualific
     await expect(soak).toContainText('Not verified · 50 target');
     await expect(soak).toContainText('Sample telemetry does not certify continuous operation or authorize trading.');
     await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
-    await page.getByRole('button', { name: 'Live locked' }).click();
+    await page.getByRole('button', { name: 'Live locked', exact: true }).click();
     await expect(soak).toHaveCount(0);
     await expect(session.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   } finally {
@@ -483,7 +506,7 @@ test('accept risk policy (step-up) → fund → PAPER mode', async () => {
 test('BOUNDED LIVE cannot be enabled', async () => {
   await page.goto('/bot');
   const environment = page.getByRole('group', { name: 'Execution environment' });
-  await expect(environment.getByRole('button', { name: 'Live locked' })).toBeVisible();
+  await expect(environment.getByRole('button', { name: 'Live locked', exact: true })).toBeVisible();
   const response = await page.request.post('/api/control', { headers: { 'x-mia-csrf': '1' }, data: { mode: 'BOUNDED_LIVE', password: PW } });
   expect(response.status()).toBe(400);
   expect(await response.json()).toMatchObject({ error: expect.stringContaining('BOUNDED_LIVE blocked') });
@@ -576,9 +599,21 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
   // The offline server never enables Run Session, so only the paper-session read model and the run command are
   // stubbed here; this test exercises the browser control, while server rejection is covered in durable-session tests.
   let runs = 0;
-  await page.route('**/api/session/paper-spot', (route) => route.fulfill({ json: {
-    state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
-    authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 } } }));
+  await page.route('**/api/session/paper-spot', (route) => {
+    const observedAt = Date.now();
+    const expiresAt = observedAt + 45_000;
+    return route.fulfill({ json: {
+      state: 'CLOSED', canRun: true, canClose: false, checks: [], mandate: null,
+      snapshot: {
+        environment: 'PAPER', marketScope: 'BINANCE_SPOT', observedAt, expiresAt, readinessExpiresAt: expiresAt,
+        session: null, lifecycle: [], runtimeGeneration: { epoch: 1, acquiredAt: observedAt - 1_000, expiresAt },
+        entry: { status: 'BLOCKED', reason: 'No PAPER session is authorized.' },
+        protection: { status: 'CURRENT', lastCompletedAt: observedAt - 50, expiresAt, reason: 'A protection pass completed.' },
+        reconciliation: { status: 'RECONCILED', reason: 'The PAPER account reconciles.' },
+      },
+      authorization: { maxCapital: 1000, minDurationHours: 1, maxDurationHours: 720 },
+    } });
+  });
   await page.route('**/api/session/paper-spot/run', (route) => { runs++; return route.fulfill({ json: { state: 'RUNNING' } }); });
   try {
     await page.goto('/autopilot');
@@ -598,7 +633,7 @@ test('swipe authorization: Enter in a field, a repeated key or a plain click nev
     expect(runs).toBe(0);
     const sent = page.waitForRequest('**/api/session/paper-spot/run');
     await handle.focus(); await page.keyboard.press('Enter');
-    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24 });
+    expect((await sent).postDataJSON()).toMatchObject({ password: 'any passphrase', capitalCeiling: 100, durationHours: 24, expectedSessionVersion: null });
     await page.waitForTimeout(300);
     expect(runs).toBe(1);
   } finally {
@@ -909,7 +944,7 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   await m.goto('/autopilot');
   const environment = m.getByRole('group', { name: 'Execution environment' });
   const paper = environment.getByRole('button', { name: 'Paper', exact: true });
-  const live = environment.getByRole('button', { name: 'Live locked' });
+  const live = environment.getByRole('button', { name: 'Live locked', exact: true });
   await expect(paper).toBeInViewport();
   await expect(m.getByRole('button', { name: 'Run Session' })).toBeInViewport();
   await expect(m.getByText('Market data is stale or disconnected')).toBeInViewport();
@@ -918,9 +953,11 @@ test('mobile layout has no horizontal overflow', async ({ browser }) => {
   await expect(live).toBeFocused();
   const chart = await m.getByRole('heading', { name: 'FAST market view' }).boundingBox();
   const positions = await m.getByRole('heading', { name: 'Open positions', exact: true }).boundingBox();
-  const activity = await m.getByRole('heading', { name: 'MIA Activity' }).boundingBox();
+  const timeline = await m.getByRole('heading', { name: 'Session timeline' }).boundingBox();
+  const controls = await m.getByRole('region', { name: 'Trading session' }).boundingBox();
+  expect(controls!.y).toBeLessThan(timeline!.y);
+  expect(timeline!.y).toBeLessThan(chart!.y);
   expect(chart!.y).toBeLessThan(positions!.y);
-  expect(positions!.y).toBeLessThan(activity!.y);
   await ctx.close();
 });
 

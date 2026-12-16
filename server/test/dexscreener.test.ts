@@ -58,6 +58,25 @@ describe('DEX Screener canonical pair discovery', () => {
     expect(fetchDex).toHaveBeenCalledTimes(2);
   });
 
+  it('treats provider text as untrusted: strings only, bounded, https links only', async () => {
+    fetchDex.mockResolvedValueOnce(Response.json([{ chainId: 'solana', tokenAddress: mint }]));
+    fetchDex.mockResolvedValueOnce(Response.json([dexPair({
+      baseToken: { address: mint, symbol: 'S'.repeat(500), name: { html: '<b>x</b>' } },
+      dexId: 42, url: 'javascript:alert(1)',
+    })]));
+    const [pair] = await latestTokenPairs();
+    expect(pair.baseSymbol).toHaveLength(32);
+    expect(pair.baseName).toBe('?');
+    expect(pair.dexId).toBe('');
+    expect(pair.url).toBe('');
+  });
+
+  it('refuses an oversized provider response instead of parsing it', async () => {
+    fetchDex.mockResolvedValueOnce(new Response(JSON.stringify([{ chainId: 'solana', tokenAddress: mint, pad: 'x'.repeat(600 * 1024) }]),
+      { headers: { 'content-type': 'application/json' } }));
+    await expect(latestTokenPairs()).rejects.toThrow();
+  });
+
   it('accepts case-equivalent EVM addresses and retains a missing quote identity as absent', async () => {
     fetchDex.mockResolvedValueOnce(Response.json([{ chainId: 'ethereum', tokenAddress: ethereum }]));
     fetchDex.mockResolvedValueOnce(Response.json([
