@@ -513,7 +513,8 @@ function SessionPreflight({ mind, environment, view, shell, identityOnly, paper,
         <div><dt>Owner access</dt><dd>Verified</dd></div>
         <div><dt>Trading account</dt><dd>Unavailable</dd></div>
         <div><dt>Runtime and protection evidence</dt><dd>Unavailable</dd></div>
-        <div><dt>FAST and DEEP research data</dt><dd>{research ? (research.stale ? 'Research only · Stale' : 'Research only · Observed') : 'Unavailable'}</dd></div>
+        <div><dt>FAST research</dt><dd>{identityReadiness(research, 'FAST').label}</dd></div>
+        <div><dt>DEEP research</dt><dd>{identityReadiness(research, 'DEEP').label}</dd></div>
       </dl>
     </div> : environment === 'PAPER' && (paper.snapshot
       ? <details className="mia-session-checklist mia-session-evidence">

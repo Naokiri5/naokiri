@@ -64,18 +64,23 @@ describe('dedicated PostgreSQL 16 test evidence', () => {
     }
   });
 
-  it('requires the isolated protection transport suite even when settlement checks pass', () => {
+  it.each([
+    ['server/test/postgres-lane-tick.test.ts', 'completes protection while the combined tick waits for books'],
+    ['server/test/research-store.test.ts', 'stores a research tick and returns it only to the authenticated owner'],
+  ])('requires %s even when settlement checks pass', (file, title) => {
     const report = sample();
-    const omitted = report.testResults.pop()!;
+    const index = report.testResults.findIndex(suite => suite.name === file);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const [omitted] = report.testResults.splice(index, 1);
     report.numTotalTests -= omitted.assertionResults.length;
     report.numPassedTests -= omitted.assertionResults.length;
     report.numTotalTestSuites -= 2;
     report.numPassedTestSuites -= 2;
     expect(verifyPg16Evidence(report)).toMatchObject({
-      ok: false, reason: expect.stringContaining('completes protection while the combined tick waits for books: assertion missing'),
+      ok: false, reason: expect.stringContaining(title + ': assertion missing'),
     });
     const wrongStatus = sample();
-    Object.assign(wrongStatus.testResults[1], { status: undefined });
+    Object.assign(wrongStatus.testResults[index], { status: undefined });
     expect(verifyPg16Evidence(wrongStatus).ok).toBe(false);
   });
 

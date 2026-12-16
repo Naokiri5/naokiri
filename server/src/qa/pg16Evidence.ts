@@ -45,11 +45,20 @@ const laneCases = [
   'never skips protection for budget but skips entry and background when the budget is exhausted',
   'does not replay a lane after a lost commit acknowledgement on its claim',
 ];
+const researchCases = [
+  'bootstraps idempotently and reads an empty store',
+  'appends, returns the newest snapshot and round-trips the payload',
+  'prunes only rows older than the window and always keeps the newest',
+  'refuses to store a snapshot that violates the schema',
+  'stores a research tick and returns it only to the authenticated owner',
+];
 export const PG16_REQUIRED_TESTS: readonly TestRef[] = [
   ...distributedCases.map(title => ({ file: 'server/test/postgres-distributed.test.ts',
     fullName: `distributed PostgreSQL rehearsal (two independent connections) ${title}` })),
   ...laneCases.map(title => ({ file: 'server/test/postgres-lane-tick.test.ts',
     fullName: `durable PostgreSQL lane tick (two independent connections) ${title}` })),
+  ...researchCases.map(title => ({ file: 'server/test/research-store.test.ts',
+    fullName: `PostgreSQL research snapshot store ${title}` })),
 ];
 export const PG16_REQUIRED_TEST_FILES = [...new Set(PG16_REQUIRED_TESTS.map(test => test.file))];
 /** Vitest counts each dedicated test file and its single describe suite. */
