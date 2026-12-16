@@ -145,8 +145,9 @@ test('restores Atelier for a verified wallet-only owner without requesting tradi
   await expect(page.getByRole('region', { name: 'Trading session' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Close Session' })).toBeDisabled();
-  await page.getByRole('button', { name: 'DEEP', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'DEEP', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const deep = page.getByRole('group', { name: 'Intelligence view' }).getByRole('button', { name: /^DEEP\b/ });
+  await deep.click();
+  await expect(deep).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('link', { name: 'Guardian status', exact: true }).click();
   await expect(page.locator('#settings-guardian')).toBeFocused();
 
@@ -571,20 +572,22 @@ test('an identity-only owner sees the latest research-only snapshot and executio
   await expect(page.getByText('BrainOS research mode')).toBeVisible();
   await expect(page.getByText(`BrainOS research last updated ${shown}`, { exact: false })).toBeVisible();
   await expect(page.getByText('paper and live execution stay locked', { exact: false })).toBeVisible();
-  const fast = page.getByRole('button', { name: 'FAST', exact: true });
+  const lanes = page.getByRole('group', { name: 'Intelligence view' });
+  const fast = lanes.getByRole('button', { name: /^FAST\b/ });
   await expect(fast).toContainText('Research only · Observed');
   await expect(fast).toContainText('Checked');
-  await expect(page.getByRole('button', { name: 'DEEP', exact: true })).toContainText('Provider unavailable');
-  await expect(page.getByRole('button', { name: /BrainOS: UNAVAILABLE/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Paper: PAPER LOCKED/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Live: LOCKED/ })).toBeVisible();
+  await expect(lanes.getByRole('button', { name: /^DEEP\b/ })).toContainText('Provider unavailable');
+  const ribbon = page.getByRole('group', { name: 'Autopilot status' });
+  await expect(ribbon.getByRole('button', { name: /^BrainOS:? UNAVAILABLE\b/ })).toBeVisible();
+  await expect(ribbon.getByRole('button', { name: /^Paper:? PAPER LOCKED\b/ })).toBeVisible();
+  await expect(ribbon.getByRole('button', { name: /^Live:? LOCKED\b/ })).toBeVisible();
   const summary = page.locator('dl[aria-label="Runtime readiness"]');
   const checkSummary = async (fastLabel: string, deepLabel: string) => {
     await expect(summary.getByText('FAST research', { exact: true }).locator('..').locator('dd')).toHaveText(fastLabel);
     await expect(summary.getByText('DEEP research', { exact: true }).locator('..').locator('dd')).toHaveText(deepLabel);
     await expect(page.getByRole('button', { name: 'Run Session' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Close Session' })).toBeDisabled();
-    await expect(page.getByRole('button', { name: /Live: LOCKED/ })).toBeVisible();
+    await expect(ribbon.getByRole('button', { name: /^Live:? LOCKED\b/ })).toBeVisible();
     expect(unexpected).toEqual([]);
   };
   await checkSummary('Research only · Observed', 'Provider unavailable');
