@@ -116,6 +116,17 @@ describe('entry-history throttles: SQLite and PostgreSQL rehearsal agree', () =>
     expect(postgres.history.deny).toEqual(expect.arrayContaining(['INVALID_EXIT_HISTORY', 'INVALID_ENTRY_HISTORY']));
   });
 
+  it('breaks a tie on equal close times by id in both stores, so the same exit sets the cooldown', async () => {
+    const ADA = 'crypto:binance:ADAUSDT';
+    position('p-ada-B', ADA, 'CLOSED', NOW - 30 * MIN, NOW - 20 * MIN, 'TP');
+    position('p-ada-a', ADA, 'CLOSED', NOW - 30 * MIN, NOW - 20 * MIN, 'STOP');
+    await importSnapshot();
+    const a = args(ADA, 'key-new');
+    const sqlite = readEntryHistorySqlite(a);
+    expect(sqlite.lastAssetExit).toEqual({ closedAt: NOW - 20 * MIN, exitReason: 'STOP' }); // 'p-ada-a' > 'p-ada-B' bytewise
+    expect(await readEntryHistoryPostgres(session(), a)).toEqual(sqlite);
+  });
+
   it('refuses a schema outside the isolated rehearsal namespace', () => {
     expect(() => new PostgresRehearsalSession(async () => [], 'public')).toThrow(/isolated migration rehearsal/);
   });

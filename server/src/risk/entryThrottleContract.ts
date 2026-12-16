@@ -1,14 +1,15 @@
 /**
  * Entry-history throttles of the deterministic risk gate, shared by the incumbent SQLite gate and the PostgreSQL
  * rehearsal (PHOENIX PH03). The facts are read from persisted orders and positions, never from an in-memory counter;
- * the verdict is a pure function, so both stores reach the same reason codes in the same order.
+ * the verdict is a pure function, so both stores reach the same reason codes in the same order. The readers run all
+ * six reads on every evaluation, even for rules the policy leaves off; a read error then fails the whole gate closed.
  */
 import type { RiskPolicy } from './policy.js';
 
 export interface EntryHistoryFacts {
   /** closed_at of the most recent closed position on the account (loss-streak cooldown), null when none. */
   lastClosedAt: number | null;
-  /** Most recent closed position on this instrument; closedAt kept raw so invalid history fails closed. */
+  /** Most recent closed position on this instrument; closedAt is NaN when the stored value is not an integer, so it fails closed. */
   lastAssetExit: { closedAt: number | null; exitReason: string | null } | null;
   /** Positions opened in (now - window, now]. */
   entriesInWindow: number;
@@ -36,10 +37,12 @@ type Policy = Pick<RiskPolicy, 'maxConsecutiveLosses' | 'cooldownMinutesAfterLos
 export function entryHistoryQueries(dialect: 'sqlite' | 'postgres') {
   const n = (i: number) => (dialect === 'sqlite' ? '?' : `$${i}`);
   const nullsLast = dialect === 'postgres' ? ' NULLS LAST' : '';
+  // SQLite compares text ids bytewise; PostgreSQL must not use a locale collation for the tie-break.
+  const idOrder = dialect === 'postgres' ? 'id COLLATE "C" DESC' : 'id DESC';
   return {
     lastClosed: `SELECT closed_at FROM positions WHERE account=${n(1)} AND status='CLOSED' ORDER BY closed_at DESC${nullsLast} LIMIT 1`,
     lastAssetExit: `SELECT closed_at,exit_reason FROM positions WHERE account=${n(1)} AND instrument=${n(2)} AND status='CLOSED'
-      ORDER BY closed_at DESC${nullsLast},id DESC LIMIT 1`,
+      ORDER BY closed_at DESC${nullsLast},${idOrder} LIMIT 1`,
     entriesInWindow: `SELECT COUNT(*) AS n FROM positions WHERE account=${n(1)} AND opened_at>${n(2)} AND opened_at<=${n(3)}`,
     futureEntry: `SELECT 1 AS hit FROM positions WHERE account=${n(1)} AND opened_at>${n(2)} LIMIT 1`,
     pendingEntry: `SELECT id FROM orders WHERE account=${n(1)} AND instrument=${n(2)} AND status='PENDING_APPROVAL'
@@ -106,8 +109,16 @@ export function entryHistoryFacts(rows: {
   lastClosed?: { closed_at: unknown }; lastAssetExit?: { closed_at: unknown; exit_reason: unknown };
   entriesInWindow: { n: unknown }; futureEntry?: unknown; pendingEntry?: unknown; idempotencyReused?: unknown;
 }): EntryHistoryFacts {
-  const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
-  const count = Number(rows.entriesInWindow.n);
+  // Only a real integer converts: SQLite may hold text such as '0x10' in an INTEGER column, which Number() would
+  // accept. PostgreSQL int8 arrives as decimal text. Anything else becomes NaN and fails the validity checks.
+  const num = (v: unknown): number | null => {
+    if (v === null || v === undefined) return null;
+    if (typeof v === 'number') return v;
+    if (typeof v === 'bigint') return Number(v);
+    if (typeof v === 'string' && /^-?\d+$/.test(v)) return Number(v);
+    return NaN;
+  };
+  const count = num(rows.entriesInWindow.n) ?? NaN;
   if (!Number.isSafeInteger(count) || count < 0) throw new Error('ENTRY_HISTORY_COUNT_INVALID');
   return {
     lastClosedAt: rows.lastClosed ? num(rows.lastClosed.closed_at) : null,
