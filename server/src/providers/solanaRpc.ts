@@ -1,16 +1,22 @@
 import { fetchProvider, ProviderError, registerProvider, setRateLimit } from './http.js';
+import { config } from '../config.js';
 import { isSolanaAddress, SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from './solanaAddress.js';
 
 const SOURCE = 'solana_rpc_mint';
-const ENDPOINT = 'https://api.mainnet-beta.solana.com/';
+const PUBLIC_ENDPOINT = 'https://api.mainnet-beta.solana.com/';
+// A dedicated endpoint URL may carry an API key: only its hostname is ever registered or shown.
+const ENDPOINT = config.solanaRpc?.url ?? PUBLIC_ENDPOINT;
+const ENDPOINT_HOST = config.solanaRpc?.host ?? 'api.mainnet-beta.solana.com';
 const MAX_RESPONSE_BYTES = 524_288;
 export const MAX_FAST_MINTS_PER_PASS = 8;
 
 registerProvider({
-  id: SOURCE, name: 'Solana RPC (public finalized mint checks)', sourceClass: 'onchain', markets: ['crypto-dex'],
-  license: 'Solana public RPC terms and shared rate limits apply.', realtime: 'NEAR_REALTIME',
-  requiresCredentials: false, hosts: ['api.mainnet-beta.solana.com'],
-  note: 'Batched finalized mint account observation for FAST research. Public endpoint availability is best effort.',
+  id: SOURCE, name: config.solanaRpc ? 'Solana RPC (dedicated finalized mint checks)' : 'Solana RPC (public finalized mint checks)',
+  sourceClass: 'onchain', markets: ['crypto-dex'],
+  license: config.solanaRpc ? 'Dedicated RPC provider terms apply.' : 'Solana public RPC terms and shared rate limits apply.',
+  realtime: 'NEAR_REALTIME', requiresCredentials: !!config.solanaRpc, hosts: [ENDPOINT_HOST],
+  note: config.solanaRpc ? `Batched finalized mint account observation for FAST research via ${ENDPOINT_HOST}.`
+    : 'Batched finalized mint account observation for FAST research. Public endpoint availability is best effort; set MIA_SOLANA_RPC_URL for a dedicated endpoint.',
 });
 setRateLimit(SOURCE, 12);
 

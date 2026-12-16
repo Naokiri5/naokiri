@@ -215,15 +215,14 @@ function identityReadiness(research: ResearchView | null, mind: Mind) {
 }
 
 function MindCard({ mind, selected, view, onSelect, identityOnly, research }: { mind: Mind; selected: boolean; view: PreflightView; onSelect: () => void; identityOnly: boolean; research: ResearchView | null }) {
-  const titleId = useId();
   const detailId = useId();
   const card = MIND_CARDS[mind];
   const readiness = identityOnly ? identityReadiness(research, mind) : mindReadiness(view);
   return <button type="button" className="mia-mind-card" data-mode={mind.toLowerCase()} aria-pressed={selected}
-    aria-labelledby={titleId} aria-describedby={detailId} onClick={onSelect}>
+    aria-describedby={detailId} onClick={onSelect}>
     <span className="mia-mind-name">
       <Icon name={card.icon} size={17} />
-      <strong id={titleId}>{mind}</strong>
+      <strong>{mind}</strong>
     </span>
     <span className="mia-mind-scope">{card.scope}</span>
     <span className="mia-mind-status" data-tone={readiness.tone}>{readiness.label}</span>

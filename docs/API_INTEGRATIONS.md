@@ -1,26 +1,59 @@
-# Integrations & Licensing Matrix (Part 22.4)
+# Integrations and licensing register
 
-| Provider | Host(s) | Data | Freshness | Credentials | License / restriction | Status |
-|---|---|---|---|---|---|---|
-| Binance public market-data mirror | data-api.binance.vision | 24h tickers, klines, depth, aggTrades, exchangeInfo | Near-real-time (REST polling) | none | Binance ToS; no redistribution | LIVE |
-| Coinbase Exchange | api.exchange.coinbase.com | ticker (cross-venue check) | Near-real-time | none | Coinbase market-data terms | LIVE |
-| Kraken | api.kraken.com | ticker (cross-venue check) | Near-real-time | none | Kraken ToS | LIVE |
-| CoinGecko | api.coingecko.com | market cap, rank, volume | Delayed | none (public tier) | Attribution; commercial use needs paid plan | LIVE |
-| DEX Screener | api.dexscreener.com | token profiles, pairs, liquidity, txns | Near-real-time | none | DEX Screener API terms, 60 req/min | LIVE |
-| Frankfurter (ECB) | api.frankfurter.dev | FX reference fixing | **Daily**, not tradeable | none | ECB reuse with attribution | LIVE (display only) |
-| Google News RSS | news.google.com | headlines | Near-real-time | none | **Personal, non-commercial only**. Replace before commercial use | LIVE |
-| Anthropic Claude API | api.anthropic.com | Trader Joe | — | `ANTHROPIC_API_KEY` | Anthropic Commercial Terms | PENDING_CREDENTIALS |
-| Telegram Bot API | api.telegram.org | notifications | — | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram Bot ToS | PENDING_CREDENTIALS |
-| Equities (Alpaca/Polygon/IEX) | — | stocks | — | API key + exchange data license | vendor | PENDING_CREDENTIALS |
-| Commodities (CME via vendor) | — | futures | — | vendor license | vendor | PENDING_CREDENTIALS |
-| EVM RPC + explorer | — | contract analysis, sell simulation, holders, whale wallets | — | API key | vendor | PENDING_CREDENTIALS |
-| Solana RPC | — | mint/freeze authority, holders | — | API key | vendor | PENDING_CREDENTIALS |
-| X API | — | social | — | OAuth 2.0 PKCE app (paid read tier) | X Developer Agreement | PENDING_CREDENTIALS |
-| Live exchange execution | — | orders | — | trading keys + isolated signer | exchange ToS | **LOCKED by release gate** |
+Checked against the code (`server/src/providers/`) and the Vercel project `mia-a3d2/miaai` on 2026-12-16.
+Values of secrets were not read; only variable names and targets.
 
-Notes
-- Streaming WebSockets are not used: the WebSocket hosts are not allow-listed in the build environment, so REST polling is the
-  documented fallback (Part 29 L0). Event provenance (provider, receive time, candle close time) is still recorded.
-- Binance lists some tokenized-equity tokens as spot pairs (e.g. tickers ending in `B`). MIA treats them as crypto spot
-  instruments with the same safety checks. It does not present them as stock-exchange data.
-- Node's built-in `fetch` ignores `HTTPS_PROXY`. The start scripts set `NODE_USE_ENV_PROXY=1` so proxied environments work.
+## 1. Why none of these run on www.miaai.trade today
+
+Every integration below runs inside the MIA backend. On Vercel that backend deliberately refuses to start
+(`server/src/config.ts`, ADR-INFRA-001): `/api/*` is rewritten to `/api/runtime-gate`, which answers 503
+`runtime_not_certified`. Adding API keys to Vercel does not change that. The integrations start working on the
+site only after the PostgreSQL cutover and durable-runtime work in `docs/engineering/PROJECT_ONE_UNIFIED_MIGRATION.md`.
+Only the Privy wallet identity routes (`MIA_WALLET_PRODUCTION`) are served in production today.
+
+## 2. Market data (built, no keys needed)
+
+| Provider | Host | Used for | Status in code | Action needed |
+|---|---|---|---|---|
+| Binance spot public mirror | data-api.binance.vision | tickers, klines, depth, trades | LIVE | None |
+| Binance USD-M futures | fapi.binance.com | order-flow research, futures truth (research only) | LIVE | **Region:** Binance refuses US connections. `web/vercel.json` sets no function region, so Vercel's default US region would be blocked. Pick a non-US region at cutover, and confirm Binance's terms allow it |
+| Coinbase Exchange | api.exchange.coinbase.com | cross-venue price check | LIVE | None |
+| Kraken | api.kraken.com | cross-venue price check | LIVE | None |
+| CoinGecko | api.coingecko.com | market cap, rank | LIVE (public tier) | Commercial use needs a paid plan |
+| DEX Screener | api.dexscreener.com | Solana token pairs and liquidity | LIVE | 60 requests/min limit |
+| Jupiter | developers.jup.ag (quote API) | Solana quote evidence; swaps stay locked | LIVE (quotes only) | Check current free-tier limits before production load |
+| Raydium | transaction-v1.raydium.io | Solana quote evidence | LIVE (quotes only) | None |
+| Solana public RPC | api.mainnet-beta.solana.com | mint and freeze-authority checks | LIVE, best effort | **Recommended:** a dedicated RPC (Helius, QuickNode or Triton) via `MIA_SOLANA_RPC_URL`. The public endpoint is shared and often rate-limits cloud servers |
+| Frankfurter (ECB) | api.frankfurter.dev | FX reference rate, display only | LIVE | Daily fixing; not tradeable |
+| Google News RSS | news.google.com | headlines | LIVE | **Personal, non-commercial use only.** Replace before any commercial launch |
+
+## 3. Needs your account or key
+
+Set these in Vercel only after the backend is certified (section 1). They are server-side secrets and must never be
+`VITE_`/public variables.
+
+| Integration | Variable(s) | Why | Priority |
+|---|---|---|---|
+| Anthropic Claude (Trader Joe chat) | `ANTHROPIC_API_KEY` (optional `MIA_JOE_MODEL`) | Conversational Trader Joe. Without it Joe uses deterministic commands | High |
+| Telegram alerts | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Owner notifications (protection failures, session events) | High for unattended running |
+| Dedicated Solana RPC | `MIA_SOLANA_RPC_URL` (https only; may contain the API key, never logged) | Reliable FAST token safety checks | Medium |
+| Solana wallet history | provider with transaction-history access | Wallet discovery and whale tracking research | Low |
+| EVM RPC and explorer | Alchemy/Infura + Etherscan keys | Contract checks, holder maps (EVM tokens) | Low |
+| Equities (Alpaca, Polygon) | broker/data key + exchange data licence | Stocks and ETFs. No stock lane exists yet | Later |
+| Forex (OANDA) | account + key | Tradeable FX prices. Frankfurter is reference only | Later |
+| Commodities (CME via vendor) | vendor licence | Futures data | Later |
+| X (Twitter) API | OAuth 2.0 app, paid read tier | Social signals | Later |
+
+## 4. Platform integrations already in Vercel
+
+| Integration | State found | Note |
+|---|---|---|
+| Privy (identity and wallets) | Production variables set: `MIA_PRIVY_APP_ID`, `MIA_PRIVY_OWNER_ID`, `MIA_PRIVY_LOGIN_METHODS`, `MIA_PRIVY_EMBEDDED_WALLETS` | Working for owner sign-in |
+| Neon PostgreSQL (Marketplace, Free plan) | Installed for the team but **linked to no project**. `MIA_CUTOVER_NEON_*` variables exist for **Development only**; `MIA_WALLET_DATABASE_URL` (restricted role) exists for Production | Intentional: the trading database is still a rehearsal. Linking it to Production is part of the approved cutover, not a separate fix |
+| Migration backup store | `MIA_MIGRATION_BACKUP_STORE_ID` and webhook public key, Development only | For the Railway data backup before cutover |
+
+## 5. Locked
+
+| Integration | State |
+|---|---|
+| Live exchange execution (trading keys, signer) | **LOCKED by release gate.** No live venue adapter or signer exists. Requires QA certification, an isolated signer and explicit owner authorization. Trading keys must never have withdrawal permission |

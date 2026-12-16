@@ -24,8 +24,8 @@ test('public landing has editorial content and authenticated terminal entry', as
 
 test('mode previews, strategy stages, and Joe examples are interactive and illustrative', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Preview DEEP' }).click();
-  await expect(page.getByRole('button', { name: 'Preview DEEP' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^DEEP\s*Strategy architect$/ }).click();
+  await expect(page.getByRole('button', { name: /^DEEP\s*Strategy architect$/ })).toHaveAttribute('aria-pressed', 'true');
   const comparison = page.getByRole('group', { name: 'Intelligence comparison' });
   await expect(comparison.getByRole('button', { name: 'DEEP' })).toHaveAttribute('aria-pressed', 'true');
   await comparison.getByRole('button', { name: 'FAST' }).click();

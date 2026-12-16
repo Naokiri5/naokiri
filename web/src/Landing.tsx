@@ -26,11 +26,11 @@ function HeroArt({ mode, setMode }: { mode: IntelligenceMode; setMode: (mode: In
       <img className="atelier-hero-mia" src={miaImage} alt="MIA, a hovering pearl and lavender robot with a luminous lime visor" width="1080" height="1080" fetchPriority="high" />
     </div>
     <div className="atelier-hero-modes" role="group" aria-label="Preview intelligence modes">
-      <button type="button" className="atelier-holo holo-fast" aria-label="Preview FAST" aria-pressed={mode === 'fast'} onClick={() => setMode('fast')}>
+      <button type="button" className="atelier-holo holo-fast" aria-pressed={mode === 'fast'} onClick={() => setMode('fast')}>
         <span className="atelier-icon-tile"><Icon name="bolt" size={20} /></span>
         <span><strong>FAST</strong><small>Discovery radar</small></span>
       </button>
-      <button type="button" className="atelier-holo holo-deep" aria-label="Preview DEEP" aria-pressed={mode === 'deep'} onClick={() => setMode('deep')}>
+      <button type="button" className="atelier-holo holo-deep" aria-pressed={mode === 'deep'} onClick={() => setMode('deep')}>
         <span className="atelier-icon-tile"><Icon name="layers" size={20} /></span>
         <span><strong>DEEP</strong><small>Strategy architect</small></span>
       </button>

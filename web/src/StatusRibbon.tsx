@@ -34,9 +34,9 @@ export function StatusRibbon({ shell, identityOnly = false }: { shell: ShellStat
   const modeCls = !s || model.stale ? 'UNKNOWN' : s.control?.emergency ? 'EMERGENCY' : s.control?.pausedNewOrders ? 'PAUSED' : s.mode === 'OBSERVE' ? 'READ-ONLY' : 'PAPER';
   return <div className="ribbon" role="group" aria-label="Autopilot status">
     {model.segments.map((g) => <button key={g.id} type="button" className={`seg t-${g.tone}`} data-seg={g.id} data-tone={g.tone} title={g.detail}
-      aria-label={`${g.label}: ${g.value}. ${g.detail}`} onClick={() => (g.to ? nav(g.to) : shell.reload())}>
+      aria-label={`${g.label} ${g.value}`} onClick={() => (g.to ? nav(g.to) : shell.reload())}>
       {g.id === 'mode' ? <span className={`mode ${modeCls}`} data-m={s?.display}>{g.value}</span>
-        : <><span className={`dot ${g.tone}`} aria-hidden /><span className="k">{g.label}</span><span className="v">{g.value}</span></>}
+        : <><span className={`dot ${g.tone}`} aria-hidden /><span className="k">{g.label}</span>{' '}<span className="v">{g.value}</span></>}
     </button>)}
   </div>;
 }

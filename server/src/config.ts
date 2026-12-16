@@ -87,6 +87,23 @@ const persistEvidence = env.MIA_OFFLINE !== '1' || !!env.MIA_DATA_DIR;
 const DATA_DIR = persistEvidence ? ensureStorageDirectory(requestedDataDir) : requestedDataDir;
 const EVIDENCE = loadEvidenceKey(DATA_DIR, env.MIA_EVIDENCE_KEY, persistEvidence);
 
+/**
+ * Optional dedicated Solana RPC endpoint (for example Helius, QuickNode or Triton). Server-side only: the URL may carry
+ * an API key, so it is never logged and errors name neither the value nor the key. HTTPS, a DNS hostname, no explicit
+ * port and no user:password are required; anything else refuses startup rather than silently using the public node.
+ */
+export function readSolanaRpcUrl(raw: string | undefined): { url: string; host: string } | null {
+  if (raw == null || raw.trim() === '') return null;
+  const invalid = () => new Error('MIA_SOLANA_RPC_URL must be an https:// URL with a DNS hostname, no port and no user:password.');
+  let u: URL;
+  try { u = new URL(raw.trim()); } catch { throw invalid(); }
+  const host = u.hostname.toLowerCase();
+  const ipLiteral = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[');
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || ipLiteral || !host.includes('.') || host.endsWith('.localhost'))
+    throw invalid();
+  return { url: u.toString(), host };
+}
+
 const intEnv = (name: string, fallback: number, min: number, max: number) => {
   const raw = env[name]; if (raw == null || raw === '') return fallback;
   const n = Number(raw);
@@ -121,6 +138,8 @@ export const config = {
   joeModel: env.MIA_JOE_MODEL ?? 'claude-opus-5-5',
   telegramBotToken: env.TELEGRAM_BOT_TOKEN ?? '',
   telegramChatId: env.TELEGRAM_CHAT_ID ?? '',
+  /** Dedicated Solana RPC; null keeps the shared public endpoint. Contains a secret when set: never log it. */
+  solanaRpc: readSolanaRpcUrl(env.MIA_SOLANA_RPC_URL),
   /** Persistent secret used to authenticate worker evidence packets. Never logged. */
   evidenceKey: EVIDENCE.key,
   evidenceKeySource: EVIDENCE.source,
@@ -141,7 +160,7 @@ export const MIA_ENV_VARS = [
   'MIA_ENGINE_LEASE_TTL_MS', 'MIA_EVIDENCE_KEY', 'MIA_FINANCIAL_WRITER', 'MIA_GIT_SHA', 'MIA_HOST', 'MIA_JOE_MODEL', 'MIA_KB_EMBEDDINGS',
   'MIA_KB_MAX_UPLOAD_MB', 'MIA_LIVE_TESTS', 'MIA_LOG', 'MIA_MAX_EXEC_BOOK_AGE_MS', 'MIA_MFA_ADMIN_DATABASE_URL', 'MIA_OFFLINE', 'MIA_PAPER_SOAK_REVISION', 'MIA_PORT', 'MIA_POSTGRES_MIGRATION_URL',
   'MIA_PRIVY_APP_ID', 'MIA_PRIVY_EMBEDDED_WALLETS', 'MIA_PRIVY_OWNER_ID', 'MIA_PRIVY_VERIFICATION_KEY', 'MIA_PRIVY_LOGIN_METHODS',
-  'MIA_PUBLIC_ORIGIN', 'MIA_RESEARCH_DATABASE_URL', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_TICKER_INTERVAL_MS', 'MIA_WALLET_DATABASE_URL', 'MIA_WALLET_PREVIEW',
+  'MIA_PUBLIC_ORIGIN', 'MIA_RESEARCH_DATABASE_URL', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_SOLANA_RPC_URL', 'MIA_TICKER_INTERVAL_MS', 'MIA_WALLET_DATABASE_URL', 'MIA_WALLET_PREVIEW',
   'MIA_WALLET_PREVIEW_DATABASE_URL', 'MIA_WALLET_PREVIEW_MFA', 'MIA_WALLET_PRODUCTION', 'MIA_WALLET_PRODUCTION_MFA',
   'MIA_WATCHDOG_KEY', 'MIA_WEB_DIST',
 ] as const;

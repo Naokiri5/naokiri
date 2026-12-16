@@ -110,6 +110,8 @@ const PW = z.string().min(1).max(1024);
 const SESSION_STEP_UP = z.object({ password: PW.optional(), otp: z.string().regex(/^\d{6}$/).optional() }).strict();
 const EXPECTED_VERSION = z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional();
 const PAPER_SESSION_VERSION_CHANGED = 'PAPER_SESSION_VERSION_CHANGED';
+/** Step-up proof on otherwise body-less actions; an empty or wrong proof is still refused by stepUp (403), not here. */
+const STEP_UP_BODY = z.object({ password: z.string().max(1024).optional(), otp: z.string().max(12).optional() }).strict();
 /** Run Session: step-up proof plus the owner's mandate (authorized capital and duration). */
 const SESSION_RUN = SESSION_STEP_UP.extend({
   capitalCeiling: z.number().finite().positive().max(1e12),
@@ -147,8 +149,12 @@ function publishSessionChange(req: FastifyRequest) {
   }
 }
 /** Programming/infrastructure faults: these are server errors (500, logged), never "bad request". */
-const isServerFault = (e: any) => e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError
-  || /^ERR_SQLITE|^SQLITE/.test(String(e?.code ?? '')) || /SQLITE_|database is locked/i.test(String(e?.message ?? ''));
+/** Faults that must never echo their message to the browser: runtime bugs, database and network errors. */
+export const isServerFault = (e: any) => e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError
+  || /^ERR_SQLITE|^SQLITE/.test(String(e?.code ?? '')) || /SQLITE_|database is locked/i.test(String(e?.message ?? ''))
+  // PostgreSQL driver errors carry a five-character SQLSTATE plus a severity; socket failures carry an errno code.
+  || (typeof e?.severity === 'string' && /^[0-9A-Z]{5}$/.test(String(e?.code ?? '')))
+  || /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN)$/.test(String(e?.code ?? ''));
 // Per-session budgets for routes that call paid APIs, many upstream endpoints, or run long CPU work.
 const LIMITS = { joe: limiter(10, 5), backtest: limiter(6, 2), analyze: limiter(30, 10), instrument: limiter(60, 20), news: limiter(4, 2), futuresResearch: limiter(8, 2), watchdog: limiter(12, 3) };
 
@@ -709,7 +715,7 @@ export async function routes(app: FastifyInstance) {
 
   // ── strategy lab ──
   app.get('/api/lab', async () => ({ strategies: lab.listStrategies(), backtests: lab.listBacktests(30), universe: lab._universeSymbols() }));
-  app.post('/api/lab/backtest', async (req) => { const b = z.object({ strategyId: z.string().max(60), symbol: z.string().min(1).max(20).regex(/^[A-Za-z0-9]+$/), bars: z.number().int().min(500).max(8000).optional() }).parse(req.body); limit(req, 'backtest', 'backtests'); return lab.runBacktest('owner', b.strategyId, b.symbol.toUpperCase(), b.bars); });
+  app.post('/api/lab/backtest', async (req) => { const b = z.object({ strategyId: z.string().min(1).max(60), symbol: z.string().min(1).max(20).regex(/^[A-Za-z0-9]+$/), bars: z.number().int().min(500).max(8000).optional() }).parse(req.body); limit(req, 'backtest', 'backtests'); return lab.runBacktest('owner', b.strategyId, b.symbol.toUpperCase(), b.bars); });
   app.get('/api/lab/strategy/:id/qualification', async (req, reply) => {
     const id = z.object({ id: z.string().min(1).max(60) }).parse(req.params).id;
     return lab.listStrategies().some((s: { id: string }) => s.id === id) ? lab.strategyQualification(id) : reply.code(404).send({ error: 'unknown strategy' });
@@ -729,9 +735,9 @@ export async function routes(app: FastifyInstance) {
 
   // ── wallet ──
   app.get('/api/wallet', async () => ({ networks: wallet.NETWORKS, addresses: wallet.listAddresses(), withdrawals: wallet.listWithdrawals(), frozen: wallet.withdrawalFrozen(), custody: 'READ-ONLY build: no keys, no signer. Seed phrases are never requested.' }));
-  app.post('/api/wallet/validate', async (req) => { const b = z.object({ network: z.string(), address: z.string().max(120) }).parse(req.body); return wallet.validateAddress(b.network, b.address); });
-  app.post('/api/wallet/address', async (req) => { const b = z.object({ label: z.string().min(1).max(60), network: z.string(), address: z.string().max(120), memo: z.string().max(100).optional() }).parse(req.body); return wallet.addAddress('owner', b.label, b.network, b.address, b.memo); });
-  app.post('/api/wallet/address/:id/verify', async (req) => { stepUp(req, req.body); wallet.verifyAddress('owner', idOf(req)); return { ok: true }; });
+  app.post('/api/wallet/validate', async (req) => { const b = z.object({ network: z.string().max(40), address: z.string().max(120) }).parse(req.body); return wallet.validateAddress(b.network, b.address); });
+  app.post('/api/wallet/address', async (req) => { const b = z.object({ label: z.string().min(1).max(60), network: z.string().max(40), address: z.string().max(120), memo: z.string().max(100).optional() }).parse(req.body); return wallet.addAddress('owner', b.label, b.network, b.address, b.memo); });
+  app.post('/api/wallet/address/:id/verify', async (req) => { stepUp(req, STEP_UP_BODY.parse(req.body ?? {})); wallet.verifyAddress('owner', idOf(req)); return { ok: true }; });
   app.delete('/api/wallet/address/:id', async (req) => { wallet.removeAddress('owner', idOf(req)); return { ok: true }; });
   app.post('/api/wallet/withdraw/preview', async (req) => {
     const { password, ...input } = z.object({ network: z.string().max(40), asset: z.string().max(20), amount: z.number().finite(), addressId: z.string().max(64), password: PW }).parse(req.body);
@@ -751,7 +757,7 @@ export async function routes(app: FastifyInstance) {
   // ── Phase 1 workspaces ──
   app.get('/api/qhef', async () => qhefReport());
   app.get('/api/security', async (req) => securityOverview(tokenOf(req)));
-  app.post('/api/security/sessions/revoke-others', async (req) => { stepUp(req, req.body); return revokeOtherSessions(tokenOf(req)); });
+  app.post('/api/security/sessions/revoke-others', async (req) => { stepUp(req, STEP_UP_BODY.parse(req.body ?? {})); return revokeOtherSessions(tokenOf(req)); });
   app.get('/api/discover', async (req) => discover(z.object({ minVolume: z.coerce.number().min(0).default(1e6) }).parse(req.query ?? {}).minVolume));
   const histFilter = (q: any): HistoryFilter => z.object({ from: z.coerce.number().int().positive().optional(), to: z.coerce.number().int().positive().optional(),
     instrument: z.string().max(20).regex(/^[A-Za-z0-9]*$/).optional(), status: z.enum(['NEW', 'FILLED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'ACTIVE', 'PENDING_APPROVAL']).optional(),
