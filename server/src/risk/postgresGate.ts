@@ -17,6 +17,7 @@ import { postgresStrategyQualification } from '../lab/postgresQualification.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { postgresInteger, type PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import { postgresRuntimeIntegrity } from '../ops/postgresRuntimeIntegrity.js';
+import { postgresStorageStatus } from '../ops/postgresStorage.js';
 import type { StorageStatus } from '../ops/storage.js';
 import { executableMarkFor } from '../portfolio/executableMarks.js';
 import { PAPER_ACCOUNT, type PositionRow } from '../portfolio/ledger.js';
@@ -28,10 +29,14 @@ import { postgresEntryHistory } from './postgresEntryThrottle.js';
 import { readRiskSnapshot, RISK_READ_TIMEOUT_MS } from './postgresRiskRead.js';
 import { postgresStrategyAdmission } from './postgresStrategyAdmission.js';
 
-export interface PostgresGateHost {
-  /** Storage capacity of the authoritative database's host, as the incumbent storageStatus reports it. */
-  storage: (nowTs: number) => StorageStatus;
-}
+/**
+ * Where the gate's storage capacity comes from. `storageQuotaBytes` measures the PostgreSQL database itself against the
+ * plan quota inside the same snapshot (ops/postgresStorage.ts; null or a failed read is UNKNOWN and denies new entries).
+ * `storage` supplies a status the caller measured, as the incumbent storageStatus reports it (rehearsal and tests).
+ */
+export type PostgresGateHost =
+  | { storage: (nowTs: number) => StorageStatus }
+  | { storageQuotaBytes: number | null };
 
 /** A read performed up front, replayed when the gate asks: its value, or the error it raised. */
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -86,7 +91,7 @@ export async function evaluateRiskPostgres(query: PgQuery, p: RiskProposal, nowT
   const policy = await settle(async () => { await requireConsistentReads(query); return postgresStoredPolicy(query); });
   const reads: RiskReads = {
     policy: () => replay(policy),
-    protection: unread('protection'), storage: host.storage, evidenceIntegrity: unread('evidenceIntegrity'),
+    protection: unread('protection'), storage: 'storage' in host ? host.storage : unread('storage'), evidenceIntegrity: unread('evidenceIntegrity'),
     runtimeIntegrity: unread('runtimeIntegrity'), strategyAdmission: unread('strategyAdmission'), qualification: unread('qualification'),
     openPositions: unread('openPositions'), accountState: unread('accountState'), entryHistory: unread('entryHistory'),
   };
@@ -105,6 +110,8 @@ export async function evaluateRiskPostgres(query: PgQuery, p: RiskProposal, nowT
       await settle(() => postgresEntryHistory(query, { account, instrumentId: p.instrumentId, idempotencyKey: p.idempotencyKey,
         nowTs, windowMs: pol.entryFrequencyWindowMs ?? 0 })),
     ];
+    // Measured last: a failed size read could abort the transaction, and the reads above must not depend on it.
+    const storage = 'storageQuotaBytes' in host ? await postgresStorageStatus(query, host.storageQuotaBytes, nowTs) : null;
     // Each replay checks that the gate asks with the arguments the snapshot was read for.
     const expect = (ok: boolean, name: string) => { if (!ok) throw new Error(`RISK_READ_ARGUMENTS_CHANGED: ${name}`); };
     Object.assign(reads, {
@@ -121,6 +128,7 @@ export async function evaluateRiskPostgres(query: PgQuery, p: RiskProposal, nowT
         return replay(history);
       },
     } satisfies Partial<RiskReads>);
+    if (storage) reads.storage = (t: number) => { expect(t === nowTs, 'storage'); return storage; };
   }
   return evaluateRiskWith(reads, p, nowTs);
 }
