@@ -30,7 +30,7 @@ export interface RuntimeIntegrityStatus { ok: boolean; reasons: string[]; record
 
 const isFailedCheck = (f: unknown): f is { name: string; detail: string } =>
   !!f && typeof f === 'object' && typeof (f as { name?: unknown }).name === 'string' && typeof (f as { detail?: unknown }).detail === 'string';
-const isRecord = (v: unknown): v is RuntimeIntegrityRecord => {
+export const isRuntimeIntegrityRecord = (v: unknown): v is RuntimeIntegrityRecord => {
   if (!v || typeof v !== 'object') return false;
   const r = v as Partial<Record<keyof RuntimeIntegrityRecord, unknown>>;
   if (!Number.isSafeInteger(r.checkedAt) || (r.checkedAt as number) <= 0 || typeof r.ok !== 'boolean') return false;
@@ -45,7 +45,7 @@ const isRecord = (v: unknown): v is RuntimeIntegrityRecord => {
 };
 
 function readRecord(): { record: RuntimeIntegrityRecord | null; invalid: boolean } {
-  const { value, invalid } = readValidatedSetting(RUNTIME_INTEGRITY_KEY, isRecord);
+  const { value, invalid } = readValidatedSetting(RUNTIME_INTEGRITY_KEY, isRuntimeIntegrityRecord);
   return { record: value, invalid };
 }
 
@@ -86,7 +86,12 @@ export function refreshRuntimeIntegrity(run: typeof takeoverIntegrity, nowTs = D
 
 /** What the risk gate consults on every entry evaluation. Cheap: one settings read. */
 export function runtimeIntegrityStatus(nowTs = Date.now(), fence?: LeaseFence): RuntimeIntegrityStatus {
-  const { record, invalid } = readRecord();
+  return runtimeIntegrityFrom(readRecord(), nowTs, fence);
+}
+
+/** The verdict over an already-read stored result; shared with the PostgreSQL rehearsal reader (BrainOS G2). */
+export function runtimeIntegrityFrom(stored: { record: RuntimeIntegrityRecord | null; invalid: boolean }, nowTs: number, fence?: LeaseFence): RuntimeIntegrityStatus {
+  const { record, invalid } = stored;
   const reasons: string[] = [];
   if (!Number.isSafeInteger(nowTs) || nowTs <= 0) reasons.push('RUNTIME_INTEGRITY_INVALID: invalid evaluation clock');
   if (invalid) reasons.push('RUNTIME_INTEGRITY_INVALID: stored integrity result is malformed');

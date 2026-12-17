@@ -13,8 +13,14 @@ export function setSetting(key: string, value: unknown) {
  * so callers that gate on stored state can fail closed. A missing key is { value: null, invalid: false }.
  */
 export function readValidatedSetting<T>(key: string, valid: (v: unknown) => v is T): { value: T | null; invalid: boolean } {
+  return validatedSettingFrom(get<{ value: unknown }>('SELECT value FROM settings WHERE key=?', key), valid);
+}
+
+/** The same validation over an already-read settings row, so the PostgreSQL rehearsal readers reach identical results. */
+export function validatedSettingFrom<T>(row: { value: unknown } | null | undefined, valid: (v: unknown) => v is T): { value: T | null; invalid: boolean } {
+  if (!row) return { value: null, invalid: false };
   let raw: unknown;
-  try { raw = getSetting<unknown>(key, null); } catch { return { value: null, invalid: true }; }
+  try { raw = JSON.parse(String(row.value)); } catch { return { value: null, invalid: true }; }
   if (raw === null) return { value: null, invalid: false };
   return valid(raw) ? { value: raw, invalid: false } : { value: null, invalid: true };
 }

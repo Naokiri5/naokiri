@@ -12,9 +12,11 @@ import { invalidQualificationEvidence, qualifyEvidence, type QualificationReport
  * Out-of-sample evidence for the strategy's current version: OOS trades from the newest backtest per instrument,
  * preferring the current fill model. `backtestRuns` counts every stored run of this version (all trials, kept or not).
  */
-type StoredBacktest = { id: string; instrument: string; interval: string; created_at: number; result: string };
+export type StoredBacktest = { id: string; instrument: string; interval: string; created_at: number; result: string };
+/** Evidence rows, newest first; the order and the exact field types are part of the verdict's content key. */
+export const EVIDENCE_ORDER = 'created_at DESC, id DESC';
 const evidenceRows = (strategyId: string) => all<StoredBacktest>(
-  'SELECT id, instrument, interval, created_at, result FROM backtests WHERE strategy_id=? ORDER BY created_at DESC, id DESC', strategyId);
+  `SELECT id, instrument, interval, created_at, result FROM backtests WHERE strategy_id=? ORDER BY ${EVIDENCE_ORDER}`, strategyId);
 
 export function oosCohort(strategyId: string) {
   return cohortFromRows(strategyId, evidenceRows(strategyId));
@@ -55,8 +57,12 @@ function cohortFromRows(strategyId: string, rows: readonly StoredBacktest[]) {
  */
 const verdicts = new Map<string, { key: string; report: QualificationReport }>();
 export function strategyQualification(strategyId: string): QualificationReport {
+  return strategyQualificationFromRows(strategyId, evidenceRows(strategyId));
+}
+
+/** The verdict over already-read evidence rows; shared with the PostgreSQL rehearsal reader (BrainOS G2). */
+export function strategyQualificationFromRows(strategyId: string, rows: readonly StoredBacktest[]): QualificationReport {
   const version = strategyById(strategyId)?.version ?? null;
-  const rows = evidenceRows(strategyId);
   const hash = createHash('sha256').update(J([version, BACKTEST_MODEL_VERSION]));
   for (const row of rows) hash.update(J(row));
   const key = hash.digest('hex');

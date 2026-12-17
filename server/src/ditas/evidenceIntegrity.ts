@@ -66,9 +66,51 @@ function isHashCheck(v: any): v is HashCheck {
 
 const readSetting = readValidatedSetting;
 
+/** A stored outcome row with the incumbent SQLite field types (integers as numbers, REAL as numbers, text as strings). */
+export type OutcomeRow = Parameters<typeof storedContentHash>[0] & { hash: string };
+
+/**
+ * What the verdict reads from a store (BrainOS G2): both settings, validated; the MISMATCH outcomes in order; the
+ * unlinked closed positions; and the stored outcome rows for every finding candidate (mismatched and flagged ids).
+ */
+export interface EvidenceIntegrityFacts {
+  acks: { value: Acknowledgement[] | null; invalid: boolean };
+  check: { value: HashCheck | null; invalid: boolean };
+  mismatchedIds: string[];
+  unlinked: string[];
+  outcomes: ReadonlyMap<string, OutcomeRow>;
+}
+
+export const isAcknowledgements = (v: unknown): v is Acknowledgement[] => Array.isArray(v) && v.every(isAck);
+export { isHashCheck };
+/** Explicit dialect choices for the evidence queries; the order is part of the verdict. */
+export function evidenceIntegrityQueries(dialect: 'sqlite' | 'postgres') {
+  const n = (i: number) => (dialect === 'sqlite' ? '?' : `$${i}`);
+  return {
+    setting: `SELECT value FROM settings WHERE key=${n(1)}`,
+    mismatched: "SELECT position_id FROM ditas_trade_outcomes WHERE settlement='MISMATCH' ORDER BY closed_at, position_id",
+    unlinked: `SELECT p.id FROM positions p LEFT JOIN ditas_trade_outcomes t ON t.position_id=p.id
+    WHERE p.account=${n(1)} AND p.status='CLOSED' AND (p.closed_at IS NULL OR p.closed_at<${n(2)}) AND t.position_id IS NULL ORDER BY p.closed_at, p.id LIMIT 100`,
+  };
+}
+const SQLITE = evidenceIntegrityQueries('sqlite');
+
+/** Incumbent SQLite facts. */
+export function readEvidenceIntegritySqlite(nowTs: number): EvidenceIntegrityFacts {
+  const acks = readSetting(ACK_KEY, isAcknowledgements);
+  const check = readSetting(HASH_CHECK_KEY, isHashCheck);
+  const mismatchedIds = all<{ position_id: string }>(SQLITE.mismatched).map((r) => r.position_id);
+  const unlinked = all<{ id: string }>(SQLITE.unlinked, PAPER_ACCOUNT, nowTs - LINK_GRACE_MS).map((r) => r.id);
+  const outcomes = new Map<string, OutcomeRow>();
+  for (const id of [...mismatchedIds, ...(check.value?.tampered ?? [])]) {
+    const row = get<OutcomeRow>('SELECT * FROM ditas_trade_outcomes WHERE position_id=?', id);
+    if (row) outcomes.set(id, row);
+  }
+  return { acks, check, mismatchedIds, unlinked, outcomes };
+}
+
 /** The finding for one stored outcome row, re-hashed now. A row that cannot be hashed has no content hash. */
-function finding(positionId: string, kind: FindingKind): Finding | null {
-  const row = get<any>('SELECT * FROM ditas_trade_outcomes WHERE position_id=?', positionId);
+function finding(row: OutcomeRow | undefined, positionId: string, kind: FindingKind): Finding | null {
   if (!row) return null;
   let contentHash: string | null = null;
   try { contentHash = storedContentHash(row); } catch { contentHash = null; }
@@ -78,23 +120,26 @@ const sameVersion = (a: Finding, b: Finding) => a.positionId === b.positionId &&
 
 export function evaluateEvidenceIntegrity(nowTs = Date.now()): EvidenceIntegrity {
   if (!positiveTime(nowTs)) throw new Error('INVALID_INTEGRITY_TIME');
+  return evidenceIntegrityFrom(readEvidenceIntegritySqlite(nowTs), nowTs);
+}
+
+/** The pure verdict over facts from either store, in the incumbent reason order. */
+export function evidenceIntegrityFrom(facts: EvidenceIntegrityFacts, nowTs: number): EvidenceIntegrity {
+  if (!positiveTime(nowTs)) throw new Error('INVALID_INTEGRITY_TIME');
   const reasons: string[] = [];
-  const acks = readSetting(ACK_KEY, (v): v is Acknowledgement[] => Array.isArray(v) && v.every(isAck));
-  const check = readSetting(HASH_CHECK_KEY, isHashCheck);
+  const { acks, check } = facts;
   if (acks.invalid) reasons.push('EVIDENCE_INTEGRITY_INVALID: stored acknowledgements are malformed');
   if (check.invalid) reasons.push('EVIDENCE_INTEGRITY_INVALID: stored hash check is malformed');
   const acknowledged = (f: Finding) => (acks.value ?? []).some((a) => sameVersion(a, f));
-  const open = (ids: string[], kind: FindingKind) => ids.map((id) => finding(id, kind)).filter((f): f is Finding => !!f && !acknowledged(f));
+  const open = (ids: string[], kind: FindingKind) => ids.map((id) => finding(facts.outcomes.get(id), id, kind)).filter((f): f is Finding => !!f && !acknowledged(f));
 
-  const mismatched = open(all<{ position_id: string }>("SELECT position_id FROM ditas_trade_outcomes WHERE settlement='MISMATCH' ORDER BY closed_at, position_id").map((r) => r.position_id), 'MISMATCH');
+  const mismatched = open(facts.mismatchedIds, 'MISMATCH');
   if (mismatched.length) reasons.push(`SETTLEMENT_MISMATCH: ${mismatched.length} unacknowledged trade settlement(s) disagree with the ledger`);
-  const unlinked = all<{ id: string }>(`SELECT p.id FROM positions p LEFT JOIN ditas_trade_outcomes t ON t.position_id=p.id
-    WHERE p.account=? AND p.status='CLOSED' AND (p.closed_at IS NULL OR p.closed_at<?) AND t.position_id IS NULL ORDER BY p.closed_at, p.id LIMIT 100`,
-  PAPER_ACCOUNT, nowTs - LINK_GRACE_MS).map((r) => r.id);
+  const unlinked = facts.unlinked;
   if (unlinked.length) reasons.push(`OUTCOMES_NOT_LINKED: ${unlinked.length}${unlinked.length === 100 ? '+' : ''} closed trade(s) unlinked for more than ${LINK_GRACE_MS / 60_000} minutes or without a close time`);
   const tampered = open(check.value?.tampered ?? [], 'TAMPERED');
   // A flagged record that has since disappeared stays a finding; it cannot be acknowledged.
-  const vanished = (check.value?.tampered ?? []).filter((id) => !get('SELECT 1 FROM ditas_trade_outcomes WHERE position_id=?', id));
+  const vanished = (check.value?.tampered ?? []).filter((id) => !facts.outcomes.has(id));
   if (vanished.length) reasons.push(`TAMPERED_RECORD_MISSING: ${vanished.length} flagged outcome record(s) no longer exist`);
   if (tampered.length) reasons.push(`OUTCOME_RECORDS_ALTERED: ${tampered.length} unacknowledged outcome record(s) fail hash verification`);
   if (check.value?.lastError) reasons.push(`HASH_CHECK_FAILED: the last outcome hash check could not run (${check.value.lastError})`);
