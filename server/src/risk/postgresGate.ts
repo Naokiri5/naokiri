@@ -6,8 +6,9 @@
  * itself. Storage capacity is a property of the host, so the caller supplies it.
  *
  * `evaluateRiskPostgres` runs on the caller's query, so a locked entry unit can evaluate inside its own transaction;
- * `readRiskPostgres` wraps it in one bounded read-only snapshot. The caller's transaction must be REPEATABLE READ or
- * SERIALIZABLE, and a rejected promise (BEGIN, SET LOCAL or COMMIT failing) must be treated as a denial. Not wired into the runtime: SQLite stays the only
+ * `readRiskPostgres` wraps it in one bounded read-only snapshot. The caller's transaction must be a snapshot or hold the
+ * ledger lock (see requireConsistentReads), and a rejected promise (BEGIN, SET LOCAL or COMMIT failing) must be treated
+ * as a denial. `evaluateRiskPostgresLocked` runs it inside a locked write unit without disturbing that unit. Not wired into the runtime: SQLite stays the only
  * authoritative store until the single-writer switch (G3).
  */
 import { J, P } from '../db/db.js';
@@ -24,7 +25,7 @@ import { evaluateRiskWith, type RiskDecision, type RiskProposal, type RiskReads 
 import { RiskPolicy } from './policy.js';
 import { postgresAccountProtection } from './postgresAccountProtection.js';
 import { postgresEntryHistory } from './postgresEntryThrottle.js';
-import { readRiskSnapshot } from './postgresRiskRead.js';
+import { readRiskSnapshot, RISK_READ_TIMEOUT_MS } from './postgresRiskRead.js';
 import { postgresStrategyAdmission } from './postgresStrategyAdmission.js';
 
 export interface PostgresGateHost {
@@ -65,18 +66,24 @@ async function postgresStoredPolicy(query: PgQuery): Promise<{ version: number; 
 
 /**
  * The gate reads open positions more than once (capacity and correlation, then equity and stress), so every read must
- * see one snapshot. Under READ COMMITTED a position committed between them would be counted in one and missing from the
- * other; refuse to evaluate in that case. The error is replayed as the policy read, so the gate denies before any sizing.
+ * see the same positions. Either the transaction is a snapshot (REPEATABLE READ or SERIALIZABLE), or it holds the ledger
+ * lock that every PostgreSQL position writer takes before writing positions (exec/postgresUnit lockFinancialTables), so
+ * no position can change while the gate reads. Otherwise refuse: the error is replayed as the policy read, so the gate
+ * denies before any sizing.
  */
-async function requireSnapshotIsolation(query: PgQuery): Promise<void> {
-  const level = String((await query("SELECT current_setting('transaction_isolation') AS level"))[0]?.level ?? '');
-  if (level !== 'repeatable read' && level !== 'serializable') throw new Error(`RISK_READ_NOT_SNAPSHOT: isolation is ${level || 'unknown'}`);
+async function requireConsistentReads(query: PgQuery): Promise<void> {
+  const [row] = await query(`SELECT current_setting('transaction_isolation') AS level,
+    EXISTS (SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND relation='ledger_entries'::regclass
+      AND mode IN ('ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock') AND granted) AS ledger_locked`);
+  const level = String(row?.level ?? '');
+  if (level === 'repeatable read' || level === 'serializable' || row?.ledger_locked === true) return;
+  throw new Error(`RISK_READ_NOT_SNAPSHOT: isolation is ${level || 'unknown'} without the ledger lock`);
 }
 
 /** Reads every gate input for this proposal from one snapshot, then evaluates the incumbent gate over them. */
 export async function evaluateRiskPostgres(query: PgQuery, p: RiskProposal, nowTs: number, host: PostgresGateHost): Promise<RiskDecision> {
   const account = PAPER_ACCOUNT;
-  const policy = await settle(async () => { await requireSnapshotIsolation(query); return postgresStoredPolicy(query); });
+  const policy = await settle(async () => { await requireConsistentReads(query); return postgresStoredPolicy(query); });
   const reads: RiskReads = {
     policy: () => replay(policy),
     protection: unread('protection'), storage: host.storage, evidenceIntegrity: unread('evidenceIntegrity'),
@@ -116,6 +123,22 @@ export async function evaluateRiskPostgres(query: PgQuery, p: RiskProposal, nowT
     } satisfies Partial<RiskReads>);
   }
   return evaluateRiskWith(reads, p, nowTs);
+}
+
+/**
+ * The gate inside a caller's locked write unit (the entry booking). Its reads run under a savepoint with the risk-read
+ * statement timeout; the savepoint is always rolled back afterwards, which undoes the timeout and clears any read error
+ * that aborted it, while keeping every lock the unit took before. The gate only reads, so nothing else is undone.
+ */
+export async function evaluateRiskPostgresLocked(query: PgQuery, p: RiskProposal, nowTs: number, host: PostgresGateHost): Promise<RiskDecision> {
+  await query('SAVEPOINT mia_risk_gate');
+  try {
+    await query(`SET LOCAL statement_timeout = ${RISK_READ_TIMEOUT_MS}`);
+    return await evaluateRiskPostgres(query, p, nowTs, host);
+  } finally {
+    await query('ROLLBACK TO SAVEPOINT mia_risk_gate');
+    await query('RELEASE SAVEPOINT mia_risk_gate');
+  }
 }
 
 export function readRiskPostgres(session: PostgresRehearsalSession, p: RiskProposal, nowTs: number, host: PostgresGateHost): Promise<RiskDecision> {

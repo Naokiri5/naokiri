@@ -168,7 +168,7 @@ export class PostgresBundleSettlement {
       // Every leg re-enters the shared entry unit under the same locks. The earlier legs' ledger debits, positions and
       // open risk are visible to the later legs' capacity checks, but nothing is committed until the whole bundle is.
       const result = await settlePostgresEntryUnit(query, {
-        fence, at, report, actor: 'bot', authorization: leg.authorization, admission: leg.admission,
+        fence, at, report, actor: 'bot', authorization: leg.authorization, admission: leg.admission, riskGate: leg.riskGate,
         priceEntry: (qty, nowTs) => {
           const priced = leg.priceEntry(qty, nowTs);
           if (!('reason' in priced) && typeof priced.bookAt === 'number') bookAt[i] = priced.bookAt;

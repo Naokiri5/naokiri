@@ -31,6 +31,7 @@ import type { LeaseFence } from '../src/ops/leaseContract.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
+import { storageStatus } from '../src/ops/storage.js';
 import { classifyEntryScope, strategyConfigVersion } from '../src/ops/tradingMandate.js';
 import { reconcile } from '../src/portfolio/calendar.js';
 import { cashBalance, ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
@@ -240,6 +241,22 @@ describe('PAPER bundles: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await settle({ ...base, legs, plan: { ...plan, capitalUnits: plan.capitalUnits - 1 } }))
       .toEqual({ ok: false, reason: 'BUNDLE_INTENT_CONFLICT' });
     expect(await pgFinancialRows()).toEqual(before);
+  }, 60_000);
+
+  it('re-runs the PostgreSQL risk gate for every leg, with its bundle reduction', async () => {
+    await importSnapshot();
+    const before = await pgFinancialRows();
+    const base = request();
+    const gated = { ...base, legs: base.legs.map(leg => ({ ...leg, riskGate: { storage: storageStatus } })) };
+    // A failed runtime integrity record only in PostgreSQL: the unit's own admission does not read it, the gate does.
+    const integrity = String((await query(`SELECT value FROM settings WHERE key='ops.runtimeIntegrity'`))[0].value);
+    await query(`UPDATE settings SET value=$1 WHERE key='ops.runtimeIntegrity'`, [JSON.stringify({ ...JSON.parse(integrity), ok: false })]);
+    expect(await settle(gated)).toMatchObject({ ok: false, reason: expect.stringMatching(/^LAST_MOMENT_RISK_DENY: .*INTEGRITY/) });
+    expect(await pgFinancialRows()).toEqual(before);
+    await query(`UPDATE settings SET value=$1 WHERE key='ops.runtimeIntegrity'`, [integrity]);
+    // With the gate allowing each leg under its equal-share reduction, the bundle books.
+    expect(await settle(gated)).toMatchObject({ ok: true, replayed: false });
+    expect(await query('SELECT 1 FROM positions')).toHaveLength(2);
   }, 60_000);
 
   it('rolls back the first leg, its ledger debits and fill evidence when a later leg is refused', async () => {

@@ -2,7 +2,7 @@
 // exactly (decision, reason codes in order, evaluated fields, sizing, policy version) on the same snapshot, market data
 // and clock: allowed and sized entries, every family of denial, and fail-closed read errors.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGlite } from '@electric-sql/pglite';
@@ -182,5 +182,25 @@ describe('risk gate: SQLite and PostgreSQL rehearsal reach the same decision', (
     expect(r.decision).toBe('DENY');
     expect(r.reasonCodes[0]).toMatch(/RISK_READ_NOT_SNAPSHOT: isolation is read committed/);
     expect(r.sizing).toBeNull();
+  });
+
+  it('relies only on position writers that take the ledger lock first', () => {
+    // Inside a READ COMMITTED write unit the gate accepts the ledger lock in place of a snapshot, because every
+    // PostgreSQL position writer takes it (lockFinancialTables) before writing positions. Keep that true. The snapshot
+    // import (ops/postgresMigration.ts) writes tables generically into an empty schema before any unit runs.
+    const src = join(__dirname, '../src');
+    const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.ts') && f !== join('ops', 'postgresMigration.ts'));
+    const write = /(INSERT INTO|UPDATE|DELETE FROM)\s+positions\b/;
+    const writers = files.map(f => [f, readFileSync(join(src, f), 'utf8')] as const)
+      .filter(([, text]) => write.test(text) && /PgQuery|query\(`/.test(text) && /\$1/.test(text));
+    expect(writers.map(([f]) => f)).toContain(join('exec', 'postgresSettlement.ts'));
+    for (const [f, text] of writers) {
+      // Every function that writes positions takes the ledger lock before its first positions write.
+      for (const fn of text.split(/\n(?=(?:export )?(?:async )?function )/).filter(part => write.test(part))) {
+        const lockAt = fn.indexOf('lockFinancialTables(query)'), writeAt = fn.search(write);
+        const caller = /settlePostgresEntryUnit|postgresExitUnit/.test(fn.slice(0, 200));
+        expect(caller || (lockAt >= 0 && lockAt < writeAt), `${f}: ${fn.slice(0, 80)}`).toBe(true);
+      }
+    }
   });
 });

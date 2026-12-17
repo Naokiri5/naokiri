@@ -33,6 +33,7 @@ import { reconcile } from '../src/portfolio/calendar.js';
 import { ledger, openPositions, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { PostgresPaperReconciliation } from '../src/portfolio/postgresReconciliation.js';
 import { evaluateRisk } from '../src/risk/gate.js';
+import { storageStatus } from '../src/ops/storage.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 
 const key = Buffer.alloc(32, 81);
@@ -209,6 +210,37 @@ describe('F2 paired replay: one PAPER lifecycle ends identically on SQLite and P
     expect(verifyAuditChain(await query('SELECT id::int AS id, ts::text AS ts, actor, action, detail, prev_hash, hash FROM audit_log ORDER BY id')
       .then(rows => rows.map(r => ({ ...r, ts: Number(r.ts) }))))).toMatchObject({ ok: true });
   }, 60_000);
+
+  it('re-runs the canonical risk gate on PostgreSQL inside the booking unit', async () => {
+    const t0 = Date.now();
+    const report = entryReport(instrument, last, t0 - 1);
+    await importSnapshot();
+    const entries = new PostgresEntrySettlement(new PostgresRehearsalSession(query, schema));
+    const gated = (auth = authorization(report, t0)): PostgresEntryRequest => ({ ...entryRequest(report, t0, { price: last, impactBps: 0, basis: 'BOOK' }, auth),
+      riskGate: { storage: storageStatus } });
+    const pgCount = async (sql: string) => Number((await query(sql))[0].n);
+
+    // An authorization wider than the PostgreSQL gate allows is refused and recorded, and nothing is booked.
+    const wide = authorization(report, t0);
+    expect(await entries.settle(gated({ ...wide, qty: wide.qty * 2 }))).toMatchObject({ ok: false, recorded: true,
+      reason: expect.stringMatching(/^AUTHORIZATION_EXCEEDS_POSTGRES_GATE/) });
+    expect(await pgCount(`SELECT COUNT(*)::int AS n FROM positions`)).toBe(0);
+    await query(`DELETE FROM orders WHERE client_order_id=$1`, [`entry-${report.candidateId}`]);
+
+    // A failed runtime integrity record that exists only in PostgreSQL is not part of the unit's own admission: only
+    // the gate, reading PostgreSQL under the unit's locks, refuses it.
+    const integrity = String((await query(`SELECT value FROM settings WHERE key='ops.runtimeIntegrity'`))[0].value);
+    await query(`UPDATE settings SET value=$1 WHERE key='ops.runtimeIntegrity'`, [JSON.stringify({ ...JSON.parse(integrity), ok: false })]);
+    expect(await entries.settle(gated())).toMatchObject({ ok: false, recorded: true, reason: expect.stringMatching(/^LAST_MOMENT_RISK_DENY: .*INTEGRITY/) });
+    expect(await pgCount(`SELECT COUNT(*)::int AS n FROM positions`)).toBe(0);
+    await query(`UPDATE settings SET value=$1 WHERE key='ops.runtimeIntegrity'`, [integrity]);
+    await query(`DELETE FROM orders WHERE client_order_id=$1`, [`entry-${report.candidateId}`]);
+
+    // With the gate allowing it, the entry books exactly as without the re-check, and the unit keeps its locks and
+    // transaction: the gate's savepoint is rolled back, so its statement timeout does not outlive it.
+    expect(await entries.settle(gated())).toMatchObject({ ok: true });
+    expect(await pgCount(`SELECT COUNT(*)::int AS n FROM positions WHERE status='OPEN'`)).toBe(1);
+  });
 
   it('keeps SQLite as the only authorized financial writer', () => {
     expect(config.financialWriter).toBe('sqlite');
