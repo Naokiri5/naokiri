@@ -204,7 +204,7 @@ export interface PostgresEntryRequest {
   report: DecisionReport;
   /**
    * Exact output of the canonical risk gate and entry authorization (SQLite-evaluated, F6.04), bound to this decision,
-   * instrument and expiry. With `riskGate`, the gate is also re-run on PostgreSQL state under this unit's locks and this
+   * instrument and expiry. The gate is also re-run on PostgreSQL state under this unit's locks (`riskGate`) and this
    * authorization must fit inside the one it issues.
    */
   authorization: { decisionId: string; instrumentId: string; expiresAt: number; qty: number; policyVersion: number; sizing: EntrySizing;
@@ -226,12 +226,12 @@ export interface PostgresEntryRequest {
    */
   actor?: 'bot' | 'owner';
   /**
-   * When given, the canonical risk gate is re-run on PostgreSQL state inside this unit, under its fence and financial
-   * locks (BrainOS G2), exactly where SQLite re-runs it under its write lock. The booking needs the gate to allow it
+   * Required: the canonical risk gate is re-run on PostgreSQL state inside this unit, under its fence and financial
+   * locks (BrainOS G2), exactly where SQLite re-runs it under its write lock. A request without it is refused. The booking needs the gate to allow it
    * now, and the supplied authorization must fit inside the one the gate issues (same policy version, no larger
    * quantity, limit price or cost). Host inputs: storage capacity of the PostgreSQL host.
    */
-  riskGate?: PostgresGateHost;
+  riskGate: PostgresGateHost;
 }
 export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string; recorded?: true };
 
@@ -397,7 +397,7 @@ async function postgresGateDenial(query: PgQuery, request: PostgresEntryRequest,
     instrumentId: report.instrumentId, strategyId: report.strategy.id, strategyVersion: report.strategy.version, side: 'buy',
     entryPrice: report.entryRef, stopPrice: report.stopLoss, idempotencyKey: `entry-${report.candidateId}`, traceId: report.traceId,
     ...(bundle ? { reduction: { maxCost: fromUnits(bundle.costUnits), maxLoss: fromUnits(bundle.riskUnits) } } : {}),
-  }, at, request.riskGate!);
+  }, at, request.riskGate);
   const allowed = fresh.decision === 'ALLOW' || (fresh.decision === 'NEEDS_REVIEW' && actor === 'owner');
   if (!allowed || !fresh.sizing) return { reason: `LAST_MOMENT_RISK_${fresh.decision}: ${fresh.reasonCodes.join('; ')}` };
   const issued = issueEntryAuthorization(fresh, { account: PAPER_ACCOUNT, instrumentId: report.instrumentId, decisionId: report.id,
@@ -506,13 +506,12 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
   const parsed = RiskPolicy.safeParse(stored);
   if (!parsed.success) return await reject('POLICY_INVALID: stored risk policy fails validation');
   const pol = parsed.data;
-  // With the PostgreSQL gate, its own sizing bounds the fill checks below, as SQLite uses its fresh gate's sizing.
-  let sizing = auth.sizing;
-  if (request.riskGate) {
-    const gated = await postgresGateDenial(query, request, actor, control, expiresAt, bundle);
-    if ('reason' in gated) return await reject(gated.reason);
-    sizing = gated.sizing;
-  }
+  // The PostgreSQL gate's own sizing bounds the fill checks below, as SQLite uses its fresh gate's sizing. No booking
+  // without it: a caller that omits the gate (untyped code) is refused, never booked on the supplied sizing alone.
+  if (!request.riskGate || typeof request.riskGate !== 'object') return await reject('RISK_GATE_REQUIRED: the PostgreSQL gate must re-run inside the booking unit');
+  const gated = await postgresGateDenial(query, request, actor, control, expiresAt, bundle);
+  if ('reason' in gated) return await reject(gated.reason);
+  const sizing = gated.sizing;
 
   const qty = auth.qty;
   if (bounds && qty > bounds.qty) return await reject('APPROVAL_QTY_EXCEEDED: re-evaluate before approving a larger entry');

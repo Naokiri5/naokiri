@@ -137,6 +137,7 @@ describe('F2 paired replay: one PAPER lifecycle ends identically on SQLite and P
     fence, at, report, actor: 'bot', authorization: auth,
     admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
     priceEntry: () => ({ ...fill, bookAt: market.deep.get(report.instrumentId)!.book!.ts }),
+    riskGate: { storage: storageStatus },
   });
   const pgPosition = async (decisionId: string) => (await query(`SELECT id, qty FROM positions WHERE decision_id=$1`, [decisionId]))[0];
   const exitRequest = (positionId: string, wantQty: number, expectedQty: number, at: number, fill: { price: number; impactBps: number; basis: string } | null,

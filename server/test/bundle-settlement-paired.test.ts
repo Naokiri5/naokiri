@@ -195,7 +195,7 @@ describe('PAPER bundles: SQLite OMS and PostgreSQL rehearsal agree', () => {
         authorization: authorizationFor(report, gate(report, now, reduction), now),
         admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
         priceEntry: bookPrice(report), exitDepthVerified: exitDepth(report), quoteFresh: () => true,
-        lastCandleAt: market.deep.get(report.instrumentId)?.engines['1h'].last?.t,
+        lastCandleAt: market.deep.get(report.instrumentId)?.engines['1h'].last?.t, riskGate: { storage: storageStatus },
       })),
       ...overrides,
     };
@@ -288,10 +288,12 @@ describe('PAPER bundles: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await settle({ ...base, legs: [base.legs[0], { ...base.legs[1], admission: { ...base.legs[1].admission, scope: 'FUTURES' } }] }))
       .toEqual({ ok: false, reason: 'BUNDLE_DECISION_INVALID_OR_EXPIRED' });
     expect(await settle({ ...base, plan: { ...plan, capitalUnits: 1 } })).toEqual({ ok: false, reason: 'BUNDLE_BUDGET_EXHAUSTED' });
-    // A leg sized beyond its equal share of the bundle budget is refused even though the gate allowed it alone.
+    // A leg sized beyond its equal share of the bundle budget is refused even though the gate allowed it alone: the
+    // re-run gate issues the reduced share first (BUNDLE_ALLOCATION_EXCEEDED stays behind it as a backstop).
     const unreduced = decisions.map(report => authorizationFor(report, gate(report, now), now));
     expect(await settle({ ...base, plan: { ...plan, capitalUnits: toUnits(300) },
-      legs: base.legs.map((leg, i) => ({ ...leg, authorization: unreduced[i] })) })).toEqual({ ok: false, reason: 'BUNDLE_ALLOCATION_EXCEEDED' });
+      legs: base.legs.map((leg, i) => ({ ...leg, authorization: unreduced[i] })) }))
+      .toEqual({ ok: false, reason: expect.stringMatching(/^AUTHORIZATION_EXCEEDS_POSTGRES_GATE: /) });
     for (const riskBudget of [{ ...base.riskBudget, riskBudget: 0 }, { ...base.riskBudget, decisionId: plan.decisionIds[1] },
       { ...base.riskBudget, policyVersion: base.riskBudget.policyVersion + 1 }, { ...base.riskBudget, evaluatedAt: now - 10 * 60_000 },
       { ...base.riskBudget, evaluatedAt: now + 60_000 }])

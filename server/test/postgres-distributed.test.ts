@@ -610,8 +610,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
   });
 
   it.each([
-    { limit: 'last PAPER position slot', policy: { maxConcurrentPositions: 1 }, denial: /^MAX_CONCURRENT_POSITIONS / },
-    { limit: 'aggregate PAPER open risk', policy: { maxOpenRiskPct: 0.55 }, denial: /^AGGREGATE_OPEN_RISK / },
+    { limit: 'last PAPER position slot', policy: { maxConcurrentPositions: 1 }, denial: /^LAST_MOMENT_RISK_DENY: MAX_CONCURRENT_POSITIONS / },
+    { limit: 'aggregate PAPER open risk', policy: { maxOpenRiskPct: 0.55 }, denial: /^LAST_MOMENT_RISK_DENY: AGGREGATE_OPEN_RISK / },
   ])('serializes the $limit and recovers the exact entry receipt after a lost commit acknowledgement', async ({ policy, denial }) => {
     await withPaperAdmissionFixture(a, testUrl(), policy, async ({ target, observed, readState, requests: [winning, losing] }) => {
       const firstPid = (await a('SELECT pg_backend_pid() AS pid'))[0].pid;
@@ -658,7 +658,10 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
       const after = await readState();
       const buy = after.orders.find(o => o.client_order_id === `entry-${ethReport.candidateId}`)!;
       expect(buy).toMatchObject({ status: 'FILLED', side: 'BUY', decision_id: ethReport.id });
-      expect(after.orders).toHaveLength(before.orders.length + 2);
+      // The entry, its protective stop, and the contender's gate refusal recorded as a REJECTED order (as SQLite records it).
+      expect(after.orders).toHaveLength(before.orders.length + 3);
+      expect(after.orders.find(o => o.client_order_id === `entry-${losing.report.candidateId}`))
+        .toMatchObject({ status: 'REJECTED', reject_reason: expect.stringMatching(denial) });
       expect(after.orders.find(o => o.client_order_id === `stop-${buy.position_id}`)).toMatchObject({
         status: 'ACTIVE', purpose: 'PROTECTIVE_STOP', side: 'SELL', qty: buy.qty,
       });

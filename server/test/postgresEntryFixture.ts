@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { storageStatus } from '../src/ops/storage.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,7 +121,7 @@ export async function withPaperAdmissionFixture(query: PgQuery, connectionString
     const observed: PgQuery = async (sql, params = []) => (await monitor.query(sql, params)).rows;
     const at = await postgresClock(observed);
     const request = (report: DecisionReport, authorization: PostgresEntryRequest['authorization']): PostgresEntryRequest => ({
-      fence, at, report, authorization, actor: 'bot',
+      fence, at, report, authorization, actor: 'bot', riskGate: { storage: storageStatus },
       admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
       priceEntry(qty, dbNow) {
         const book = market.deep.get(report.instrumentId)?.book;
