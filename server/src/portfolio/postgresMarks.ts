@@ -5,7 +5,7 @@ import type { PgQuery } from '../ops/postgresMigration.js';
 import { lockFinancialTables, requestClockDenial } from '../exec/postgresUnit.js';
 import { PAPER_ACCOUNT } from './accountIdentity.js';
 import { checkedUnits, fromUnits, LEDGER_BALANCE_PROJECTION } from './money.js';
-import { FUNDING_ORDER, marksKey, openQuantities, projectedMarks, valueOpenPositions, type ExecutableMark, type PerformanceMarks,
+import { FUNDING_ORDER, marksKey, openQuantities, parseStoredMarks, projectedMarks, valueOpenPositions, type ExecutableMark, type PerformanceMarks,
   type ValuedPosition } from './marksContract.js';
 
 export interface PostgresMarksRequest {
@@ -21,9 +21,9 @@ export interface PostgresMarksRequest {
 export type PostgresMarksResult = { ok: true; written: boolean; marks: PerformanceMarks | null } | { ok: false; reason: string };
 
 /** Exact unit sum and its integrity counters; any missing or diverged row fails closed. */
-async function exactUnits(query: PgQuery, kinds: string) {
+export async function postgresExactUnits(query: PgQuery, kinds: string, account = PAPER_ACCOUNT) {
   const row = (await query(`SELECT s::text, missing::text, diverged::text FROM (SELECT ${LEDGER_BALANCE_PROJECTION}
-    FROM ledger_entries WHERE account=$1${kinds}) balance`, [PAPER_ACCOUNT]))[0];
+    FROM ledger_entries WHERE account=$1${kinds}) balance`, [account]))[0];
   if (!row || postgresInteger(row.missing) !== 0 || postgresInteger(row.diverged) !== 0) throw new Error('LEDGER_UNITS_MISSING: ledger rows without exact units');
   return checkedUnits(postgresInteger(row.s));
 }
@@ -46,8 +46,8 @@ export class PostgresPortfolioMarks {
       await lockFinancialTables(query);
       const dbNow = await postgresClock(query), at = request.at;
       if (requestClockDenial(at, dbNow)) return { ok: false, reason: 'MARKS_CLOCK_UNVERIFIED' };
-      const cash = fromUnits(await exactUnits(query, ''));
-      const deposits = fromUnits(await exactUnits(query, " AND kind IN ('DEPOSIT','WITHDRAW')"));
+      const cash = fromUnits(await postgresExactUnits(query, ''));
+      const deposits = fromUnits(await postgresExactUnits(query, " AND kind IN ('DEPOSIT','WITHDRAW')"));
       const positions: ValuedPosition[] = (await query(`SELECT instrument, direction, qty, entry_price, stop_price FROM positions
         WHERE account=$1 AND status='OPEN' ORDER BY opened_at, id`, [PAPER_ACCOUNT])).map(p => ({
         instrument: String(p.instrument), direction: String(p.direction), qty: Number(p.qty), entry_price: Number(p.entry_price), stop_price: Number(p.stop_price),
@@ -61,12 +61,7 @@ export class PostgresPortfolioMarks {
       if (valuation.marksMissing.length) return { ok: true, written: false, marks: null };
 
       const stored = (await query('SELECT value FROM settings WHERE key=$1 FOR UPDATE', [marksKey(PAPER_ACCOUNT)]))[0];
-      let previous: PerformanceMarks | null = null;
-      if (stored) {
-        const parsed: unknown = JSON.parse(String(stored.value));
-        if (!parsed || typeof parsed !== 'object') throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
-        previous = parsed as PerformanceMarks;
-      }
+      const previous: PerformanceMarks | null = stored ? parseStoredMarks(stored.value) : null;
       const funding = await query(`SELECT amount_units::text AS amount_units FROM ledger_entries WHERE account=$1 AND kind IN ('DEPOSIT','WITHDRAW')
         ORDER BY ${FUNDING_ORDER}`, [PAPER_ACCOUNT]);
       const marks = projectedMarks(previous, valuation.equity - valuation.deposits, valuation.deposits, at, () => {

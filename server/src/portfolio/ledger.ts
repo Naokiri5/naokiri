@@ -6,7 +6,8 @@ import { setSetting } from '../core/settings.js';
 
 import { PAPER_ACCOUNT } from './accountIdentity.js';
 import { executablePortfolioMarks } from './executableMarks.js';
-import { FUNDING_ORDER, marksKey, projectedMarks, valueOpenPositions, type PerformanceMarks, type StressTerms } from './marksContract.js';
+import { FUNDING_ORDER, marksKey, parseStoredMarks, projectedMarks, RECENT_CLOSED_ORDER, valueOpenPositions, type ExecutableMark, type PerformanceMarks,
+  type StressTerms, type ValuedPosition } from './marksContract.js';
 export { PAPER_ACCOUNT } from './accountIdentity.js';
 export type LedgerKind = 'DEPOSIT' | 'WITHDRAW' | 'BUY' | 'SELL' | 'FEE';
 /** Single money write path. Dual-writes the REAL amount as passed and exact integer units; a bad amount throws (rolls back the caller's tx). */
@@ -57,10 +58,7 @@ function fundingHistory(account: string) {
 
 function readMarks(account: string): PerformanceMarks | null {
   const stored = get<{ value: string }>('SELECT value FROM settings WHERE key=?', marksKey(account));
-  if (!stored) return null;
-  const marks: unknown = JSON.parse(stored.value);
-  if (!marks || typeof marks !== 'object') throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
-  return marks as PerformanceMarks;
+  return stored ? parseStoredMarks(stored.value) : null;
 }
 
 /** Record complete PAPER valuations through the protective lane under the active engine lease. */
@@ -84,23 +82,50 @@ export function checkpointPortfolioMarks(fence: LeaseFence, clock = Date.now) {
   });
 }
 
+/** What the account projection reads from a store, besides the clock. Shared with the PostgreSQL rehearsal reader. */
+export interface AccountStateInputs {
+  cash: number; deposits: number; positions: readonly ValuedPosition[];
+  /** Executable (fresh, fully filled) sell marks per instrument. */
+  executable: ReadonlyMap<string, ExecutableMark>;
+  storedMarks: PerformanceMarks | null;
+  /** Running funded total after each DEPOSIT/WITHDRAW; read only for a legacy checkpoint. */
+  fundingHistory: () => number[];
+  /** realized_pnl of the most recent closed positions, newest first (RECENT_CLOSED_ORDER, at most 20). */
+  recentClosedPnl: readonly number[];
+}
+
+/**
+ * Pure account projection without realizedToday, which each store sums from `dayStart`. One arithmetic for the
+ * incumbent SQLite gate and the PostgreSQL rehearsal (BrainOS G2).
+ */
+export function projectAccountState(account: string, nowTs: number, inputs: AccountStateInputs, stress?: StressTerms) {
+  const { cash, deposits, equity, value, unreal, openRisk, openStressLoss, openCount, marksMissing, stopsCrossed } =
+    valueOpenPositions(inputs.cash, inputs.deposits, inputs.positions, inputs.executable, stress);
+  const perf = equity - deposits;
+  const marks = projectedMarks(inputs.storedMarks, perf, deposits, nowTs, inputs.fundingHistory);
+  const sod = marks.sodEquity!, sow = marks.sowEquity!, hwm = marks.hwmEquity!;
+  let streak = 0; for (const pnl of inputs.recentClosedPnl) { if (pnl < 0) streak++; else break; }
+  const state: Omit<AccountState, 'realizedToday'> = {
+    account, cash, positionsValue: value, equity, unrealizedPnl: unreal, deposits,
+    startOfDayEquity: sod, startOfWeekEquity: sow, highWaterMark: hwm,
+    dailyPnlPct: sod > 0 ? ((perf - marks.sodPerf) / sod) * 100 : 0, weeklyPnlPct: sow > 0 ? ((perf - marks.sowPerf) / sow) * 100 : 0,
+    drawdownPct: hwm > 0 ? ((marks.hwmPerf - perf) / hwm) * 100 : 0, consecutiveLosses: streak,
+    openStressLossUsd: stress ? openStressLoss : undefined, openRiskUsd: openRisk, openRiskPct: equity ? (openRisk / equity) * 100 : 0, openCount, marksMissing, stopsCrossed,
+  };
+  return { state, dayStart: Date.parse(`${marks.day}T00:00:00Z`) };
+}
+
 /** Pure account projection, shared by status, analysis and the canonical entry gate. */
 export function accountState(account = PAPER_ACCOUNT, nowTs = Date.now(), stress?: StressTerms): AccountState {
   return readSnapshot(() => {
-    const { cash, deposits, equity, value, unreal, openRisk, openStressLoss, openCount, marksMissing, stopsCrossed } = valuePortfolio(account, nowTs, stress);
-    const perf = equity - deposits;
-    const marks = projectedMarks(readMarks(account), perf, deposits, nowTs, () => fundingHistory(account));
-    const sod = marks.sodEquity!, sow = marks.sowEquity!, hwm = marks.hwmEquity!;
-    const closed = all<{ realized_pnl: number }>("SELECT realized_pnl FROM positions WHERE account=? AND status='CLOSED' ORDER BY closed_at DESC LIMIT 20", account);
-    let streak = 0; for (const c of closed) { if (c.realized_pnl < 0) streak++; else break; }
-    const dayStart = Date.parse(`${marks.day}T00:00:00Z`);
+    const positions = openPositions(account);
+    const { state, dayStart } = projectAccountState(account, nowTs, {
+      cash: cashBalance(account), deposits: totalDeposits(account), positions,
+      executable: executablePortfolioMarks(positions, nowTs), storedMarks: readMarks(account),
+      fundingHistory: () => fundingHistory(account),
+      recentClosedPnl: all<{ realized_pnl: number }>(`SELECT realized_pnl FROM positions WHERE account=? AND status='CLOSED' ORDER BY ${RECENT_CLOSED_ORDER} LIMIT 20`, account).map(c => c.realized_pnl),
+    }, stress);
     const realizedToday = get<{ s: number }>("SELECT COALESCE(SUM(realized_pnl),0) s FROM positions WHERE account=? AND status='CLOSED' AND closed_at>=?", account, dayStart)!.s;
-    return {
-      account, cash, positionsValue: value, equity, unrealizedPnl: unreal, deposits,
-      startOfDayEquity: sod, startOfWeekEquity: sow, highWaterMark: hwm,
-      dailyPnlPct: sod > 0 ? ((perf - marks.sodPerf) / sod) * 100 : 0, weeklyPnlPct: sow > 0 ? ((perf - marks.sowPerf) / sow) * 100 : 0,
-      drawdownPct: hwm > 0 ? ((marks.hwmPerf - perf) / hwm) * 100 : 0, consecutiveLosses: streak,
-      openStressLossUsd: stress ? openStressLoss : undefined, openRiskUsd: openRisk, openRiskPct: equity ? (openRisk / equity) * 100 : 0, openCount, marksMissing, stopsCrossed, realizedToday,
-    };
+    return { ...state, realizedToday };
   });
 }

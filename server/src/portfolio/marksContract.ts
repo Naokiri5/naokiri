@@ -59,6 +59,14 @@ export interface PerformanceMarks {
   sodEquity?: number; sowEquity?: number; hwmEquity?: number;
 }
 export const marksKey = (account: string) => `marks2:${account}`;
+/** A stored checkpoint must be an object; anything else is corrupt and fails closed. Shared by both stores. */
+export function parseStoredMarks(value: unknown): PerformanceMarks {
+  const marks: unknown = JSON.parse(String(value));
+  if (!marks || typeof marks !== 'object') throw new Error('INVALID_PORTFOLIO_CHECKPOINT');
+  return marks as PerformanceMarks;
+}
+/** Newest closed results first, for the loss streak; id breaks closed_at ties identically in both stores. */
+export const RECENT_CLOSED_ORDER = 'closed_at DESC, id DESC';
 /** Funding-history order shared by both stores: time, then withdrawals before deposits at the same timestamp. */
 export const FUNDING_ORDER = 'ts, amount_units';
 
