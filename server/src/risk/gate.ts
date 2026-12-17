@@ -1,22 +1,24 @@
-import { storageBlocksEntries, storageStatus } from '../ops/storage.js';
+import { storageBlocksEntries, storageStatus, type StorageStatus } from '../ops/storage.js';
 import { currentPolicy, RiskPolicy } from './policy.js';
 import { normalizeEntryQty } from './quantity.js';
 import { aggregateOpenRisk, entryLossPerUnit, exposureNotionalLimit, markedExposure, positionCapacityDenials } from './exposure.js';
 import { strategyQualification } from '../lab/evidence.js';
-import { evaluateEvidenceIntegrity } from '../ditas/evidenceIntegrity.js';
-import { accountState, openPositions, PAPER_ACCOUNT, type AccountState } from '../portfolio/ledger.js';
+import type { QualificationReport } from '../lab/qualification.js';
+import { evaluateEvidenceIntegrity, type EvidenceIntegrity } from '../ditas/evidenceIntegrity.js';
+import { accountState, openPositions, PAPER_ACCOUNT, type AccountState, type PositionRow } from '../portfolio/ledger.js';
+import type { StressTerms } from '../portfolio/marksContract.js';
 import { market } from '../market/store.js';
 import { assessQuality, bookImpact, bookAge, bookFreshForExecution, walkBook, QUALITY_LIMITS } from '../market/quality.js';
 import { entrySourceBlockers } from '../fabric/sourceRegistry.js';
 import { assessCexAsset } from '../safety/safety.js';
 import { correlation } from '../portfolio/correlation.js';
 import { iso } from '../core/util.js';
-import { runtimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
-import { entryHistoryVerdict, lossStreakVerdict } from './entryThrottleContract.js';
+import { runtimeIntegrityStatus, type RuntimeIntegrityStatus } from '../ops/runtimeIntegrity.js';
+import { entryHistoryVerdict, lossStreakVerdict, type EntryHistoryArgs, type EntryHistoryFacts } from './entryThrottleContract.js';
 import { readEntryHistorySqlite } from './sqliteEntryThrottle.js';
-import { strategyAdmissionVerdict } from './strategyAdmissionContract.js';
+import { strategyAdmissionVerdict, type StrategyAdmissionFacts } from './strategyAdmissionContract.js';
 import { readStrategyAdmissionSqlite } from './sqliteStrategyAdmission.js';
-import { controlDenials, incidentDenials, protectionDenials, strategyDisabledDenials } from './accountProtectionContract.js';
+import { controlDenials, incidentDenials, protectionDenials, strategyDisabledDenials, type AccountProtectionFacts } from './accountProtectionContract.js';
 import { readAccountProtectionSqlite } from './sqliteAccountProtection.js';
 
 /** Part 17.9 risk gate contract. Deterministic, fail-closed: any exception ⇒ DENY. */
@@ -29,23 +31,60 @@ export interface RiskProposal { instrumentId: string; strategyId: string; strate
 export interface Sizing { qty: number; notional: number; maxNotional: number; riskBudget: number; remainingOpenRisk: number; plannedMaxLoss: number; perUnitLoss: number; conservativeStopFill: number; estEntry: number; estFees: number; limitPrice: number; maxEntryFee: number; maxCost: number }
 export interface RiskDecision { decision: RiskDecisionKind; reasonCodes: string[]; evaluated: Record<string, number | string | boolean | null>; sizing: Sizing | null; policyVersion: number | null; ts: string; traceId: string }
 
+/**
+ * Every store read the gate performs, each called at its original place in the evaluation (BrainOS G2). The incumbent
+ * implementation reads SQLite on demand; the PostgreSQL rehearsal (postgresGate.ts) reads one snapshot up front and
+ * replays each result, or its error, when the gate asks. Market data stays in memory and is read directly by the gate.
+ * A stored policy is returned unvalidated: the gate re-validates it on every evaluation.
+ */
+export interface RiskReads {
+  policy(): { version: number; policy: unknown } | null;
+  protection(account: string): AccountProtectionFacts;
+  storage(nowTs: number): StorageStatus;
+  evidenceIntegrity(nowTs: number): EvidenceIntegrity;
+  runtimeIntegrity(nowTs: number): RuntimeIntegrityStatus;
+  strategyAdmission(strategyId: string): StrategyAdmissionFacts;
+  qualification(strategyId: string): QualificationReport;
+  openPositions(account: string): PositionRow[];
+  accountState(account: string, nowTs: number, stress: StressTerms): AccountState;
+  entryHistory(args: EntryHistoryArgs): EntryHistoryFacts;
+}
+
+const SQLITE_READS: RiskReads = {
+  policy: () => currentPolicy(),
+  protection: account => readAccountProtectionSqlite({ account }),
+  storage: nowTs => storageStatus(nowTs),
+  evidenceIntegrity: nowTs => evaluateEvidenceIntegrity(nowTs),
+  runtimeIntegrity: nowTs => runtimeIntegrityStatus(nowTs),
+  strategyAdmission: strategyId => readStrategyAdmissionSqlite({ strategyId }),
+  qualification: strategyId => strategyQualification(strategyId),
+  openPositions: account => openPositions(account),
+  accountState: (account, nowTs, stress) => accountState(account, nowTs, stress),
+  entryHistory: args => readEntryHistorySqlite(args),
+};
+
 export function evaluateRisk(p: RiskProposal, nowTs = Date.now()): RiskDecision {
+  return evaluateRiskWith(SQLITE_READS, p, nowTs);
+}
+
+/** The canonical gate over any store's reads. Deterministic and fail-closed: any exception, read errors included, denies. */
+export function evaluateRiskWith(reads: RiskReads, p: RiskProposal, nowTs: number): RiskDecision {
   if (p.account !== undefined && p.account !== PAPER_ACCOUNT) {
     return { decision: 'DENY', reasonCodes: ['ACCOUNT_UNSUPPORTED'], evaluated: {}, sizing: null, policyVersion: null, ts: iso(nowTs), traceId: p.traceId };
   }
-  try { return evaluateInner(p, nowTs); }
-  catch (e: any) { return { decision: 'DENY', reasonCodes: [`RISK_ENGINE_EXCEPTION: ${String(e?.message ?? e).slice(0, 200)}`], evaluated: {}, sizing: null, policyVersion: currentPolicySafe(), ts: iso(nowTs), traceId: p.traceId }; }
+  try { return evaluateInner(reads, p, nowTs); }
+  catch (e: any) { return { decision: 'DENY', reasonCodes: [`RISK_ENGINE_EXCEPTION: ${String(e?.message ?? e).slice(0, 200)}`], evaluated: {}, sizing: null, policyVersion: policyVersionSafe(reads), ts: iso(nowTs), traceId: p.traceId }; }
 }
-const currentPolicySafe = () => { try { return currentPolicy()?.version ?? null; } catch { return null; } };
+const policyVersionSafe = (reads: RiskReads) => { try { return reads.policy()?.version ?? null; } catch { return null; } };
 
 
-function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
+function evaluateInner(reads: RiskReads, p: RiskProposal, nowTs: number): RiskDecision {
   const deny: string[] = []; const review: string[] = []; const ev: RiskDecision['evaluated'] = {};
   if (p.reduction !== undefined && (!p.reduction ||
       ![p.reduction.maxCost, p.reduction.maxLoss].every(x => Number.isFinite(x) && x > 0))) {
     return { decision: 'DENY', reasonCodes: ['INVALID_BUNDLE_REDUCTION'], evaluated: {}, sizing: null, policyVersion: null, ts: iso(nowTs), traceId: p.traceId };
   }
-  const pv = currentPolicy();
+  const pv = reads.policy();
   if (!pv) return { decision: 'DENY', reasonCodes: ['POLICY_NOT_ACCEPTED: owner must review and accept a risk policy'], evaluated: {}, sizing: null, policyVersion: null, ts: iso(nowTs), traceId: p.traceId };
   // Stored policies are re-validated on every read: an out-of-bounds row must never size an order.
   const parsed = RiskPolicy.safeParse(pv.policy);
@@ -53,29 +92,29 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   const pol: RiskPolicy = parsed.data; const account = PAPER_ACCOUNT;
   // Owner control, reconciliation, incident and stop facts are shared with the PostgreSQL rehearsal
   // (accountProtectionContract.ts); the denials stay at their original places, so the reason order is unchanged.
-  const protection = readAccountProtectionSqlite({ account });
+  const protection = reads.protection(account);
   ev.mode = protection.authority.control.mode;
   deny.push(...controlDenials(protection));
   // A nearly full volume could reject the fills, settlements and stop updates a new position would need.
-  const storage = storageStatus(nowTs); ev.storage = storage.level;
+  const storage = reads.storage(nowTs); ev.storage = storage.level;
   if (storageBlocksEntries(storage)) deny.push(`STORAGE_${storage.level}: database volume too full to accept new exposure safely`);
   // Owner-approved: no new exposure while the closed-trade evidence the learning loop relies on is broken (settlement
   // mismatch, linker failing, altered records). Computed here, not read from a background status, so it cannot be stale.
-  const integrity = evaluateEvidenceIntegrity(nowTs);
+  const integrity = reads.evidenceIntegrity(nowTs);
   if (!integrity.ok) deny.push(`EVIDENCE_INTEGRITY_FAILED: ${integrity.reasons.join('; ')}`);
   // Database, audit/memory chain, ledger and protective-stop checks re-run by the background lane after takeover.
-  const runtime = runtimeIntegrityStatus(nowTs);
+  const runtime = reads.runtimeIntegrity(nowTs);
   if (!runtime.ok) deny.push(...runtime.reasons);
   deny.push(...strategyDisabledDenials(protection, p.strategyId));
   // Suspension and lifecycle rules are shared with the PostgreSQL rehearsal (strategyAdmissionContract.ts).
   // Both reads run unconditionally, as before; a corrupt suspension setting throws and denies the gate closed.
-  const admission = strategyAdmissionVerdict(readStrategyAdmissionSqlite({ strategyId: p.strategyId }), p.strategyId, p.strategyVersion);
+  const admission = strategyAdmissionVerdict(reads.strategyAdmission(p.strategyId), p.strategyId, p.strategyVersion);
   deny.push(...admission.deny);
   if (admission.qualify) {
     // Owner-approved: a PAPER strategy trades only while its out-of-sample evidence still qualifies (deflated Sharpe,
     // significant post-cost expectancy, current fill model). A strategy that stops qualifying stops opening positions;
     // its open positions keep their protection, which never passes through this gate.
-    const q = strategyQualification(p.strategyId);
+    const q = reads.qualification(p.strategyId);
     if (q.verdict !== 'QUALIFIED') deny.push(`STRATEGY_NOT_QUALIFIED: ${q.reasons.join(', ')}`);
   }
 
@@ -97,9 +136,9 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   else if (dev > pol.maxPriceDeviationPct) deny.push(`PRICE_DEVIATION ${dev.toFixed(3)}% > ${pol.maxPriceDeviationPct}%`);
   if (!(p.stopPrice > 0 && p.stopPrice < px.price)) deny.push('STOP_DIRECTION_INVALID (long stop must be below price)');
 
-  const open = openPositions(account);
+  const open = reads.openPositions(account);
   deny.push(...protectionDenials(protection));
-  const acct: AccountState = accountState(account, nowTs, pol);
+  const acct: AccountState = reads.accountState(account, nowTs, pol);
   Object.assign(ev, { equity: round(acct.equity, 2), dailyPnlPct: round(acct.dailyPnlPct, 3), weeklyPnlPct: round(acct.weeklyPnlPct, 3), drawdownPct: round(acct.drawdownPct, 3), openRiskPct: round(acct.openRiskPct, 3), openCount: acct.openCount, consecutiveLosses: acct.consecutiveLosses });
   if (acct.marksMissing.length) {
     const instruments = acct.marksMissing.join(',');
@@ -132,7 +171,7 @@ function evaluateInner(p: RiskProposal, nowTs: number): RiskDecision {
   else if (acct.drawdownPct >= pol.drawdownWarnPct) review.push(`DRAWDOWN_WARNING ${acct.drawdownPct.toFixed(2)}%`);
   // Derive throttles from persisted orders and positions; no resettable in-memory counter.
   // The rules are shared with the PostgreSQL rehearsal (entryThrottleContract.ts).
-  const history = readEntryHistorySqlite({ account, instrumentId: p.instrumentId, idempotencyKey: p.idempotencyKey,
+  const history = reads.entryHistory({ account, instrumentId: p.instrumentId, idempotencyKey: p.idempotencyKey,
     nowTs, windowMs: pol.entryFrequencyWindowMs ?? 0 });
   const streak = lossStreakVerdict(history, acct.consecutiveLosses, pol, nowTs);
   deny.push(...streak.deny); review.push(...streak.review);

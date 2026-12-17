@@ -35,6 +35,8 @@ import { reservePrivyAttempt, settlePrivyAttempt } from '../src/security/postgre
 import { _setPrivyKeyForTests } from '../src/security/privyToken.js';
 import { authFailurePolicy, RateLimitError } from '../src/core/ratelimit.js';
 import { readAccountProtectionPostgres, RISK_READ_TIMEOUT_MS } from '../src/risk/postgresAccountProtection.js';
+import { readRiskPostgres } from '../src/risk/postgresGate.js';
+import { storageStatus } from '../src/ops/storage.js';
 
 /** Two actual PostgreSQL sessions, not two adapters over a single embedded connection.
  * Intentionally accept ONLY the ephemeral loopback CI fixture, never a remote/production DSN.
@@ -1261,5 +1263,21 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     expect(Number.isSafeInteger(facts.unreconciledOrders)).toBe(true);
     expect(facts.unprotectedPositionIds.every(id => typeof id === 'string')).toBe(true);
     expect((await b('SHOW statement_timeout'))[0].statement_timeout).toBe('20s');
+  }, 30_000);
+  it('denies a gate evaluation that cannot read a blocked snapshot within the timeout', async () => {
+    const reader = new PostgresRehearsalSession(b, schema);
+    const proposal = { instrumentId: 'crypto:binance:ETHUSDT', strategyId: 'trend_pullback', side: 'buy' as const, entryPrice: 100, stopPrice: 97,
+      idempotencyKey: 'k-blocked', traceId: 't-blocked' };
+    await a('BEGIN');
+    try {
+      await a(`LOCK TABLE "${schema}".positions IN ACCESS EXCLUSIVE MODE`);
+      const started = Date.now();
+      const decision = await readRiskPostgres(reader, proposal, Date.now(), { storage: storageStatus });
+      expect(decision.decision).toBe('DENY');
+      expect(decision.reasonCodes.join()).toMatch(/RISK_ENGINE_EXCEPTION|POLICY_NOT_ACCEPTED/);
+      expect(Date.now() - started).toBeLessThan(RISK_READ_TIMEOUT_MS + 5_000);
+    } finally { await a('ROLLBACK'); }
+    // The connection is still usable for the next evaluation.
+    expect((await readRiskPostgres(reader, proposal, Date.now(), { storage: storageStatus })).decision).toBe('DENY');
   }, 30_000);
 });
