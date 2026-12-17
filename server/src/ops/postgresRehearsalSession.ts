@@ -1,6 +1,13 @@
 import type { PgQuery } from './postgresMigration.js';
 
 interface SessionGuard { busy: boolean; uncertain: boolean }
+
+/**
+ * Longest a statement in a rehearsal transaction may wait for a lock (BrainOS G2). Every unit takes its locks in one
+ * shared order and holds them briefly, so a longer wait means a stuck or crashed holder: the waiting unit fails and
+ * rolls back (an entry is refused, an exit is retried by the next protection tick) instead of hanging behind it.
+ */
+export const POSTGRES_LOCK_TIMEOUT_MS = 5_000;
 const guards = new WeakMap<PgQuery, SessionGuard>();
 
 /**
@@ -34,6 +41,7 @@ export class PostgresRehearsalSession {
       phase = 'work';
       await this.query(readOnly ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY' : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
       await this.query(`SET LOCAL search_path TO pg_catalog, "${this.schema}", pg_temp`);
+      await this.query(`SET LOCAL lock_timeout = ${POSTGRES_LOCK_TIMEOUT_MS}`);
       const outcome = await action(this.query);
       phase = 'commit';
       await this.query('COMMIT');

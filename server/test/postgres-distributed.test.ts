@@ -11,7 +11,8 @@ import { stageExpiringFixtureBook, withPaperAdmissionFixture } from './postgresE
 import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, POSTGRES_REHEARSAL_MIGRATION_LOCK, type PgQuery } from '../src/ops/postgresMigration.js';
-import { postgresClock, PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { postgresClock, POSTGRES_LOCK_TIMEOUT_MS, PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { lockFinancialTables } from '../src/exec/postgresUnit.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
 import { PostgresLaneCheckpoints } from '../src/ops/postgresLaneCheckpoint.js';
@@ -533,7 +534,8 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     const sa = new PostgresRehearsalSession(a, schema), sb = new PostgresRehearsalSession(b, schema);
     const leasesA = new PostgresLeases(sa), leasesB = new PostgresLeases(sb);
     const lanesA = new PostgresLaneCheckpoints(sa), lanesB = new PostgresLaneCheckpoints(sb);
-    const fence = (await leasesA.acquireOrRenew('engine', 'expiry-owner', 5_000))!;
+    // Shorter than the lock timeout, so the lease expires while the completion still waits on the row lock.
+    const fence = (await leasesA.acquireOrRenew('engine', 'expiry-owner', 3_000))!;
     const dispatch = (await lanesA.schedule('protection', fence))!;
     const claim = (await lanesA.claim(dispatch.lane, fence, dispatch.attempt))!;
     const pidA = (await a('SELECT pg_backend_pid() AS pid'))[0].pid;
@@ -1279,5 +1281,19 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     } finally { await a('ROLLBACK'); }
     // The connection is still usable for the next evaluation.
     expect((await readRiskPostgres(reader, proposal, Date.now(), { storage: storageStatus })).decision).toBe('DENY');
+  }, 30_000);
+  it('fails a write unit closed when it cannot take a lock within the lock timeout', async () => {
+    const writer = new PostgresRehearsalSession(b, schema);
+    await a('BEGIN');
+    try {
+      await a(`LOCK TABLE "${schema}".ledger_entries IN SHARE ROW EXCLUSIVE MODE`);
+      const started = Date.now();
+      await expect(writer.transaction(query => lockFinancialTables(query))).rejects.toThrow(/lock timeout/);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(POSTGRES_LOCK_TIMEOUT_MS - 250);
+      expect(Date.now() - started).toBeLessThan(POSTGRES_LOCK_TIMEOUT_MS + 5_000);
+    } finally { await a('ROLLBACK'); }
+    // The unit rolled back cleanly: the same connection takes the locks at once, and the timeout ended with it.
+    await writer.transaction(query => lockFinancialTables(query));
+    expect((await b('SHOW lock_timeout'))[0].lock_timeout).toBe('0');
   }, 30_000);
 });
