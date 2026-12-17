@@ -5,7 +5,7 @@ import { decisionEvidenceHash } from '../src/decision/commitment.js';
 import type { DecisionReport } from '../src/decision/engine.js';
 import type { ConsensusRecord, EvidencePacket } from '../src/qci/schemas.js';
 import { commitConsensus, committedConsensus } from '../src/qci/committedEvidence.js';
-import { get, P, J, run } from '../src/db/db.js';
+import { all, get, P, J, run } from '../src/db/db.js';
 import { submitEntry as actualSubmitEntry, queueForApproval as actualQueueForApproval } from '../src/exec/oms.js';
 import { evaluateRisk } from '../src/risk/gate.js';
 
@@ -87,4 +87,26 @@ export function seedFixtureApprovalEvidence(report: DecisionReport) {
     report.positionSize = { qty, notional, plannedMaxLoss };
   }
   return seedFixtureEntryEvidence(report);
+}
+
+type RowQuery = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
+/**
+ * Copy a report's stored decision evidence (consensus record, memory snapshot, decision event and decision row) from
+ * SQLite into a PostgreSQL rehearsal schema, for reports created after the snapshot was imported. Both stores then hold
+ * the same evidence, as they would after a real import. Existing rows with the same id are replaced.
+ */
+// Copies rows PostgreSQL lacks; rows a test already changed in PostgreSQL are left as they are.
+export async function mirrorEntryEvidence(query: RowQuery, report: DecisionReport) {
+  const copy = async (table: string, rows: Record<string, unknown>[]) => {
+    for (const row of rows) {
+      const cols = Object.keys(row);
+      await query(`INSERT INTO ${table}(${cols.join(',')}) VALUES(${cols.map((_, i) => `$${i + 1}`).join(',')})
+        ON CONFLICT (id) DO NOTHING`, cols.map(c => row[c]));
+    }
+  };
+  await copy('consensus_records', all('SELECT * FROM consensus_records WHERE id=?', report.consensus.id));
+  const snapshotId = report.consensus.memorySnapshotId;
+  if (snapshotId) await copy('ditas_snapshots', all('SELECT * FROM ditas_snapshots WHERE id=?', snapshotId));
+  await copy('ditas_events', all(`SELECT * FROM ditas_events WHERE decision_id=? AND kind='DECISION'`, report.id));
+  await copy('decisions', all('SELECT * FROM decisions WHERE id=?', report.id));
 }

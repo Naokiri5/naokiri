@@ -73,7 +73,13 @@ export function verifiedConsensusObservation(row: ConsensusRow, record: unknown)
  * scope must agree, and retention, invalid clocks, or inconsistent bytes deny new exposure. */
 export function committedConsensus(id: string, at: number, receipt?: string): { consensus: ConsensusRecord; hash: string } | null {
   try {
-    const row = get<ConsensusRow>('SELECT * FROM consensus_records WHERE id=?', id);
+    return committedConsensusFrom(get<ConsensusRow>('SELECT * FROM consensus_records WHERE id=?', id), id, at, receipt);
+  } catch { return null; }
+}
+
+/** committedConsensus over an already read consensus_records row (any store), with the same checks. */
+export function committedConsensusFrom(row: ConsensusRow | undefined, id: string, at: number, receipt?: string): { consensus: ConsensusRecord; hash: string } | null {
+  try {
     if (!row || row.id !== id || !Number.isSafeInteger(at) || at <= 0 || typeof receipt !== 'string' || !/^[0-9a-f]{64}$/.test(receipt) ||
         row.created_at > at || row.expires_at <= at) return null;
     const verified = verifyStoredConsensus(row, JSON.parse(row.record), sha256(receipt));

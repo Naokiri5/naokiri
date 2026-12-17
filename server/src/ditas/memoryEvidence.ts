@@ -235,8 +235,15 @@ export function readVerifiedWorkerContextSnapshot(snapshotId: string, instrument
       (expectedHash !== undefined && !/^[a-f0-9]{64}$/.test(expectedHash))) return null;
   // Storage faults must remain visible to the runtime. Only malformed evidence
   // is unavailable; a failed database read is not a successful empty recall.
-  const row = get<{ instrument: string; payload: string; hash: string }>(
-    'SELECT instrument,payload,hash FROM ditas_snapshots WHERE id=?', snapshotId);
+  const row = get<SnapshotRow>('SELECT instrument,payload,hash FROM ditas_snapshots WHERE id=?', snapshotId);
+  return verifiedWorkerContextFrom(row, snapshotId, instrumentId, expectedHash);
+}
+
+export type SnapshotRow = { instrument: string; payload: string; hash: string };
+/** readVerifiedWorkerContextSnapshot over an already read ditas_snapshots row (any store), with the same checks. */
+export function verifiedWorkerContextFrom(row: SnapshotRow | undefined, snapshotId: string, instrumentId: string, expectedHash?: string): VerifiedWorkerContextSnapshot | null {
+  if (!/^snap_[a-f0-9]{64}$/.test(snapshotId) ||
+      (expectedHash !== undefined && !/^[a-f0-9]{64}$/.test(expectedHash))) return null;
   try {
     if (!row || row.instrument !== instrumentId || row.hash !== sha256(row.payload) || snapshotId !== `snap_${row.hash}`) return null;
     const payload = JSON.parse(row.payload);

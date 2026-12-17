@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGlite } from '@electric-sql/pglite';
-import { seedFixtureApprovalEvidence, seedFixtureEntryEvidence } from './entryFixtures.js';
+import { mirrorEntryEvidence, seedFixtureApprovalEvidence, seedFixtureEntryEvidence } from './entryFixtures.js';
 import { freshDb, seedInstrument, seedProtectionCheckpoint } from './helpers.js';
 import { all, closeDb, get, run } from '../src/db/db.js';
 import { verifyAuditChain } from '../src/core/audit.js';
@@ -37,13 +37,14 @@ const key = Buffer.alloc(32, 51);
 const evidence = Buffer.alloc(32, 53);
 const schema = 'mia_rehearsal_entry';
 
-function entryReport(id: string, last: number, createdAt = Date.now(), decision: DecisionReport['decision'] = 'PAPER_TRADE', stopRatio = 0.97): DecisionReport {
+function entryReport(id: string, last: number, createdAt = Date.now(), decision: DecisionReport['decision'] = 'PAPER_TRADE', stopRatio = 0.97,
+  risk?: DecisionReport['risk']): DecisionReport {
   const cid = `cand_${Math.random().toString(36).slice(2)}`;
   const seed = decision === 'APPROVED_FOR_USER_CONFIRMATION' ? seedFixtureApprovalEvidence : seedFixtureEntryEvidence;
   return seed({ createdAt: new Date(createdAt).toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-entry', asset: id.split(':')[2], instrumentId: id, market: 'crypto', venue: 'binance', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
     entryRef: last, stopLoss: last * stopRatio, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
     consensus: { id: 'q', state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt: new Date(Date.now() + 60_000).toISOString() },
-    decision, opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
+    decision, ...(risk ? { risk } : {}), opportunity: { score: 70, version: 'v', factors: [], missing: [] } as any } as DecisionReport);
 }
 /** The canonical gate and authorization the SQLite OMS evaluates for this report at `at` (read-only). */
 function gateFor(report: DecisionReport, at: number) {
@@ -136,7 +137,11 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     fence, at, report, authorization: gateFor(report, at), admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
     priceEntry: () => priced(report.instrumentId, fill), ...overrides,
   });
-  const settle = (q: PgQuery, r: PostgresEntryRequest) => new PostgresEntrySettlement(new PostgresRehearsalSession(q, schema)).settle(r);
+  // Reports are created after the snapshot import, so copy their stored decision evidence into PostgreSQL first.
+  const settle = async (q: PgQuery, r: PostgresEntryRequest) => {
+    await mirrorEntryEvidence(q, r.report);
+    return new PostgresEntrySettlement(new PostgresRehearsalSession(q, schema)).settle(r);
+  };
 
   it('books identical order, fill, position, protective stop, ledger units and BUY fill event with session evidence', async () => {
     const report = entryReport(instrument, last);
@@ -223,8 +228,12 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await rejected(r)).toEqual([]);
     expect(await pgCash(query)).toBe(cash);
     expect(await pgAudit(query)).toHaveLength(audits);
-    expect(await settle(query, request(r, at, fill))).toMatchObject({ ok: true });
-    expect((await settle(query, request(r, at, fill)) as any).reason).toMatch(/^DUPLICATE: order .* already FILLED$/);
+    const first = await settle(query, request(r, at, fill)) as any; expect(first).toMatchObject({ ok: true });
+    // An exact retry returns the committed receipt (no second booking); a changed request is a duplicate.
+    expect(await settle(query, request(r, at, fill))).toEqual(first);
+    expect(await query(`SELECT 1 FROM positions`)).toHaveLength(1);
+    expect((await settle(query, { ...request(r, at, fill), report: { ...r, stopLoss: r.stopLoss * 0.99 } }) as any).reason)
+      .toMatch(/^DUPLICATE: order .* already FILLED$/);
   });
 
   it('records the same rejected entry order as the SQLite OMS for the same refusal', async () => {
@@ -242,6 +251,50 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(pick((await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0])).toEqual(pick(get<Row>('SELECT * FROM orders WHERE client_order_id=?', coid)!));
     expect((submitEntry(report, 'bot', at, fence) as any).reason).toMatch(/^DUPLICATE/);
     expect((await settle(query, pgRequest) as any).reason).toMatch(/^DUPLICATE/);
+  });
+
+  it('refuses a decision whose stored evidence no longer verifies, like SQLite, and writes nothing', async () => {
+    const report = entryReport(instrument, last);
+    await importSnapshot();
+    const at = Date.now(), pgRequest = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' });
+    // The stored decision row is altered after the decision was committed: neither store may book it.
+    const altered = JSON.stringify({ ...JSON.parse(String(get<Row>('SELECT report FROM decisions WHERE id=?', report.id)!.report)), regime: 'RANGE' });
+    run('UPDATE decisions SET report=? WHERE id=?', altered, report.id);
+    await query('UPDATE decisions SET report=$1 WHERE id=$2', [altered, report.id]);
+    const coid = `entry-${report.candidateId}`, journalRows = (await query('SELECT 1 FROM journal')).length;
+    const sqlite = submitEntry(report, 'bot', at, fence) as any;
+    expect(sqlite).toMatchObject({ ok: false, reason: 'DECISION_COMMITTED_EVIDENCE_UNVERIFIED' });
+    expect(await settle(query, pgRequest)).toEqual({ ok: false, reason: sqlite.reason });
+    expect(all('SELECT 1 FROM orders WHERE client_order_id=?', coid)).toHaveLength(0);
+    expect(await query('SELECT 1 FROM orders WHERE client_order_id=$1', [coid])).toHaveLength(0);
+    expect(await query('SELECT 1 FROM journal')).toHaveLength(journalRows);
+  });
+
+  it('journals a fill and a recorded refusal with the same kind, reference and summary as SQLite', async () => {
+    const filled = entryReport(instrument, last), refused = entryReport(instrument, last);
+    await importSnapshot();
+    const at = Date.now(), fill = { price: last, impactBps: 1, basis: 'BOOK' };
+    const since = Number(get<Row>('SELECT COALESCE(MAX(ts),0) AS ts FROM journal')!.ts);
+    const pgSince = Number((await query('SELECT COALESCE(MAX(ts),0)::text AS ts FROM journal'))[0].ts);
+    // Both PostgreSQL requests are authorized before SQLite books, as each store sees the same starting account.
+    const fillGate = request(filled, at, fill), g = request(refused, at, fill);
+    const sqliteFill = submitEntry(filled, 'bot', at, fence) as any;
+    expect(sqliteFill).toMatchObject({ ok: true });
+    // The same executable fill SQLite took, so the summaries (price, slippage) can be compared exactly.
+    const payload = JSON.parse(get<{ detail: string }>(LAST_FILL)!.detail).payload;
+    const pgFill = await settle(query, { ...fillGate, priceEntry: () => priced(instrument, { price: payload.price, impactBps: payload.impactBps, basis: 'BOOK' }) }) as any;
+    expect(pgFill).toMatchObject({ ok: true });
+    const expired = { ...refused, consensus: { ...refused.consensus, expiresAt: new Date(at - 1).toISOString() } } as DecisionReport;
+    expect(submitEntry(expired, 'bot', at, fence)).toMatchObject({ ok: false });
+    expect(await settle(query, { ...g, report: expired, authorization: { ...g.authorization, expiresAt: at + 60_000 } })).toMatchObject({ recorded: true });
+    const shape = (rows: Row[], positionId: string) => rows.map(r => ({ kind: r.kind, summary: r.summary,
+      ref: r.ref === positionId ? 'position' : r.ref, decisionId: r.detail == null ? null : JSON.parse(String(r.detail)).decisionId ?? null }));
+    const sqliteRows = shape(all<Row>('SELECT kind, ref, summary, detail FROM journal WHERE ts>? AND kind IN (\'FILL\',\'ORDER\') ORDER BY kind', since), sqliteFill.positionId);
+    const pgRows = shape(await query(`SELECT kind, ref, summary, detail FROM journal WHERE ts>$1 AND kind IN ('FILL','ORDER') ORDER BY kind`, [pgSince]), pgFill.positionId);
+    expect(pgRows).toEqual(sqliteRows);
+    expect(pgRows.map(r => r.kind)).toEqual(['FILL', 'ORDER']);
+    expect(pgRows[0]).toMatchObject({ ref: 'position', decisionId: filled.id });
+    expect(pgRows[1]).toMatchObject({ ref: refused.id });
   });
 
   it('applies the ceiling to real session bookings, owner control, a bound authorization and a BOOK-only fill', async () => {
@@ -436,11 +489,18 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await settle(query, { ...gates.approved, at: Date.now(), actor: 'owner' })).toMatchObject({ ok: true });
 
     // The owner approved under another policy version: recorded on the pending order, as SQLite does.
-    const stale = { ...changed, risk: { ...(changed.risk ?? {}), policyVersion: gates.changed.authorization.policyVersion + 1 } } as DecisionReport;
-    await query('UPDATE decisions SET report=$1 WHERE id=$2', [JSON.stringify(stale), changed.id]);
-    expect(await settle(query, { ...gates.changed, report: stale, at: Date.now(), actor: 'owner' }))
+    // As SQLite's acceptPolicy: a new policy version is accepted (and the session mandate follows it) after the
+    // approval was queued, so the stored, verified approval no longer matches the current policy.
+    const current = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
+    const next = Number(current.version) + 1;
+    await query(`INSERT INTO risk_policy_versions(version, policy, created_at, accepted_by) VALUES($1,$2,$3,'owner')`, [next, current.policy, Date.now()]);
+    await query('UPDATE brainos_sessions SET risk_policy_version=$1', [next]);
+    expect(await settle(query, { ...gates.changed, at: Date.now(), actor: 'owner' }))
       .toEqual({ ok: false, reason: 'APPROVAL_POLICY_VERSION_CHANGED: re-evaluate under the current risk policy', recorded: true });
     expect((await pgOrder(`entry-${changed.candidateId}`)).status).toBe('REJECTED');
+    // Back to the policy the remaining approvals were queued under.
+    await query('DELETE FROM risk_policy_versions WHERE version=$1', [next]);
+    await query('UPDATE brainos_sessions SET risk_policy_version=$1', [next - 1]);
 
     // The approval's recorded ceilings bind execution (PR #147): a tampered pending quantity is refused without a
     // row change, and a fill above the approved limit price is recorded as a refusal on the pending order.

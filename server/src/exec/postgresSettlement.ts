@@ -19,6 +19,8 @@ import type { Mode } from '../core/mode.js';
 import { buildPaperFillEvent, PAPER_FILL_TOPIC, paperFillSnapshotId } from './fillEvents.js';
 import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
 import { readPostgresEntryReceipt } from './postgresEntryReceipt.js';
+import { postgresDecisionEvidenceDenial } from '../decision/postgresCommitment.js';
+import { appendPostgresJournal } from '../journal/postgresJournal.js';
 import { paperRecoveryQueries } from './recoveryContract.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity,
   type EntrySizing, type EntryTarget, type ExitFillInput, type ExitPositionInput } from './settlementContract.js';
@@ -441,6 +443,8 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
         position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',0,NULL,NULL,'REJECTED','ENTRY',NULL,$6,$7,$8,$8)`,
       [uid('ord'), coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.id, reason, dbNow]);
     }
+    // Journaled like SQLite reject(), but inside the unit, so the row commits only with the recorded refusal.
+    await appendPostgresJournal(query, 'ORDER', `Entry rejected for ${report.asset}: ${reason}`, dbNow, report.id);
     // Same fence re-check as the fill path: a lease lost during the unit rolls the recorded refusal back too.
     await lockPostgresFence(query, request.fence);
     return { ok: false, reason, recorded: true };
@@ -456,6 +460,10 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
   if (policyVersion === null || mandate.risk_policy_version !== policyVersion) return { ok: false, reason: 'SESSION_RISK_POLICY_CHANGED' };
   const expiresAt = Date.parse(report.consensus?.expiresAt);
   if (!Number.isFinite(expiresAt) || expiresAt <= judgedAt) return await reject('CONSENSUS_EXPIRED: re-evaluate from fresh data');
+  // The decision and its committed consensus must still be the stored, verified evidence (SQLite
+  // entryDecisionEvidenceDenial at the same point): an admission conflict, so nothing is recorded.
+  const evidenceDenial = await postgresDecisionEvidenceDenial(query, report, at);
+  if (evidenceDenial) return { ok: false, reason: evidenceDenial };
   // The pending approval's execution ceilings, recovered from its verified decision (oms.approvalBounds).
   const bounds = pending ? approvalBounds(report, judgedAt) : null;
   if (pending && (!bounds || pending.qty !== bounds.qty || pending.stop_price !== report.stopLoss ||
@@ -564,6 +572,8 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
   { report, snapshotId: paperFillSnapshotId(stored2 == null ? null : String(stored2)),
     session: { sessionId: session.session_id, sessionVersion: session.version, fencingEpoch: session.fence_epoch } });
   await appendPostgresAudit(query, 'oms', PAPER_FILL_TOPIC, event, 'ENTRY_AUDIT_UNVERIFIED');
+  await appendPostgresJournal(query, 'FILL', `BUY ${qty} ${report.asset} @ ${priced.price.toPrecision(6)} (${report.strategy.id}) — stop ${report.stopLoss.toPrecision(6)}, slippage ${priced.impactBps.toFixed(1)}bps`,
+    at, positionId, { decisionId: report.id, fill: { price: priced.price, impactBps: priced.impactBps, basis: priced.basis }, fee, actor, policyVersion });
   const { lease, now } = await lockPostgresFence(query, request.fence);
   if (now < capacity.valuationAt) throw new Error('ENTRY_CLOCK_REGRESSED');
   const finalTime = Math.max(at, now);
