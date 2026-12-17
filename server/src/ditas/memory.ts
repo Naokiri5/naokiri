@@ -105,13 +105,21 @@ export function recordOpportunity(input: { kind: Exclude<MemoryKind, 'CORRECTION
       input.kind === 'PROPOSAL' ? { ticker: input.proposalTicker } : undefined)); const hash = sha256(snapshot); snapshotId = `snap_${hash}`;
       run('INSERT OR IGNORE INTO ditas_snapshots(id,created_at,instrument,payload,hash) VALUES (?,?,?,?,?)', snapshotId, ts, input.instrumentId, snapshot, hash); }
 
-    const payload = J({ reason: input.reason, strategy: input.strategyId ? { id: input.strategyId, version: strategyById(input.strategyId)?.version ?? null } : null, candidate: input.candidate ?? null, report: input.report ?? null, prediction: { probability: null, status: 'UNCALIBRATED' } });
     const prevHash = get<any>('SELECT hash FROM ditas_events ORDER BY seq DESC LIMIT 1')?.hash ?? 'GENESIS';
-    const row = { id, dedupe_key: input.dedupeKey, created_at: ts, kind: input.kind, instrument: input.instrumentId, strategy: input.strategyId ?? null, decision_id: input.report?.id ?? null, snapshot_id: snapshotId, parent_event_id: null, payload, prev_hash: prevHash };
-    run('INSERT INTO ditas_events(id,dedupe_key,created_at,kind,instrument,strategy,decision_id,snapshot_id,parent_event_id,payload,prev_hash,hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', id, row.dedupe_key, ts, row.kind, row.instrument, row.strategy, row.decision_id, snapshotId, null, payload, prevHash, hashEvent(row));
-    return eventRow({ ...row, hash: hashEvent(row) });
+    const row = opportunityEventContent(input, { id, ts, snapshotId, prevHash });
+    run('INSERT INTO ditas_events(id,dedupe_key,created_at,kind,instrument,strategy,decision_id,snapshot_id,parent_event_id,payload,prev_hash,hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', id, row.dedupe_key, ts, row.kind, row.instrument, row.strategy, row.decision_id, snapshotId, null, row.payload, prevHash, row.hash);
+    return eventRow(row);
   });
 }
+
+/** An opportunity event's stored row (payload, chain link and content hash). Pure; shared with the PostgreSQL port. */
+export function opportunityEventContent(input: { kind: MemoryKind; instrumentId: string; strategyId?: string; dedupeKey: string; reason: string;
+  candidate?: Candidate; report?: DecisionReport }, at: { id: string; ts: number; snapshotId: string; prevHash: string }) {
+  const payload = J({ reason: input.reason, strategy: input.strategyId ? { id: input.strategyId, version: strategyById(input.strategyId)?.version ?? null } : null, candidate: input.candidate ?? null, report: input.report ?? null, prediction: { probability: null, status: 'UNCALIBRATED' } });
+  const row = { id: at.id, dedupe_key: input.dedupeKey, created_at: at.ts, kind: input.kind, instrument: input.instrumentId, strategy: input.strategyId ?? null, decision_id: input.report?.id ?? null, snapshot_id: at.snapshotId, parent_event_id: null, payload, prev_hash: at.prevHash };
+  return { ...row, hash: hashEvent(row) };
+}
+export { eventRow as memoryEventFromRow };
 
 /**
  * Append a completed, observational choice comparison to the canonical DITAS

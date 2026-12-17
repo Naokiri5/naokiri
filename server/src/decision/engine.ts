@@ -1,3 +1,4 @@
+import { decisionRowParams } from './decisionRecord.js';
 import type { Candidate, WorkerContext } from '../workers/types.js';
 import type { ConsensusRecord } from '../qci/schemas.js';
 import { isExpired } from '../qci/coordinator.js';
@@ -137,11 +138,19 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   };
   report.evidenceHash = decisionEvidenceHash(report);
   record('decision.engine', performance.now() - t0);
-  tx(() => {
-    run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      report.id, cand.id, cand.instrumentId, cand.market, report.direction, cand.strategyId, decision, opp.score, risk?.decision ?? null, qci.consensus_id, Date.now(), J(report));
-    recordOpportunity({ kind: 'DECISION', instrumentId: cand.instrumentId, strategyId: cand.strategyId, interval: cand.interval, dedupeKey: `decision:${report.id}`, reason: report.reason, candidate: cand, ctx, report });
-  });
+  persistDecision(report, cand, ctx, qci.consensus_id);
   bus.publish('decision', { id: report.id, asset: report.asset, decision, score: opp.score, strategy: cand.strategyId });
   return report;
+}
+
+/**
+ * The decision row and its DECISION memory event, committed together. The row's columns come from the report
+ * (decisionRowParams), shared with the PostgreSQL port (decision/postgresDecisionMemory.ts).
+ */
+export function persistDecision(report: DecisionReport, cand: Candidate, ctx: WorkerContext, consensusId: string | null) {
+  tx(() => {
+    run('INSERT INTO decisions(id,candidate_id,instrument,market,direction,strategy,decision,score,risk_decision,consensus_id,created_at,report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      ...decisionRowParams(report, cand, consensusId, Date.now()));
+    recordOpportunity({ kind: 'DECISION', instrumentId: cand.instrumentId, strategyId: cand.strategyId, interval: cand.interval, dedupeKey: `decision:${report.id}`, reason: report.reason, candidate: cand, ctx, report });
+  });
 }

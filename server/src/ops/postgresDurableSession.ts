@@ -8,6 +8,9 @@ import { postgresClock, postgresInteger, PostgresRehearsalSession } from './post
 import type { PgQuery } from './postgresMigration.js';
 import { PAPER_ACCOUNT } from '../portfolio/accountIdentity.js';
 import { UNFILLED_APPROVAL, VENUE } from '../exec/paperOrders.js';
+import { lockFinancialTables } from '../exec/postgresUnit.js';
+import { P } from '../db/db.js';
+import { postgresReconciliationFacts } from '../portfolio/postgresReconciliation.js';
 
 const integer = z.string().transform(postgresInteger).refine(n => n >= 0);
 const optionalInteger = integer.nullable();
@@ -48,20 +51,39 @@ export async function readLocked(query: PgQuery): Promise<DurableBrainosSession 
   return parsed.data;
 }
 
-/** Only state, fence association and version are writable through this risk-reducing adapter.
+/** Only state, fence association, close time and version are writable through this risk-reducing adapter.
  * No session creation, authorization, order submission, or ledger writes. */
 async function persist(query: PgQuery, old: DurableBrainosSession, transition: SessionTransition, at: number) {
   const next = advanceSession(old, transition, at);
   const rows = await query(`UPDATE brainos_sessions SET version=$1,state=$2,lease_holder=$3,
-    lease_acquired_at=$4,lease_epoch=$5,suspend_reason=$6,updated_at=$7
+    lease_acquired_at=$4,lease_epoch=$5,suspend_reason=$6,updated_at=$7,closed_at=$10
     WHERE session_id=$8 AND version=$9 RETURNING session_id`,
   [next.version, next.state, next.lease_holder, next.lease_acquired_at, next.lease_epoch,
-    next.suspend_reason, at, BRAINOS_SESSION_ID, old.version]);
+    next.suspend_reason, at, BRAINOS_SESSION_ID, old.version, next.closed_at]);
   if (rows.length !== 1) throw new Error('SESSION_CHECKPOINT_CONFLICT');
   await query(`INSERT INTO brainos_session_events(session_id,version,from_state,to_state,kind,fence_epoch,ts,mandate_json)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
   [BRAINOS_SESSION_ID, next.version, old.state, next.state, transition.kind, next.fence_epoch, at, mandateSnapshot(next)]);
   return next;
+}
+
+/** Same rule as the OMS: an approval carrying execution evidence is never closed here; recovery keeps reporting it. */
+async function cancelUnfilledApprovals(query: PgQuery, reason: string, at: number) {
+  await query(`UPDATE orders SET status='CANCELLED',reject_reason=$1,updated_at=$2
+    WHERE account=$3 AND venue=$4 AND side='BUY' AND purpose='ENTRY' AND ${UNFILLED_APPROVAL}`, [reason, at, PAPER_ACCOUNT, VENUE]);
+}
+
+/** suspendDurableEntries' transition rules, unchanged. */
+async function suspendUnit(query: PgQuery, old: DurableBrainosSession | null,
+  kind: 'RISK_HALT' | 'OWNER_CLOSE_REQUESTED' | 'EMERGENCY_HALT', at: number) {
+  if (!old) return null;
+  if (kind === 'EMERGENCY_HALT')
+    return old.state === 'EMERGENCY_KILL_SWITCH' ? old
+      : persist(query, old, { state: 'EMERGENCY_KILL_SWITCH', kind: 'EMERGENCY_STOP_TRIGGERED', patch: { suspend_reason: kind } }, at);
+  if (old.state === 'EMERGENCY_KILL_SWITCH' || old.state === 'CLOSED' || old.state === 'CLOSING_DRAINING_ENTRIES') return old;
+  const state = kind === 'OWNER_CLOSE_REQUESTED' ? 'CLOSING_DRAINING_ENTRIES' : 'ENTRY_SUSPENDED_RISK_HALT';
+  if (old.state === state) return old;
+  return persist(query, old, { state, kind, patch: { suspend_reason: kind } }, at);
 }
 
 /** A shared-storage safety slice. Uses the very same transition rules as the existing SQLite engine.
@@ -89,11 +111,60 @@ export class PostgresDurableSessions {
       const transition = expiryTransition(old, at);
       if (!old || !transition) return old;
       // Retain any approval bearing fill/position evidence, every exit, every other venue/account.
-      await query(`UPDATE orders SET status='CANCELLED',reject_reason=$1,updated_at=$2
-        WHERE account=$3 AND venue=$4 AND side='BUY' AND purpose='ENTRY' AND ${UNFILLED_APPROVAL}`,
-      ['session mandate expired', at, PAPER_ACCOUNT, VENUE]);
+      await cancelUnfilledApprovals(query, 'session mandate expired', at);
       return persist(query, old, transition, at);
     });
+  }
+
+  /** Unfenced owner/risk paths (no lease is needed to halt), in the same lock order as the fenced ones. */
+  private async unfenced<T>(work: (query: PgQuery, old: DurableBrainosSession | null, now: number) => Promise<T>) {
+    return this.session.transaction(async query => {
+      const old = await readLocked(query);
+      if (old && old.environment !== 'PAPER') throw new Error('LIVE_EXECUTION_NOT_CERTIFIED');
+      return work(query, old, await postgresClock(query));
+    });
+  }
+
+  /** suspendDurableEntries: risk, emergency or owner close always revokes new entry authority; no lease needed. */
+  async suspendEntries(kind: 'RISK_HALT' | 'OWNER_CLOSE_REQUESTED' | 'EMERGENCY_HALT') {
+    return this.unfenced(async (query, old, at) => suspendUnit(query, old, kind, at));
+  }
+
+  /** requestPaperSpotClose: revoke entries and cancel unfilled approvals together; protective exits keep running. */
+  async requestClose() {
+    return this.unfenced(async (query, old, at) => {
+      if (!old || old.state === 'CLOSED') return old;
+      await cancelUnfilledApprovals(query, 'paper session closing', at);
+      const control = (await query(`SELECT value FROM settings WHERE key='control' FOR SHARE`))[0];
+      let emergency = false;
+      try { emergency = control ? (P<{ emergency?: unknown }>(String(control.value))?.emergency === true) : false; } catch { emergency = false; }
+      if (emergency) return suspendUnit(query, old, 'EMERGENCY_HALT', at);
+      if (old.state === 'CLOSING_DRAINING_ENTRIES') return old;
+      return persist(query, old, { state: 'CLOSING_DRAINING_ENTRIES', kind: 'OWNER_CLOSE_REQUESTED',
+        patch: { suspend_reason: 'OWNER_CLOSE_REQUESTED' } }, at);
+    });
+  }
+
+  /**
+   * finishDurableClose: a draining session closes only when every paper position is closed, no approval is pending and
+   * the ledger, order recovery and fill evidence reconcile. Judged under the financial locks, so no booking can land
+   * between the check and the close. With a fence, the caller must still hold the engine lease.
+   */
+  async finishClose(fence?: LeaseFence) {
+    const work = async (query: PgQuery, old: DurableBrainosSession | null, at: number) => {
+      if (!old || old.state !== 'CLOSING_DRAINING_ENTRIES') throw new Error('SESSION_NOT_DRAINING');
+      await lockFinancialTables(query);
+      const positions = postgresInteger((await query(`SELECT COUNT(*)::text AS n FROM positions WHERE account=$1 AND status='OPEN'`,
+        [PAPER_ACCOUNT]))[0].n);
+      const pending = await query(`SELECT 1 FROM orders WHERE account=$1 AND venue=$2 AND side='BUY' AND purpose='ENTRY'
+        AND status='PENDING_APPROVAL' LIMIT 1`, [PAPER_ACCOUNT, VENUE]);
+      const facts = await postgresReconciliationFacts(query);
+      if (positions || pending.length || facts.unresolvedOrders || !facts.ledger.ok || facts.fillEvidenceMismatches)
+        throw new Error('SESSION_DRAIN_RECONCILIATION_INCOMPLETE');
+      return persist(query, old, { state: 'CLOSED', kind: 'DRAIN_COMPLETE', patch: { suspend_reason: 'NONE', closed_at: at,
+        lease_holder: null, lease_acquired_at: null, lease_epoch: null } }, at);
+    };
+    return fence ? this.fenced(fence, work) : this.unfenced(work);
   }
 
   async recoverAfterTakeover(fence: LeaseFence) {
