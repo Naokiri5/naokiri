@@ -21,6 +21,7 @@ import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLE
 import { readPostgresEntryReceipt } from './postgresEntryReceipt.js';
 import { postgresDecisionEvidenceDenial } from '../decision/postgresCommitment.js';
 import { appendPostgresJournal } from '../journal/postgresJournal.js';
+import { autopsyRecord, exitJournalSummary } from './exitJournal.js';
 import { paperRecoveryQueries } from './recoveryContract.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity,
   type EntrySizing, type EntryTarget, type ExitFillInput, type ExitPositionInput } from './settlementContract.js';
@@ -52,7 +53,9 @@ export interface PostgresExitRequest {
   /** Execution timestamp; must be within the executable quote-age bound of the database clock. */
   at: number;
 }
-export type PostgresExitResult = { price: number; pnl: number; closed: boolean; qty: number; orderId?: string; fillId?: string } | null;
+/** `notice` is the closed position's autopsy notice, returned for delivery after COMMIT (no network I/O in the unit). */
+export type PostgresExitResult = { price: number; pnl: number; closed: boolean; qty: number; orderId?: string; fillId?: string;
+  notice?: { level: 'INFO' | 'WARNING'; title: string; body: string } } | null;
 
 /**
  * Isolated PostgreSQL rehearsal port of the SQLite exit write unit (oms.ts applyExit), F1 slice 1.
@@ -163,9 +166,34 @@ export async function postgresExitUnit(query: PgQuery, request: PostgresExitRequ
     strategy: row.strategy as string, netPnlAfterFill: plan.netPnlAfterFill, policyVersion },
   { report, snapshotId: paperFillSnapshotId(stored == null ? null : String(stored)), session: null });
   await appendPostgresAudit(query, 'oms', PAPER_FILL_TOPIC, event, 'EXIT_AUDIT_UNVERIFIED');
+  // The journal rows SQLite writes after its exit commits (EXIT, then AUTOPSY on close), here inside the unit, so they
+  // commit or roll back with the exit they describe. Same wording (exec/exitJournal.ts).
+  await appendPostgresJournal(query, 'EXIT', exitJournalSummary(plan.instrument, plan.qty, plan.price, plan.reason, plan.pnl, fill.basis),
+    plan.at, plan.positionId, { fill, fee: plan.fee, reason: plan.reason });
+  let notice: NonNullable<PostgresExitResult>['notice'];
+  if (plan.closed) {
+    const closedRow = (await query(`SELECT instrument, strategy, planned_risk, realized_pnl, exit_reason, closed_at::text AS closed_at,
+      opened_at::text AS opened_at, mfe, mae, fees FROM positions WHERE id=$1`, [plan.positionId]))[0];
+    const closedPosition = { instrument: String(closedRow.instrument), strategy: String(closedRow.strategy),
+      planned_risk: Number(closedRow.planned_risk), realized_pnl: Number(closedRow.realized_pnl), exit_reason: String(closedRow.exit_reason),
+      closed_at: Number(closedRow.closed_at), opened_at: Number(closedRow.opened_at), mfe: Number(closedRow.mfe),
+      mae: Number(closedRow.mae), fees: Number(closedRow.fees) };
+    // The autopsy is narrative. SQLite writes it after its exit commits, so it can never block an exit; here it is
+    // inside the unit, so a malformed stored decision falls back to "decision record unavailable" and any other
+    // failure leaves the row out. A protective exit must never fail because of its autopsy.
+    let autopsy: ReturnType<typeof autopsyRecord> | null = null;
+    try { autopsy = autopsyRecord(closedPosition, report ?? null); } catch {
+      try { autopsy = autopsyRecord(closedPosition, null); } catch { autopsy = null; }
+    }
+    if (autopsy) {
+      await appendPostgresJournal(query, 'AUTOPSY', autopsy.summary, plan.at, plan.positionId, autopsy.detail);
+      notice = autopsy.notice;
+    }
+  }
   // Same as the SQLite path's closing assertWriteFence: a lease lost mid-unit rolls everything back.
   await lockPostgresFence(query, request.fence);
-  return { kind: 'settled', position: locked, result: { price: plan.price, pnl: plan.pnl, closed: plan.closed, qty: plan.qty, orderId, fillId } };
+  return { kind: 'settled', position: locked, result: { price: plan.price, pnl: plan.pnl, closed: plan.closed, qty: plan.qty, orderId, fillId,
+    ...(notice ? { notice } : {}) } };
 }
 
 export interface PostgresEntryRequest {

@@ -7,6 +7,7 @@ import { currentPolicy, DEFAULT_POLICY, RiskPolicy } from '../risk/policy.js';
 import { entryExecutionDenial, issueEntryAuthorization } from './authorization.js';
 import { entryDecisionEvidenceDenial } from './decisionEvidence.js';
 import { ledger, cashBalance, cashBalanceUnits, openPositions, PAPER_ACCOUNT, type PositionRow } from '../portfolio/ledger.js';
+import { autopsyRecord, exitJournalSummary } from './exitJournal.js';
 import { journal } from '../journal/journal.js';
 import { notify } from '../notify/notify.js';
 import { bus } from '../core/bus.js';
@@ -654,7 +655,7 @@ function applyExit(positionId: string, wantQty: number, reason: string, fr: numb
     side: 'SELL', qty, price: px, fee, impactBps: fill.impactBps, at: nowTs, closed, strategy: p.strategy,
     netPnlAfterFill: plan.netPnlAfterFill, policyVersion: pv?.version });
   after.push(() => {
-    journal('EXIT', `SELL ${qty} ${p.instrument.split(':')[2]} @ ${px.toPrecision(6)} — ${reason}, PnL ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}${fill.basis === 'BOOK' ? '' : ` [${fill.basis}]`}`, positionId, { fill, fee, reason });
+    journal('EXIT', exitJournalSummary(p.instrument, qty, px, reason, pnl, fill.basis), positionId, { fill, fee, reason });
     if (closed) autopsy(positionId);
     bus.publish('position', { positionId, closed });
   });
@@ -689,20 +690,9 @@ export function executeExit(positionId: string, qty: number, reason: string, fr 
 export function autopsy(positionId: string) {
   const p = get<PositionRow>('SELECT * FROM positions WHERE id=? AND account=?', positionId, PAPER_ACCOUNT)!;
   const dec = p.decision_id ? P<DecisionReport>(get<any>('SELECT report FROM decisions WHERE id=?', p.decision_id)?.report) : null;
-  const r = p.planned_risk > 0 ? p.realized_pnl / p.planned_risk : 0;
-  const findings = [
-    `Result ${p.realized_pnl >= 0 ? '+' : ''}${p.realized_pnl.toFixed(2)} USDT (${r.toFixed(2)}R vs planned risk $${p.planned_risk.toFixed(2)})`,
-    `Exit: ${p.exit_reason}; held ${((p.closed_at! - p.opened_at) / 3600_000).toFixed(1)}h`,
-    `Max favorable excursion ${p.mfe.toFixed(2)}R, max adverse ${p.mae.toFixed(2)}R`,
-    p.exit_reason === 'STOP' && p.mfe >= 1 ? 'Trade reached ≥1R before stopping out — review trailing rule.' : '',
-    p.exit_reason === 'STOP' && r < -1.15 ? 'Loss exceeded 1R: stop slippage/gap beyond conservative buffer.' : '',
-    p.exit_reason === 'TIME' ? 'Thesis did not develop within its validated horizon (time stop).' : '',
-    `Fees paid $${p.fees.toFixed(2)}`,
-    dec ? `Entry decision: score ${dec.opportunity.score}, QCI ${dec.consensus.state} (support ${dec.consensus.support}, opposition ${dec.consensus.opposition}), regime ${dec.regime}` : 'decision record unavailable',
-    'Single outcomes do not change strategy parameters (Part 26.3 #21).',
-  ].filter(Boolean);
-  journal('AUTOPSY', `${p.instrument.split(':')[2]} ${p.strategy}: ${r.toFixed(2)}R (${p.exit_reason})`, positionId, { findings, r });
-  notify(p.realized_pnl >= 0 ? 'INFO' : 'WARNING', `Paper position closed: ${p.instrument.split(':')[2]}`, findings[0], 'oms');
+  const a = autopsyRecord(p, dec);
+  journal('AUTOPSY', a.summary, positionId, a.detail);
+  notify(a.notice.level, a.notice.title, a.notice.body, 'oms');
 }
 
 // ── Part 17.8 emergency semantics — distinct actions with distinct reported states ──

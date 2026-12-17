@@ -1,4 +1,5 @@
 import { lockPostgresFence } from '../ops/postgresLease.js';
+import type { PgQuery } from '../ops/postgresMigration.js';
 import { postgresClock, PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import type { Incident } from './incidentContract.js';
 import { lockActiveIncident, recoverIncidentUnit, reportIncidentUnit, type ReportResult } from './postgresIncidents.js';
@@ -35,7 +36,12 @@ export interface PostgresProtectedExitResult {
 export class PostgresProtectedExit {
   constructor(private readonly session: PostgresRehearsalSession) {}
 
-  async settle(request: PostgresExitRequest): Promise<PostgresProtectedExitResult> {
+  /**
+   * `afterSettled` runs inside the same transaction once the exit has settled (never for a stale or unpriced exit),
+   * before the final fence check, so rows it writes commit only with the exit (the manual close's journal row).
+   */
+  async settle(request: PostgresExitRequest, afterSettled?: (query: PgQuery, result: NonNullable<PostgresExitResult>) => Promise<void>):
+    Promise<PostgresProtectedExitResult> {
     validateExitRequest(request);
     return this.session.transaction(async query => {
       await lockPostgresFence(query, request.fence);
@@ -46,6 +52,10 @@ export class PostgresProtectedExit {
       let incident: ReportResult | null = null, recovered = false;
       if (outcome.kind === 'unpriced') incident = await reportIncidentUnit(query, active, outcome.position, NO_EXECUTABLE_EXIT_REASON, now);
       else if (outcome.result.closed) recovered = await recoverIncidentUnit(query, outcome.position.id, now);
+      if (outcome.kind === 'settled' && afterSettled) {
+        await afterSettled(query, outcome.result);
+        await lockPostgresFence(query, request.fence);
+      }
       // The latch is part of the unit: a lease lost after it rolls the exit and the incident back together.
       if (incident || recovered) await lockPostgresFence(query, request.fence);
       return { exit: outcome.kind === 'settled' ? outcome.result : null, incident, recovered };
