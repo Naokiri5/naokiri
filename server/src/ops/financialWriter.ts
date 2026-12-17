@@ -18,3 +18,31 @@ export function resolveFinancialWriter(raw: string | undefined): FinancialWriter
     throw new Error('MIA_FINANCIAL_WRITER=postgres is not authorized: the PostgreSQL financial writer is a rehearsal until the single-writer switch has paired replay evidence, a qualified hosted database and explicit owner approval.');
   throw new Error('MIA_FINANCIAL_WRITER must be "sqlite" (the only authorized financial writer).');
 }
+
+/**
+ * G3: the role of the SQLite store. `authoritative` is the only role that may run the trading server: SQLite is then
+ * the one financial writer. `rollback-read-only` keeps a SQLite file as the frozen source of record for a cutover's
+ * rollback window: it opens read-only at the engine level (every write refused), never migrates or creates files, and
+ * names no authoritative writer, so nothing that writes (the server, the engine) may start against it.
+ */
+export const SQLITE_ROLES = ['authoritative', 'rollback-read-only'] as const;
+export type SqliteRole = (typeof SQLITE_ROLES)[number];
+
+export function resolveSqliteRole(raw: string | undefined): SqliteRole {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (value === '' || value === 'authoritative') return 'authoritative';
+  if (value === 'rollback-read-only') return 'rollback-read-only';
+  throw new Error('MIA_SQLITE_ROLE must be "authoritative" or "rollback-read-only".');
+}
+
+/** The single authoritative financial writer for this process, or null when none may write (read-only rollback). */
+export function authoritativeWriter(writer: FinancialWriter, role: SqliteRole): FinancialWriter | null {
+  return role === 'authoritative' ? writer : null;
+}
+
+/** Refuse to start anything that writes when this process names no authoritative writer. */
+export function assertAuthoritativeWriter(writer: FinancialWriter, role: SqliteRole): FinancialWriter {
+  const authority = authoritativeWriter(writer, role);
+  if (!authority) throw new Error('NO_AUTHORITATIVE_WRITER: MIA_SQLITE_ROLE=rollback-read-only keeps SQLite as a frozen source of record; the server and trading engine cannot start against it.');
+  return authority;
+}

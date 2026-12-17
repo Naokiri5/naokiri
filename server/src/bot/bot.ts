@@ -32,6 +32,7 @@ import { claimLaneCheckpoint, finishLaneCheckpoint, type LaneClaim } from '../op
 import { checkScanStall, protectionIntervalMs, staleAfter } from '../ops/readiness.js';
 import { currentProtectionHeartbeat, hasCurrentProtection, protectionMaxAgeMs } from '../ops/protectionHealth.js';
 import { takeoverIntegrity } from '../ops/integrity.js';
+import { assertAuthoritativeWriter } from '../ops/financialWriter.js';
 import { recordPaperSoakObservation } from '../ops/paperSoak.js';
 import { refreshRuntimeIntegrity, runtimeIntegrityDue, runtimeIntegrityStatus, storeIntegrityResult } from '../ops/runtimeIntegrity.js';
 import { isShuttingDown } from '../ops/shutdown.js';
@@ -616,6 +617,8 @@ export async function runBoundedTick(budgetMs: number): Promise<BoundedTickRepor
 }
 
 export function startBot() {
+  // G3: the engine writes; a read-only source of record names no writer, so it may not start.
+  assertAuthoritativeWriter(config.financialWriter, config.sqliteRole);
   // Never silently ignore a start while bounded ticks own the engine: the caller would believe timers run.
   if (botStatus.boundedMode) throw new Error('BOUNDED_MODE_ACTIVE');
   if (isShuttingDown() || activeDrain || botStatus.running || lanesBusy() || config.offline) return;

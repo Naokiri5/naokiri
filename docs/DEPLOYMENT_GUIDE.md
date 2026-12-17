@@ -274,8 +274,11 @@ and protection heartbeat as `startBot`; it adds no scheduler, route, writer or a
   (pause, emergency, PAPER mode, no control change since session start), an authorization bound to this
   decision, instrument and expiry, a `BOOK`-basis fill, and request clocks bounded by the database clock
   (expiries judged at the later of the two; no future-dated request).
+- **Update (BrainOS G2):** the canonical risk gate now also runs on PostgreSQL state (`risk/postgresGate.ts`), and
+  `PostgresEntryRequest.riskGate` re-runs it inside the entry unit under its locks, single entries and bundle legs.
+  It is still a rehearsal and optional until the unit is wired to a runtime.
 - **F2 blockers (not acceptable for an authoritative writer):** the risk gate (sizing, open-risk, position and
-  correlation limits) is still evaluated on SQLite state by the caller, and reconciliation, protection
+  correlation limits) is evaluated on SQLite state by the incumbent caller, and reconciliation, protection
   checkpoint, runtime integrity, decision evidence and the strategy configuration version are caller-supplied.
   Gate-stage refusals (last-moment risk, authorization issue) leave no PostgreSQL row until the gate itself is
   ported; approvals are not ported yet. Recorded refusals write no ORDER journal row or bus event (SQLite does).

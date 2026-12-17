@@ -3,6 +3,7 @@ import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { config, unknownMiaEnv } from './config.js';
+import { assertAuthoritativeWriter } from './ops/financialWriter.js';
 import { openDb } from './db/db.js';
 import './providers/binance.js'; import './providers/coinbase.js'; import './providers/kraken.js'; import './providers/coingecko.js';
 import './providers/dexscreener.js'; import './providers/frankfurter.js'; import './providers/googlenews.js'; import './providers/pending.js';
@@ -16,6 +17,8 @@ import { isShuttingDown } from './ops/shutdown.js';
 import { READINESS_PATHS } from './ops/readiness.js';
 
 export async function buildApp() {
+  // G3: the server writes (sessions, audit, the engine), so it needs SQLite to be the authoritative writer.
+  assertAuthoritativeWriter(config.financialWriter, config.sqliteRole);
   openDb(); seedStrategies(); seedCatalog(); seedConcepts(); resumeIngestion();
   const app = Fastify({ genReqId: (req) => { const h = req.headers['x-request-id']; return typeof h === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(h) ? h : randomUUID(); }, logger: { level: process.env.MIA_LOG ?? 'info', redact: ['req.headers.cookie', 'req.headers.authorization', 'req.body.accessToken', 'req.body.password', 'req.body.current', 'req.body.next', 'req.body.otp', 'req.body.consoleCode'] }, bodyLimit: 256 * 1024 });
   app.addHook('onRequest', async (req, reply) => {

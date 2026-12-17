@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { runtimeFlags } from './core/runtimeFlags.js';
-import { resolveFinancialWriter } from './ops/financialWriter.js';
+import { resolveFinancialWriter, resolveSqliteRole } from './ops/financialWriter.js';
 import { ensureStorageDirectory, LinkedStorageFileError, readPrivateStorageFile } from './ops/storagePaths.js';
 import { readPublicOrigin } from './security/origins.js';
 
@@ -124,6 +124,8 @@ export const config = {
   dataDir: DATA_DIR,
   /** The one authoritative financial writer (F2). Only SQLite is authorized; anything else stops startup. */
   financialWriter: resolveFinancialWriter(env.MIA_FINANCIAL_WRITER),
+  /** G3: SQLite's role. Only `authoritative` may run the server; `rollback-read-only` opens it read-only. */
+  sqliteRole: resolveSqliteRole(env.MIA_SQLITE_ROLE),
   /** Disable all outbound polling (tests / offline). */
   get offline() { return runtimeFlags.offline; },
   set offline(value: boolean) { runtimeFlags.offline = value; },
@@ -160,7 +162,7 @@ export const MIA_ENV_VARS = [
   'MIA_ENGINE_LEASE_TTL_MS', 'MIA_EVIDENCE_KEY', 'MIA_FINANCIAL_WRITER', 'MIA_GIT_SHA', 'MIA_HOST', 'MIA_JOE_MODEL', 'MIA_KB_EMBEDDINGS',
   'MIA_KB_MAX_UPLOAD_MB', 'MIA_LIVE_TESTS', 'MIA_LOG', 'MIA_MAX_EXEC_BOOK_AGE_MS', 'MIA_MFA_ADMIN_DATABASE_URL', 'MIA_OFFLINE', 'MIA_PAPER_SOAK_REVISION', 'MIA_PORT', 'MIA_POSTGRES_MIGRATION_URL',
   'MIA_PRIVY_APP_ID', 'MIA_PRIVY_EMBEDDED_WALLETS', 'MIA_PRIVY_OWNER_ID', 'MIA_PRIVY_VERIFICATION_KEY', 'MIA_PRIVY_LOGIN_METHODS',
-  'MIA_PUBLIC_ORIGIN', 'MIA_RESEARCH_DATABASE_URL', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_SOLANA_RPC_URL', 'MIA_TICKER_INTERVAL_MS', 'MIA_WALLET_DATABASE_URL', 'MIA_WALLET_PREVIEW',
+  'MIA_PUBLIC_ORIGIN', 'MIA_RESEARCH_DATABASE_URL', 'MIA_SCAN_INTERVAL_MS', 'MIA_SECURE_COOKIE', 'MIA_SOLANA_RPC_URL', 'MIA_SQLITE_ROLE', 'MIA_TICKER_INTERVAL_MS', 'MIA_WALLET_DATABASE_URL', 'MIA_WALLET_PREVIEW',
   'MIA_WALLET_PREVIEW_DATABASE_URL', 'MIA_WALLET_PREVIEW_MFA', 'MIA_WALLET_PRODUCTION', 'MIA_WALLET_PRODUCTION_MFA',
   'MIA_WATCHDOG_KEY', 'MIA_WEB_DIST',
 ] as const;

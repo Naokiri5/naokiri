@@ -1,11 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join, resolve } from 'node:path';
-import { ensureDataDir } from '../config.js';
+import { config, ensureDataDir } from '../config.js';
 import { createPrivateSqliteFile, ensureStorageDirectory, prepareSqliteFile, privateStorageFileExists } from '../ops/storagePaths.js';
-import { migrate } from './migrations.js';
+import { migrate, SCHEMA_VERSION } from './migrations.js';
 
 let db: DatabaseSync | null = null;
 let dbPath: string | null = null;
+/** G3: true when the open database is a read-only source of record; every write transaction is refused. */
+let readOnlyStore = false;
+export const isReadOnlyStore = () => db !== null && readOnlyStore;
 /** File backing the open database; null when closed or in memory (no disk capacity applies). */
 export const dbFilePath = () => (dbPath && dbPath !== ':memory:' ? dbPath : null);
 const BUSY_TIMEOUT_MS = 5_000;
@@ -26,8 +29,32 @@ function enableWal(connection: DatabaseSync) {
   }
 }
 
+/**
+ * G3 rollback window: open an existing, fully migrated SQLite file as a frozen source of record. The engine refuses
+ * every write (node:sqlite readOnly), nothing is created or migrated, and a schema older or newer than this build is
+ * refused, since it could not be read with this build's queries.
+ */
+function openReadOnlyDb(path: string) {
+  if (path === ':memory:' || !prepareSqliteFile(path)) throw new Error('READ_ONLY_STORE_MISSING: a rollback source of record must be an existing SQLite file');
+  const connection = new DatabaseSync(path, { readOnly: true });
+  try {
+    connection.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
+    const version = (connection.prepare('SELECT MAX(version) v FROM schema_migrations').get() as { v: number | null } | undefined)?.v ?? 0;
+    if (version !== SCHEMA_VERSION) throw new Error(`READ_ONLY_STORE_SCHEMA_MISMATCH: store is at v${version}, this build reads v${SCHEMA_VERSION}`);
+    db = connection; dbPath = path; readOnlyStore = true;
+    return connection;
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}
+
 export function openDb(file?: string) {
   if (db) return db;
+  if (config.sqliteRole === 'rollback-read-only') {
+    const explicitPath = file && file !== ':memory:' ? resolve(file) : file;
+    return openReadOnlyDb(explicitPath ?? join(ensureDataDir(), 'mia.db'));
+  }
   const explicit = file ? resolve(file) : undefined;
   const path = file === ':memory:' ? file : explicit
     ? join(ensureStorageDirectory(dirname(explicit)), basename(explicit))
@@ -64,7 +91,7 @@ export function openDb(file?: string) {
 export function getDb() { return db ?? openDb(); }
 /** Non-opening probe for optional background research; keeps isolated tests and offline tasks file-free. */
 export function isDbOpen() { return db !== null; }
-export function closeDb() { db?.close(); db = null; dbPath = null; }
+export function closeDb() { db?.close(); db = null; dbPath = null; readOnlyStore = false; }
 
 export function all<T = any>(sql: string, ...p: any[]): T[] { return getDb().prepare(sql).all(...p) as T[]; }
 export function get<T = any>(sql: string, ...p: any[]): T | undefined { return getDb().prepare(sql).get(...p) as T | undefined; }
@@ -83,6 +110,8 @@ export function tx<T>(fn: () => T): T {
     return fn();
   }
   const d = getDb();
+  // SQLite allows BEGIN IMMEDIATE on a read-only connection; refuse the write transaction itself, before any work.
+  if (readOnlyStore) throw new Error('FINANCIAL_STORE_READ_ONLY: this SQLite store is a frozen source of record');
   d.exec('BEGIN IMMEDIATE'); txDepth = 1; txKind = 'write';
   try { const r = fn(); d.exec('COMMIT'); return r; } catch (e) { d.exec('ROLLBACK'); throw e; } finally { txDepth = 0; txKind = null; }
 }
