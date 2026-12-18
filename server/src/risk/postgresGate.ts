@@ -53,7 +53,7 @@ const POSITION_PROJECTION = `id, account, instrument, market, direction, strateg
   decision_id, exit_reason, planned_risk, mfe, mae`;
 
 /** Open positions in openPositions() order, with the incumbent field types. */
-async function postgresOpenPositions(query: PgQuery, account: string): Promise<PositionRow[]> {
+export async function postgresOpenPositions(query: PgQuery, account: string): Promise<PositionRow[]> {
   return (await query(`SELECT ${POSITION_PROJECTION} FROM positions WHERE account=$1 AND status='OPEN' ORDER BY opened_at, id`, [account]))
     .map(row => {
       const out: Record<string, unknown> = { ...row };

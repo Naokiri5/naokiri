@@ -73,6 +73,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'exec/postgresBundle.ts': { store: 'postgres', tables: ['paper_bundle_legs', 'paper_bundle_receipts'] },
   'exec/postgresIncidents.ts': { store: 'postgres', tables: ['protection_incidents'] },
   'exec/postgresSettlement.ts': { store: 'postgres', tables: ['fills', 'ledger_entries', 'orders', 'positions'] },
+  'exec/postgresStopMonitor.ts': { store: 'postgres', tables: ['orders', 'positions'] },
   'ops/postgresDurableSession.ts': { store: 'postgres', tables: ['brainos_sessions', 'brainos_session_events', 'orders'] },
   'ops/postgresLaneCheckpoint.ts': { store: 'postgres', tables: ['brainos_lane_checkpoints', 'brainos_lane_dispatches'] },
   'ops/postgresLease.ts': { store: 'postgres', tables: ['runtime_leases', 'runtime_lease_epochs'] },
@@ -136,7 +137,7 @@ describe('F6.01 financial writer inventory', () => {
     expect(sorted(unported)).toEqual(['exec/oms.ts']);
     const fillWriters = Object.entries(measureWriters(tree)).filter(([, m]) => m.tables.some(t => t === 'fills' || t === 'positions')).map(([f]) => f);
     expect(fillWriters.filter(f => FINANCIAL_WRITERS[f]?.store === 'sqlite')).toEqual(['exec/oms.ts']);
-    expect(sorted(fillWriters)).toEqual(['exec/oms.ts', 'exec/postgresSettlement.ts']);
+    expect(sorted(fillWriters)).toEqual(['exec/oms.ts', 'exec/postgresSettlement.ts', 'exec/postgresStopMonitor.ts']);
   });
 
   it('scans a meaningful tree', () => { expect(tree.size).toBeGreaterThan(100); });

@@ -13,7 +13,7 @@ import { notify } from '../notify/notify.js';
 import { bus } from '../core/bus.js';
 import { audit } from '../core/audit.js';
 import { getControl, updateControl } from '../core/mode.js';
-import { stepExit, type ExitState } from '../lab/exits.js';
+import { planProtectionPass, quoteAgeOk, STOP_TIGHTENED_SUMMARY, triggeredTargets, type ProtectionPass } from './protectionPlan.js';
 import { record } from '../core/latency.js';
 import type { DecisionReport } from '../decision/engine.js';
 import { reportUnprotected, markRecovered, sweepClosedPositions } from './incidents.js';
@@ -59,7 +59,7 @@ export interface SimFill { price: number; impactBps: number; spreadBps: number |
 type Deferred = (() => void)[];
 
 /** A quote is usable only when its age is finite, non-negative (not future-dated) and within the execution limit. */
-export const quoteAgeOk = (ts: number | undefined, nowTs: number) => { const age = nowTs - Number(ts); return Number.isFinite(age) && age >= 0 && age <= QUALITY_LIMITS.maxExecQuoteAgeMs; };
+export { quoteAgeOk };
 /** Freshest top-of-book quote for a side; null when missing, non-finite or older than the execution limit. */
 function execQuote(instrumentId: string, side: 'BUY' | 'SELL', nowTs: number) {
   const px = market.price(instrumentId); if (!px) return null;
@@ -118,8 +118,28 @@ function simulateExitFill(instrumentId: string, qty: number, bufferPct: number, 
   return { price: q.ref * haircut, impactBps: (1 - haircut) * 1e4, spreadBps: null, bookAgeMs: age, quoteAgeMs: q.quoteAgeMs, basis: 'QUOTE_BUFFERED' };
 }
 
+/**
+ * The in-process market reads of monitorPositions, for the PostgreSQL stop monitor (exec/postgresStopMonitor.ts):
+ * the same quote, lot rules, exit pricing and executable-depth check, so both stores act on the same market.
+ */
+export function inProcessStopMonitorMarket() {
+  return {
+    quote: (instrument: string) => market.price(instrument),
+    lot: (instrument: string) => {
+      const inst = market.instruments.get(instrument);
+      return { stepSize: inst?.stepSize ?? 0, minQty: inst?.minQty ?? 0 };
+    },
+    priceExit: (instrument: string) => (qty: number, bufferPct: number, nowTs: number, consumedQty: number) =>
+      simulateExitFill(instrument, qty, bufferPct, nowTs, consumedQty),
+    bookAbsorbs: (instrument: string, qty: number, nowTs: number) => {
+      const book = market.deep.get(instrument)?.book ?? null;
+      return bookFreshForExecution(book, nowTs) && !!walkBook(book!, 'sell', qty)?.filledFully;
+    },
+  };
+}
+
 /** Entry submission with Part 29 L5 last-moment validation. */
-type EntryResult = { ok: boolean; orderId?: string; positionId?: string; reason?: string };
+type EntryResult ={ ok: boolean; orderId?: string; positionId?: string; reason?: string };
 interface BundleExecutionScope {
   costUnits: number; riskUnits: number; effects: Deferred; receipts: BundleLegReceipt[];
 }
@@ -499,25 +519,6 @@ class ExitUnavailable extends Error {}
 /** Another writer changed the position after this pass read it; the pass is skipped and re-evaluated next tick. */
 class StaleSnapshot extends Error {}
 
-function readProtectionMetadata(targets: string) {
-  try {
-    const metadata = P<{
-      qtyInit: number;
-      targets: ExitState['targets'];
-      trailAfterR?: number | null;
-      lastPx?: number | null;
-    } | null>(targets);
-    if (metadata && Number.isFinite(metadata.qtyInit) && metadata.qtyInit > 0 &&
-        (metadata.trailAfterR == null || (Number.isFinite(metadata.trailAfterR) && metadata.trailAfterR >= 0)) &&
-        (metadata.lastPx == null || (Number.isFinite(metadata.lastPx) && metadata.lastPx > 0)) &&
-        Array.isArray(metadata.targets) && metadata.targets.every((target) => target &&
-          Number.isFinite(target.price) && target.price > 0 &&
-          Number.isFinite(target.fraction) && target.fraction > 0 && target.fraction <= 1 &&
-          typeof target.done === 'boolean')) return metadata;
-  } catch { /* Report the validation failure without including raw stored content. */ }
-  throw new Error('invalid stored position exit metadata');
-}
-
 /**
  * Position monitoring (Part 17.4/26.4). Uses the shared exit capsule on successive bid snapshots. The exit state
  * (targets hit, trailed stop) and the fills it implies are committed in ONE transaction: if any fill cannot be
@@ -529,23 +530,20 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
   const consumedByInstrument = new Map<string, number>();
   for (const p of openPositions()) {
     const nowTs = checkTs ?? Date.now();
-    if (p.direction !== 'LONG') { reportUnprotected(p, 'unsupported position direction for PAPER spot', nowTs, fence); continue; }
     const previouslyConsumed = consumedByInstrument.get(p.instrument) ?? 0;
     let consumed = previouslyConsumed;
     const px = market.price(p.instrument);
-    if (!px || !quoteAgeOk(px.ts, nowTs)) { reportUnprotected(p, 'stale, future-dated or missing price — stop cannot be evaluated', nowTs, fence); continue; }
+    // The shared pure plan (exec/protectionPlan.ts): unsupported direction and an unusable quote are unprotected;
+    // invalid stored exit metadata is an exit failure.
+    let pass: ProtectionPass;
+    try { pass = planProtectionPass(p, px, nowTs); }
+    catch (e: any) { reportUnprotected(p, `exit failed: ${String(e?.message ?? e).slice(0, 160)}`, checkTs ?? Date.now(), fence); continue; }
+    if (pass.kind === 'unprotected' || !px) { reportUnprotected(p, pass.kind === 'unprotected' ? pass.reason : 'stale, future-dated or missing price — stop cannot be evaluated', nowTs, fence); continue; }
     try {
-      const meta = readProtectionMetadata(p.targets);
-      const st: ExitState = { entry: p.entry_price, stop: p.stop_price, initialStop: p.initial_stop, qtyLeft: p.qty, qtyInit: meta.qtyInit, targets: meta.targets, trailAfterR: meta.trailAfterR ?? null, barsHeld: 0, maxHoldBars: Infinity, mfe: p.mfe, mae: p.mae };
-      const last = meta.lastPx ?? p.entry_price; const bid = px.bid || px.price;
-      const doneBefore = meta.targets.map((target) => target.done);
-      const fills = stepExit(st, { o: last, h: Math.max(last, bid), l: Math.min(last, bid), c: bid }, 0, false);
-      if (st.qtyLeft > 1e-12 && p.max_hold_ms && nowTs - p.opened_at >= p.max_hold_ms) { fills.push({ reason: 'TIME', price: bid, qty: st.qtyLeft }); st.qtyLeft = 0; }
-      meta.targets = st.targets; meta.lastPx = bid;
+      const { state: st, metadata: meta, fills, exitQty } = pass;
       const after: Deferred = [];
       // Each applyExit walks the same book snapshot, so check that the book absorbs the COMBINED exit size first;
       // otherwise two targets hit in one pass could each "fill" against depth that exists only once.
-      const exitQty = fills.reduce((sum, f) => sum + f.qty, 0);
       if (exitQty > 0) {
         const book = market.deep.get(p.instrument)?.book ?? null;
         if (!bookFreshForExecution(book, nowTs) || !walkBook(book!, 'sell', previouslyConsumed + Math.min(exitQty, p.qty))?.filledFully) throw new ExitUnavailable();
@@ -561,10 +559,10 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
         const cas = run("UPDATE positions SET stop_price=?, targets=?, mfe=?, mae=? WHERE id=? AND account=? AND status='OPEN' AND qty=? AND stop_price=? AND targets=?", st.stop, J(meta), st.mfe, st.mae, p.id, PAPER_ACCOUNT, p.qty, p.stop_price, p.targets);
         if (Number(cas.changes) !== 1) throw new StaleSnapshot();
         crashpoint('monitor.state');
-        if (st.stop !== p.stop_price) { run(`UPDATE orders SET stop_price=?, updated_at=? WHERE ${ACTIVE_STOP_SCOPE}`, st.stop, executionTs, ...activeStopParams(p)); crashpoint('monitor.stop'); journal('EXIT', `${p.instrument} stop tightened to ${st.stop.toPrecision(6)} (breakeven trail)`, p.id); }
+        if (st.stop !== p.stop_price) { run(`UPDATE orders SET stop_price=?, updated_at=? WHERE ${ACTIVE_STOP_SCOPE}`, st.stop, executionTs, ...activeStopParams(p)); crashpoint('monitor.stop'); journal('EXIT', STOP_TIGHTENED_SUMMARY(p.instrument, st.stop), p.id); }
         let targetIndex = 0;
         let targetsChanged = false;
-        const triggeredTargets = st.targets.filter((target, index) => target.done && !doneBefore[index]);
+        const triggered = triggeredTargets(pass);
         for (const f of fills) {
           // TIME closes the actual remainder left by previous fills, including their lot rounding.
           const qty = f.reason === 'TIME' ? Infinity : f.qty;
@@ -572,7 +570,7 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
           if (!result) throw new ExitUnavailable();
           consumed += result.qty;
           if (f.reason === 'TARGET') {
-            const target = triggeredTargets[targetIndex++];
+            const target = triggered[targetIndex++];
             if (result.qty === 0 && target) {
               target.done = false;
               targetsChanged = true;
@@ -580,7 +578,7 @@ export function monitorPositions(checkTs?: number, fence?: LeaseFence) {
           }
           if (result.closed) {
             // A target can absorb an unsellable remainder. Later targets have no corresponding fill.
-            for (const target of triggeredTargets.slice(targetIndex)) {
+            for (const target of triggered.slice(targetIndex)) {
               target.done = false;
               targetsChanged = true;
             }

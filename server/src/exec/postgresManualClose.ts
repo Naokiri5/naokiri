@@ -131,13 +131,17 @@ export class PostgresManualClose {
    * RiskPolicy validation, so a missing or invalid rate means a damaged row: refused rather than booked with a NaN fee.
    */
   private async feeRate(): Promise<number> {
-    const row = await this.session.readSnapshot(async query =>
-      (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0]);
-    if (!row) return DEFAULT_POLICY.feeRate;
-    let stored: { feeRate?: unknown } | undefined;
-    try { stored = P(String(row.policy)); } catch { stored = undefined; }
-    const rate = stored?.feeRate;
-    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) throw new Error('EXIT_POLICY_UNVERIFIED');
-    return rate;
+    return this.session.readSnapshot(postgresExitFeeRate);
   }
+}
+
+/** The accepted policy's exit fee rate (DEFAULT when none is stored); a damaged rate is EXIT_POLICY_UNVERIFIED. */
+export async function postgresExitFeeRate(query: PgQuery): Promise<number> {
+  const row = (await query('SELECT version::text AS version, policy FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
+  if (!row) return DEFAULT_POLICY.feeRate;
+  let stored: { feeRate?: unknown } | undefined;
+  try { stored = P(String(row.policy)); } catch { stored = undefined; }
+  const rate = stored?.feeRate;
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) throw new Error('EXIT_POLICY_UNVERIFIED');
+  return rate;
 }
