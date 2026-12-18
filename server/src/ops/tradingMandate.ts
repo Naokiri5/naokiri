@@ -45,10 +45,17 @@ export function classifyEntryScope(entry: { instrumentId: string; market: string
 export function buildMandate(
   lane: SessionLane, request: MandateRequest, context: { at: number; availableCash: number; authorizedBy: string },
 ): TradingMandate {
+  return buildMandateWith(lane, request, { ...context, policyVersion: currentPolicy()?.version ?? null, strategyConfigVersion: strategyConfigVersion() });
+}
+
+/** buildMandate over inputs the caller read from its own store (the PostgreSQL session reads the policy version itself). */
+export function buildMandateWith(
+  lane: SessionLane, request: MandateRequest,
+  context: { at: number; availableCash: number; authorizedBy: string; policyVersion: number | null; strategyConfigVersion: string },
+): TradingMandate {
   const { capitalCeiling, durationHours } = request;
-  const { at, availableCash, authorizedBy } = context;
-  const policy = currentPolicy();
-  if (!policy) throw new MandateError('MANDATE_RISK_POLICY_REQUIRED: accept a risk policy before authorizing a session');
+  const { at, availableCash, authorizedBy, policyVersion } = context;
+  if (policyVersion === null) throw new MandateError('MANDATE_RISK_POLICY_REQUIRED: accept a risk policy before authorizing a session');
   if (!Number.isFinite(capitalCeiling) || capitalCeiling <= 0)
     throw new MandateError('MANDATE_CAPITAL_INVALID: authorized capital must be a positive amount');
   if (!Number.isFinite(availableCash) || capitalCeiling > availableCash + 1e-9)
@@ -60,11 +67,11 @@ export function buildMandate(
   return {
     market_scope: LANE_SCOPE[lane],
     capital_ceiling: capitalCeiling,
-    risk_policy_version: policy.version,
+    risk_policy_version: policyVersion,
     authorized_by: authorizedBy,
     authorized_at: at,
     expires_at: at + durationHours * 3_600_000,
-    strategy_config_version: strategyConfigVersion(),
+    strategy_config_version: context.strategyConfigVersion,
   };
 }
 

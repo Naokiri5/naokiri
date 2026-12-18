@@ -11,6 +11,10 @@ import { UNFILLED_APPROVAL, VENUE } from '../exec/paperOrders.js';
 import { lockFinancialTables } from '../exec/postgresUnit.js';
 import { P } from '../db/db.js';
 import { postgresReconciliationFacts } from '../portfolio/postgresReconciliation.js';
+import { fromUnits, LEDGER_BALANCE_PROJECTION } from '../portfolio/money.js';
+import { appendPostgresAudit } from '../core/postgresAudit.js';
+import { buildMandateWith, strategyConfigVersion, type MandateRequest } from './tradingMandate.js';
+import { NO_MANDATE } from './tradingMandateContract.js';
 
 const integer = z.string().transform(postgresInteger).refine(n => n >= 0);
 const optionalInteger = integer.nullable();
@@ -65,6 +69,63 @@ async function persist(query: PgQuery, old: DurableBrainosSession, transition: S
     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
   [BRAINOS_SESSION_ID, next.version, old.state, next.state, transition.kind, next.fence_epoch, at, mandateSnapshot(next)]);
   return next;
+}
+
+/** A fresh CLOSED baseline, as durableSession.ts creates one when no session row exists yet. */
+function baseline(at: number): DurableBrainosSession {
+  return {
+    session_id: BRAINOS_SESSION_ID, version: 0, state: 'CLOSED', environment: 'PAPER', mind: 'FAST', lease_holder: null,
+    lease_acquired_at: null, lease_epoch: null, fence_epoch: 0, suspend_reason: 'NONE', started_at: null, closed_at: null,
+    updated_at: at, ...NO_MANDATE,
+  };
+}
+
+/**
+ * The full checkpoint write the owner's open needs (environment, mind, fence epoch, start and the mandate), with the
+ * same optimistic version check as SQLite's upsert. Only `requirePaperSpot` and `openSpotSession` use it.
+ */
+async function persistFull(query: PgQuery, old: DurableBrainosSession, transition: SessionTransition, at: number) {
+  const next = advanceSession(old, transition, at);
+  const values = [BRAINOS_SESSION_ID, next.version, next.state, next.environment, next.mind, next.lease_holder,
+    next.lease_acquired_at, next.lease_epoch, next.fence_epoch, next.suspend_reason, next.started_at, next.closed_at, next.updated_at,
+    next.market_scope, next.capital_ceiling, next.risk_policy_version, next.authorized_by, next.authorized_at, next.expires_at,
+    next.strategy_config_version];
+  const columns = `session_id,version,state,environment,mind,lease_holder,lease_acquired_at,lease_epoch,fence_epoch,suspend_reason,
+    started_at,closed_at,updated_at,market_scope,capital_ceiling,risk_policy_version,authorized_by,authorized_at,expires_at,strategy_config_version`;
+  const rows = old.version === 0
+    ? await query(`INSERT INTO brainos_sessions(${columns}) VALUES(${values.map((_, i) => `$${i + 1}`).join(',')})
+        ON CONFLICT (session_id) DO NOTHING RETURNING session_id`, values)
+    : await query(`UPDATE brainos_sessions SET version=$2,state=$3,environment=$4,mind=$5,lease_holder=$6,lease_acquired_at=$7,
+        lease_epoch=$8,fence_epoch=$9,suspend_reason=$10,started_at=$11,closed_at=$12,updated_at=$13,market_scope=$14,
+        capital_ceiling=$15,risk_policy_version=$16,authorized_by=$17,authorized_at=$18,expires_at=$19,strategy_config_version=$20
+        WHERE session_id=$1 AND version=$21 RETURNING session_id`, [...values, old.version]);
+  if (rows.length !== 1) throw new Error('SESSION_CHECKPOINT_CONFLICT');
+  await query(`INSERT INTO brainos_session_events(session_id,version,from_state,to_state,kind,fence_epoch,ts,mandate_json)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+  [BRAINOS_SESSION_ID, next.version, old.state, next.state, transition.kind, next.fence_epoch, at, mandateSnapshot(next)]);
+  return next;
+}
+
+/** The preflight's control rule on this store: PAPER or APPROVAL mode, no emergency stop, no pause. Unreadable is not ready. */
+async function paperControlsReady(query: PgQuery): Promise<boolean> {
+  const row = (await query(`SELECT value FROM settings WHERE key='control' FOR SHARE`))[0];
+  type Control = { mode?: unknown; emergency?: unknown; pausedNewOrders?: unknown };
+  let parsed: unknown = null;
+  try { parsed = row ? P<unknown>(String(row.value)) : null; } catch { parsed = null; }
+  if (!parsed || typeof parsed !== 'object') return false;
+  const control = parsed as Control;
+  return (control.mode === 'PAPER' || control.mode === 'APPROVAL') && control.emergency !== true && control.pausedNewOrders !== true;
+}
+
+/** reconcile().cash + openPaperExposure() from exact ledger units; unverifiable units refuse the mandate. */
+async function availablePaperCash(query: PgQuery): Promise<number> {
+  const [balance] = await query(`SELECT s::text, missing::text, diverged::text FROM (SELECT ${LEDGER_BALANCE_PROJECTION}
+    FROM ledger_entries WHERE account=$1) balance`, [PAPER_ACCOUNT]);
+  if (!balance || postgresInteger(balance.missing) !== 0 || postgresInteger(balance.diverged) !== 0) throw new Error('CASH_UNITS_UNVERIFIED');
+  const [exposure] = await query(`SELECT COALESCE(SUM(qty * entry_price),0) AS e FROM positions WHERE account=$1 AND status='OPEN'`, [PAPER_ACCOUNT]);
+  const open = Number(exposure?.e ?? 0);
+  if (!Number.isFinite(open) || open < 0) throw new Error('OPEN_EXPOSURE_UNVERIFIED');
+  return fromUnits(postgresInteger(balance.s)) + open;
 }
 
 /** Same rule as the OMS: an approval carrying execution evidence is never closed here; recovery keeps reporting it. */
@@ -165,6 +226,44 @@ export class PostgresDurableSessions {
         lease_holder: null, lease_acquired_at: null, lease_epoch: null } }, at);
     };
     return fence ? this.fenced(fence, work) : this.unfenced(work);
+  }
+
+  /** requirePaperSpotSession: enabling paper mode needs a separate owner-authorized session; creates the CLOSED row once. */
+  async requirePaperSpot() {
+    return this.unfenced(async (query, old, at) =>
+      old ?? persistFull(query, baseline(at), { state: 'CLOSED', kind: 'PAPER_SPOT_SESSION_REQUIRED', patch: { mind: 'SPOT_PAPER' } }, at));
+  }
+
+  /**
+   * authorizePaperSpotSession: the owner opens a spot paper session under the engine fence. `preflight` is the engine's
+   * in-process readiness (paperSpotSessionPreflight over its own view, evaluated at the database clock); it never comes
+   * from the request. The mandate is built from this store's newest risk policy and exact paper cash, pending approvals
+   * are cancelled, and the session, its event and the owner's audit row commit together or not at all.
+   */
+  async openSpotSession(fence: LeaseFence, request: MandateRequest & { authorizedBy: string },
+    engine: { instanceId?: string; preflight: (at: number) => { canRun: boolean } }) {
+    return this.fenced(fence, async (query, old, at) => {
+      const current = old ?? baseline(at);
+      if (current.state !== 'CLOSED') throw new Error('SESSION_NOT_CLOSED');
+      if (engine.instanceId !== undefined && fence.holder !== engine.instanceId) throw new Error('SESSION_LEADER_FENCE_REQUIRED');
+      if (!engine.preflight(at).canRun) throw new Error('PAPER_SPOT_SESSION_PREFLIGHT_BLOCKED');
+      // The preflight still reads the incumbent store; this store's own owner controls must allow paper entries too.
+      if (!(await paperControlsReady(query))) throw new Error('PAPER_SPOT_SESSION_PREFLIGHT_BLOCKED');
+      // Cash and open exposure are read under the ledger lock, so no booking can move them before the mandate commits.
+      await lockFinancialTables(query);
+      const policy = (await query('SELECT version::text AS version FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];
+      const mandate = buildMandateWith('SPOT_PAPER', request, { at, availableCash: await availablePaperCash(query),
+        authorizedBy: request.authorizedBy, policyVersion: policy ? postgresInteger(policy.version) : null,
+        strategyConfigVersion: strategyConfigVersion() });
+      await cancelUnfilledApprovals(query, 'approval predates the new spot paper session', at);
+      const opened = await persistFull(query, current, { state: 'RUNNING', kind: 'OWNER_OPEN_SPOT_PAPER_SESSION', patch: {
+        environment: 'PAPER', mind: 'SPOT_PAPER', lease_holder: fence.holder, lease_acquired_at: fence.acquired_at,
+        lease_epoch: fence.epoch, fence_epoch: current.fence_epoch + 1, suspend_reason: 'NONE', started_at: at, closed_at: null,
+        ...mandate } }, at);
+      await appendPostgresAudit(query, 'owner', 'session.paper_spot.run', { capitalCeiling: request.capitalCeiling,
+        durationHours: request.durationHours, expiresAt: opened.expires_at, riskPolicyVersion: opened.risk_policy_version }, 'AUDIT_CHAIN_UNVERIFIED');
+      return opened;
+    });
   }
 
   async recoverAfterTakeover(fence: LeaseFence) {
