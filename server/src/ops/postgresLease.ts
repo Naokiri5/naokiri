@@ -3,12 +3,13 @@ import { postgresClock, postgresInteger, PostgresRehearsalSession } from './post
 import { matchesGeneration, ownsFenceAt, proposeLease, validateLeaseRequest, type Lease, type LeaseFence } from './leaseContract.js';
 
 /** Lock order for every shared-runtime writer: persistent epoch, then current lease, then domain rows. */
-async function lockLease(query: PgQuery, name: string): Promise<{ current: Lease | null; epoch: number } | null> {
-  const counter = (await query('SELECT epoch::text AS epoch FROM runtime_lease_epochs WHERE name=$1 FOR UPDATE', [name]))[0];
+async function lockLease(query: PgQuery, name: string, lock = true): Promise<{ current: Lease | null; epoch: number } | null> {
+  const forUpdate = lock ? ' FOR UPDATE' : '';
+  const counter = (await query(`SELECT epoch::text AS epoch FROM runtime_lease_epochs WHERE name=$1${forUpdate}`, [name]))[0];
   if (!counter) return null;
   const epoch = postgresInteger(counter.epoch);
   const raw = (await query(`SELECT name,holder,acquired_at::text,renewed_at::text,expires_at::text,epoch::text
-    FROM runtime_leases WHERE name=$1 FOR UPDATE`, [name]))[0];
+    FROM runtime_leases WHERE name=$1${forUpdate}`, [name]))[0];
   if (epoch < 0) throw new Error('Invalid lease epoch');
   if (!raw) return { current: null, epoch };
   if (raw.name !== name || typeof raw.holder !== 'string' || !raw.holder)
@@ -19,6 +20,11 @@ async function lockLease(query: PgQuery, name: string): Promise<{ current: Lease
   };
   if (current.epoch !== epoch) throw new Error('Inconsistent lease epoch; reconcile before resuming');
   return { current, epoch };
+}
+
+/** The current lease without locking it (read-only snapshots); the same validation as the writers. */
+export async function readPostgresLease(query: PgQuery, name: string): Promise<Lease | null> {
+  return (await lockLease(query, name, false))?.current ?? null;
 }
 
 /** Require and hold the exact generation under the same transaction that writes a durable checkpoint. */

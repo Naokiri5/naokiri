@@ -44,10 +44,15 @@ const sessionRow = z.object({
 
 /** Validated session row under FOR UPDATE (lock order: engine fence, then session). Shared with the settlement rehearsal. */
 export async function readLocked(query: PgQuery): Promise<DurableBrainosSession | null> {
+  return readSessionRow(query, true);
+}
+
+/** The validated session row; unlocked for read-only snapshots (the preflight). */
+export async function readSessionRow(query: PgQuery, lock: boolean): Promise<DurableBrainosSession | null> {
   const raw = (await query(`SELECT session_id,version::text,state,environment,mind,lease_holder,lease_acquired_at::text,
     fence_epoch::text,suspend_reason,started_at::text,closed_at::text,updated_at::text,market_scope,
     capital_ceiling,risk_policy_version::text,authorized_by,authorized_at::text,expires_at::text,strategy_config_version,
-    lease_epoch::text FROM brainos_sessions WHERE session_id=$1 FOR UPDATE`, [BRAINOS_SESSION_ID]))[0];
+    lease_epoch::text FROM brainos_sessions WHERE session_id=$1${lock ? ' FOR UPDATE' : ''}`, [BRAINOS_SESSION_ID]))[0];
   if (!raw) return null;
   const parsed = sessionRow.safeParse(raw);
   // Do not expose stored owner identity, capital or evidence in validation errors.
@@ -236,18 +241,18 @@ export class PostgresDurableSessions {
 
   /**
    * authorizePaperSpotSession: the owner opens a spot paper session under the engine fence. `preflight` is the engine's
-   * in-process readiness (paperSpotSessionPreflight over its own view, evaluated at the database clock); it never comes
-   * from the request. The mandate is built from this store's newest risk policy and exact paper cash, pending approvals
+   * readiness evaluated at the database clock, on this unit's query when it reads this store
+   * (ops/postgresSessionPreflight.ts postgresPaperSpotPreflightOn); it never comes from the request. The mandate is built from this store's newest risk policy and exact paper cash, pending approvals
    * are cancelled, and the session, its event and the owner's audit row commit together or not at all.
    */
   async openSpotSession(fence: LeaseFence, request: MandateRequest & { authorizedBy: string },
-    engine: { instanceId?: string; preflight: (at: number) => { canRun: boolean } }) {
+    engine: { instanceId?: string; preflight: (at: number, query: PgQuery) => { canRun: boolean } | Promise<{ canRun: boolean }> }) {
     return this.fenced(fence, async (query, old, at) => {
       const current = old ?? baseline(at);
       if (current.state !== 'CLOSED') throw new Error('SESSION_NOT_CLOSED');
       if (engine.instanceId !== undefined && fence.holder !== engine.instanceId) throw new Error('SESSION_LEADER_FENCE_REQUIRED');
-      if (!engine.preflight(at).canRun) throw new Error('PAPER_SPOT_SESSION_PREFLIGHT_BLOCKED');
-      // The preflight still reads the incumbent store; this store's own owner controls must allow paper entries too.
+      if (!(await engine.preflight(at, query)).canRun) throw new Error('PAPER_SPOT_SESSION_PREFLIGHT_BLOCKED');
+      // Whatever store the preflight read, this store's own owner controls must allow paper entries too.
       if (!(await paperControlsReady(query))) throw new Error('PAPER_SPOT_SESSION_PREFLIGHT_BLOCKED');
       // Cash and open exposure are read under the ledger lock, so no booking can move them before the mandate commits.
       await lockFinancialTables(query);

@@ -26,36 +26,69 @@ export interface SessionEntry { scope: EntryScope; strategy: { id: string; versi
  * only for read-only status checks that do not concern a specific order.
  */
 export function paperSpotEntryDenial(fence: LeaseFence | null, at: number, entryCreatedAt?: number, entry?: SessionEntry): string | null {
-  const session = durableSessionStatus();
+  return entryDenialFrom({
+    session: durableSessionStatus,
+    offline: () => config.offline,
+    unreconciled: unreconciledPaperOrders,
+    ledger: reconcile,
+    fillGaps: fillEvidenceMismatches,
+    mandateDenial: session => mandateEntryDenial(session, at, entry),
+    leaseOwned: f => ownsLease(f, at),
+    control: getControl,
+    policyPresent: () => !!currentPolicy(),
+    protectionCurrent: f => hasCurrentProtection(f, at),
+    integrityOk: f => runtimeIntegrityStatus(at, f).ok,
+  }, fence, at, entryCreatedAt);
+}
+
+/** The store reads paperSpotEntryDenial needs, called lazily in its order (a later read never runs after a denial). */
+export interface EntryDenialReads {
+  session: () => DurableBrainosSession | null;
+  offline: () => boolean;
+  unreconciled: () => number;
+  ledger: () => { ok: boolean; cash: number };
+  fillGaps: () => number;
+  /** mandateEntryDenial for this store's policy and the deployed strategy set. */
+  mandateDenial: (session: DurableBrainosSession) => string | null;
+  leaseOwned: (fence: LeaseFence) => boolean;
+  control: () => { mode: unknown; pausedNewOrders: unknown; emergency: unknown; updatedAt: unknown };
+  policyPresent: () => boolean;
+  protectionCurrent: (fence: LeaseFence) => boolean;
+  integrityOk: (fence: LeaseFence) => boolean;
+}
+
+/** paperSpotEntryDenial over any store's reads: the same order and the same reasons. */
+export function entryDenialFrom(r: EntryDenialReads, fence: LeaseFence | null, at: number, entryCreatedAt?: number): string | null {
+  const session = r.session();
   // Offline PAPER can run without an online mandate, but it still settles through the same ledger.
   // Recheck fill evidence under the OMS write lock even if the integrity latch could not be persisted.
   if (!session) {
-    if (!config.offline) return 'PAPER_SPOT_SESSION_REQUIRED';
+    if (!r.offline()) return 'PAPER_SPOT_SESSION_REQUIRED';
     // Same reconciliation gate as the session path below: any divergence blocks offline entries too.
-    if (unreconciledPaperOrders()) return 'UNRECONCILED_PAPER_ORDERS';
-    if (!reconcile().ok || fillEvidenceMismatches()) return 'EXECUTION_NOT_RECONCILED';
+    if (r.unreconciled()) return 'UNRECONCILED_PAPER_ORDERS';
+    if (!r.ledger().ok || r.fillGaps()) return 'EXECUTION_NOT_RECONCILED';
     return null;
   }
   if (session.state !== 'RUNNING') return 'SESSION_NOT_RUNNING';
   if (session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER') return 'SESSION_NOT_SPOT_PAPER';
-  const mandate = mandateEntryDenial(session, at, entry);
+  const mandate = r.mandateDenial(session);
   if (mandate) return mandate;
-  if (!fence || !sessionBoundToLease(session, fence) || !ownsLease(fence, at)) return 'STALE_OR_LOST_ENGINE_FENCE';
+  if (!fence || !sessionBoundToLease(session, fence) || !r.leaseOwned(fence)) return 'STALE_OR_LOST_ENGINE_FENCE';
   const started = session.started_at;
   if (started === null || !Number.isSafeInteger(started) || started <= 0 || started > at) return 'SESSION_INVALID_START_TIME';
-  const control = getControl();
+  const control = r.control();
   if (control.pausedNewOrders || control.emergency || (control.mode !== 'PAPER' && control.mode !== 'APPROVAL')) {
     return 'SESSION_OWNER_ENTRY_HALT';
   }
-  if (control.updatedAt > started) return 'SESSION_OWNER_CONTROL_CHANGED';
+  if ((control.updatedAt as number) > started) return 'SESSION_OWNER_CONTROL_CHANGED';
   if (entryCreatedAt !== undefined && (!Number.isSafeInteger(entryCreatedAt) || entryCreatedAt < started || entryCreatedAt > at)) {
     return 'ENTRY_EVIDENCE_OUTSIDE_SESSION';
   }
-  const ledger = reconcile();
-  if (!ledger.ok || unreconciledPaperOrders() || fillEvidenceMismatches()) return 'EXECUTION_NOT_RECONCILED';
-  if (!currentPolicy() || !Number.isFinite(ledger.cash) || ledger.cash <= 0) return 'SESSION_RISK_POLICY_OR_FUNDS_UNAVAILABLE';
-  if (!config.offline && !hasCurrentProtection(fence, at)) return 'SESSION_PROTECTION_UNVERIFIED';
-  if (!config.offline && !runtimeIntegrityStatus(at, fence).ok) return 'SESSION_INTEGRITY_UNVERIFIED';
+  const ledger = r.ledger();
+  if (!ledger.ok || r.unreconciled() || r.fillGaps()) return 'EXECUTION_NOT_RECONCILED';
+  if (!r.policyPresent() || !Number.isFinite(ledger.cash) || ledger.cash <= 0) return 'SESSION_RISK_POLICY_OR_FUNDS_UNAVAILABLE';
+  if (!r.offline() && !r.protectionCurrent(fence)) return 'SESSION_PROTECTION_UNVERIFIED';
+  if (!r.offline() && !r.integrityOk(fence)) return 'SESSION_INTEGRITY_UNVERIFIED';
   return null;
 }
 

@@ -238,7 +238,7 @@ export type PostgresEntryResult = { ok: true; orderId: string; positionId: strin
 const lower = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k.toLowerCase(), v]));
 const intOrNull = (v: unknown) => (v == null ? v : postgresInteger(String(v)));
 /** Session-era bookings from PostgreSQL, typed exactly as the SQLite projection (exact unit sums as bigint). */
-async function postgresBookings(query: PgQuery, since: number): Promise<Booking[]> {
+export async function postgresBookings(query: PgQuery, since: number): Promise<Booking[]> {
   const rows = await query(sessionCapitalSql(n => `$${n}`), SESSION_CAPITAL_PARAMS(PAPER_ACCOUNT, since));
   return rows.map(lower).map(r => ({
     positionId: String(r.positionid), status: String(r.status), remaining: Number(r.remaining),

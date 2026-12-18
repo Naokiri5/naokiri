@@ -16,8 +16,8 @@ import { stepUpMethod } from '../security/stepUp.js';
 import type { EngineView } from './readiness.js';
 import { currentProtectionHeartbeat, hasCurrentProtection } from './protectionHealth.js';
 import { ownsFenceAt } from './leaseContract.js';
-import { currentLease } from './lease.js';
-import { durableSessionStatus, paperSpotEntryDenial, type BrainosSessionState } from './paperSpotEntry.js';
+import { currentLease, type Lease } from './lease.js';
+import { durableSessionStatus, paperSpotEntryDenial, type BrainosSessionState, type DurableBrainosSession } from './paperSpotEntry.js';
 import { MANDATE_LIMITS, mandateCapitalInUse, openPaperExposure, sessionMandate, type TradingMandate } from './tradingMandate.js';
 
 export const SESSION_MINDS = ['FAST', 'DEEP'] as const;
@@ -84,21 +84,26 @@ function researchChecks(mind: SessionMind, at: number): PreflightCheck[] {
   ];
 }
 
-function paperAccountEvidence() {
+function paperAccountEvidence(): PaperAccountFacts {
   return readSnapshot(() => ({
     ledger: reconcile(), unresolved: unreconciledPaperOrders(), fillGaps: fillEvidenceMismatches(),
   }));
 }
 
-function paperChecks(engine: EngineView, at: number, account = paperAccountEvidence(), positionAsOf?: number) {
+export interface PaperAccountFacts { ledger: { ok: boolean; cash: number }; unresolved: number; fillGaps: number }
+export interface ProtectionFacts { positions: { protected: boolean }[]; expiresAt: number | null }
+
+/** The protection monitor counts only on a running online leader whose fenced checkpoint is current. */
+export function paperMonitoring(engine: EngineView, at: number, lease: Lease | null, protectionCurrent: boolean, offline: boolean) {
+  const monitorFresh = currentProtectionHeartbeat(engine.lastMonitorAt, engine.monitorFailing, at) && !!lease &&
+    (engine.instanceId === undefined || lease.holder === engine.instanceId) && protectionCurrent;
+  return !offline && engine.running && engine.role === 'LEADER' && !engine.monitorFailing && monitorFresh;
+}
+
+function paperChecks(engine: EngineView, at: number, account: PaperAccountFacts, monitoring: boolean, protection: ProtectionFacts | null) {
   const { ledger, unresolved, fillGaps } = account;
   const funded = Number.isFinite(ledger.cash) && ledger.cash > 0;
-  const lease = currentLease('engine');
-  const monitorFresh = currentProtectionHeartbeat(engine.lastMonitorAt, engine.monitorFailing, at) && !!lease &&
-    (engine.instanceId === undefined || lease.holder === engine.instanceId) && hasCurrentProtection(lease, at, engine.lastMonitorAt);
-  const monitoring = !config.offline && engine.running && engine.role === 'LEADER' && !engine.monitorFailing && monitorFresh;
-  const protection = monitoring ? protectPositions(false, positionAsOf) : null;
-  const unprotected = protection?.positions.filter(position => !position.protected).length ?? null;
+  const unprotected = monitoring && protection ? protection.positions.filter(position => !position.protected).length : null;
   const checks: PreflightCheck[] = [
     { id: 'paper-account', label: 'Paper account', status: funded ? 'PASS' : 'BLOCKED',
       detail: funded ? 'The paper ledger has simulated cash available.' : 'Allocate simulated cash in Paper Account before trading.' },
@@ -113,7 +118,13 @@ function paperChecks(engine: EngineView, at: number, account = paperAccountEvide
           : monitoring ? 'The protection monitor is current and all open paper stops were verified.'
             : 'The position monitor has no recent successful pass on this server.' },
   ];
-  return { checks, positionEvidenceExpiresAt: protection?.expiresAt ?? null };
+  return { checks, positionEvidenceExpiresAt: monitoring ? protection?.expiresAt ?? null : null };
+}
+
+function incumbentPaperChecks(engine: EngineView, at: number, account = paperAccountEvidence(), positionAsOf?: number) {
+  const lease = currentLease('engine');
+  const monitoring = paperMonitoring(engine, at, lease, !!lease && hasCurrentProtection(lease, at, engine.lastMonitorAt), config.offline);
+  return paperChecks(engine, at, account, monitoring, monitoring ? protectPositions(false, positionAsOf) : null);
 }
 
 function liveChecks(at: number): PreflightCheck[] {
@@ -168,7 +179,7 @@ export function sessionPreflight(engine: EngineView, mind: SessionMind, environm
       detail: stepUp === 'unavailable' ? 'Set up an authenticator in Security Center to authorize sensitive actions.' : 'Owner verification is available for sensitive actions.' },
     ...researchChecks(mind, at),
     ...capabilityEvidenceChecks(mind, at),
-    ...(environment === 'PAPER' ? paperChecks(engine, at).checks : liveChecks(at)),
+    ...(environment === 'PAPER' ? incumbentPaperChecks(engine, at).checks : liveChecks(at)),
     { id: 'execution-lane', label: `${mind} execution`, status: 'BLOCKED',
       detail: mind === 'FAST'
         ? 'FAST research needs verified token permissions and an executable sell route before trading.'
@@ -190,21 +201,54 @@ export function paperSpotSessionPreflight(engine: EngineView & { instanceId?: st
 /** The read projection composes this under a single query-only snapshot. */
 export function paperSpotPreflightEvidence(engine: EngineView, at: number, positionAsOf?: number) {
   const session = durableSessionStatus();
-  const state = session?.state ?? 'CLOSED';
-  const control = getControl();
-  const policy = currentPolicy();
-  const stepUp = stepUpMethod();
   const lease = currentLease('engine');
+  const mandate = session ? sessionMandate(session) : null;
+  const capital = mandate ? mandateCapitalInUse(mandate, at) : null;
+  const integrity = !config.offline && lease ? runtimeIntegrityStatus(at, lease) : null;
+  const activeDenial = session?.state === 'RUNNING' ? paperSpotEntryDenial(lease, at) : null;
+  const account = paperAccountEvidence();
+  const monitoring = paperMonitoring(engine, at, lease, !!lease && hasCurrentProtection(lease, at, engine.lastMonitorAt), config.offline);
+  const facts: PaperSpotFacts = {
+    session, control: getControl(), policyVersion: currentPolicy()?.version ?? null, stepUp: stepUpMethod(), lease,
+    offline: config.offline, integrity, activeDenial, account, monitoring,
+    protection: monitoring ? protectPositions(false, positionAsOf) : null, capital, openExposure: openPaperExposure(),
+  };
+  const { preflight, positionEvidenceExpiresAt } = paperSpotPreflightFrom(engine, at, facts);
+  return { preflight, session, lease, mode: facts.control.mode, integrity, positionEvidenceExpiresAt };
+}
+
+/** Everything the paper spot preflight reads from its store, gathered by that store (SQLite here, PostgreSQL in ops/postgresSessionPreflight.ts). */
+export interface PaperSpotFacts {
+  session: DurableBrainosSession | null;
+  control: { mode: string; emergency: boolean; pausedNewOrders: boolean };
+  policyVersion: number | null;
+  stepUp: ReturnType<typeof stepUpMethod>;
+  lease: Lease | null;
+  offline: boolean;
+  /** Runtime integrity for the current lease; null offline or without a lease. */
+  integrity: { ok: boolean } | null;
+  /** The entry denial of a RUNNING session (paperSpotEntryDenial without an entry); null otherwise. */
+  activeDenial: string | null;
+  account: PaperAccountFacts;
+  monitoring: boolean;
+  /** Per-position protection, gathered only while `monitoring`. */
+  protection: ProtectionFacts | null;
+  capital: ReturnType<typeof mandateCapitalInUse> | null;
+  openExposure: number;
+}
+
+/** The paper spot preflight as a pure projection of one store's facts: the same checks, details and limits for every store. */
+export function paperSpotPreflightFrom(engine: EngineView, at: number, f: PaperSpotFacts) {
+  const { session, control, lease } = f;
+  const state = session?.state ?? 'CLOSED';
   const leader = engine.running && engine.role === 'LEADER' && lease !== null && ownsFenceAt(lease, lease, at) &&
     (engine.instanceId === undefined || lease.holder === engine.instanceId);
   const paperMode = control.mode === 'PAPER' || control.mode === 'APPROVAL';
   const controlsReady = paperMode && !control.emergency && !control.pausedNewOrders;
   const mandate = session ? sessionMandate(session) : null;
-  const capital = mandate ? mandateCapitalInUse(mandate, at) : null;
-  const integrity = !config.offline && lease ? runtimeIntegrityStatus(at, lease) : null;
-  const integrityReady = config.offline || integrity?.ok === true;
-  const activeDenial = state === 'RUNNING'
-    ? paperSpotEntryDenial(lease, at) ?? (capital?.verified ? null : 'MANDATE_CAPITAL_UNVERIFIABLE') : null;
+  const capital = f.capital;
+  const integrityReady = f.offline || f.integrity?.ok === true;
+  const activeDenial = state === 'RUNNING' ? f.activeDenial ?? (capital?.verified ? null : 'MANDATE_CAPITAL_UNVERIFIABLE') : null;
   const leaseDetail = activeDenial && MANDATE_DENIAL_DETAIL[activeDenial] ? MANDATE_DENIAL_DETAIL[activeDenial]
     : activeDenial === 'SESSION_OWNER_CONTROL_CHANGED'
     ? 'Paper controls changed after authorization. Close the session and authorize a new one.'
@@ -212,17 +256,16 @@ export function paperSpotPreflightEvidence(engine: EngineView, at: number, posit
       ? 'The current engine lease does not authorize entries for this session.'
       : activeDenial ? 'New entries are blocked by the current paper session checks.'
         : leader ? 'The current leader holds the paper execution lease.' : 'The active paper engine must hold a current execution lease.';
-  const account = paperAccountEvidence();
-  const paper = paperChecks(engine, at, account, positionAsOf);
+  const paper = paperChecks(engine, at, f.account, f.monitoring, f.protection);
   const checks: PreflightCheck[] = [
     { id: 'environment', label: 'Trading environment', status: 'INFO', detail: 'Binance spot simulation uses the paper account.' },
-    { id: 'risk-policy', label: 'Risk policy', status: policy ? 'PASS' : 'BLOCKED',
-      detail: policy ? `You have accepted risk policy version ${policy.version}.` : 'Review and accept a risk policy in Risk Center.' },
+    { id: 'risk-policy', label: 'Risk policy', status: f.policyVersion !== null ? 'PASS' : 'BLOCKED',
+      detail: f.policyVersion !== null ? `You have accepted risk policy version ${f.policyVersion}.` : 'Review and accept a risk policy in Risk Center.' },
     { id: 'owner-control', label: 'Owner controls', status: controlsReady ? 'PASS' : 'BLOCKED',
       detail: control.emergency ? 'Emergency stop is active.' : control.pausedNewOrders ? 'New orders are paused.'
         : !paperMode ? 'Select Paper or User approval in Paper Account.' : 'Paper entry controls permit a session.' },
-    { id: 'owner-verification', label: 'Owner verification', status: stepUp === 'unavailable' ? 'BLOCKED' : 'PASS',
-      detail: stepUp === 'unavailable' ? 'Set up an authenticator in Security Center to authorize sensitive actions.' : 'Owner verification is available for sensitive actions.' },
+    { id: 'owner-verification', label: 'Owner verification', status: f.stepUp === 'unavailable' ? 'BLOCKED' : 'PASS',
+      detail: f.stepUp === 'unavailable' ? 'Set up an authenticator in Security Center to authorize sensitive actions.' : 'Owner verification is available for sensitive actions.' },
     ...paper.checks,
     { id: 'execution-lane', label: 'Spot paper execution', status: leader && !activeDenial && integrityReady ? 'PASS' : 'BLOCKED', detail: !integrityReady ? 'Current-generation integrity verification required.' : leaseDetail },
     { id: 'session-lifecycle', label: 'Session controls', status: state === 'CLOSED' ? 'PASS' : 'BLOCKED',
@@ -230,8 +273,7 @@ export function paperSpotPreflightEvidence(engine: EngineView, at: number, posit
         : state === 'CLOSING_DRAINING_ENTRIES' ? 'Entry authority is revoked while positions and orders are reconciled.'
           : 'Close the existing session before starting a new one.' },
   ];
-  const { ledger } = account;
-  const openExposure = openPaperExposure();
+  const { ledger } = f.account;
   const preflight: PaperSpotSessionPreflight = {
     canRun: checks.every(check => check.status === 'PASS' || check.status === 'INFO'),
     canClose: state !== 'CLOSED' && !(state === 'EMERGENCY_KILL_SWITCH' && control.emergency),
@@ -239,10 +281,10 @@ export function paperSpotPreflightEvidence(engine: EngineView, at: number, posit
     checks,
     mandate: mandate && capital ? { ...mandate, ...capital, expired: at >= mandate.expires_at } : null,
     authorization: {
-      maxCapital: Number.isFinite(ledger.cash) ? Math.max(0, ledger.cash + openExposure) : 0,
+      maxCapital: Number.isFinite(ledger.cash) ? Math.max(0, ledger.cash + f.openExposure) : 0,
       minDurationHours: MANDATE_LIMITS.minDurationHours,
       maxDurationHours: MANDATE_LIMITS.maxDurationHours,
     },
   };
-  return { preflight, session, lease, mode: control.mode, integrity, positionEvidenceExpiresAt: paper.positionEvidenceExpiresAt };
+  return { preflight, positionEvidenceExpiresAt: paper.positionEvidenceExpiresAt };
 }

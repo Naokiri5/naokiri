@@ -84,6 +84,16 @@ export function mandateEntryDenial(
   at: number,
   entry?: { scope: EntryScope; strategy: { id: string; version: string } | undefined },
 ): string | null {
+  return mandateEntryDenialWith(session, at, entry, { policyVersion: currentPolicy()?.version ?? null, strategyConfigVersion: strategyConfigVersion() });
+}
+
+/** mandateEntryDenial against a given store's newest policy version and the deployed strategy set. */
+export function mandateEntryDenialWith(
+  session: MandateColumns & { environment: string; mind: string; started_at: number | null },
+  at: number,
+  entry: { scope: EntryScope; strategy: { id: string; version: string } | undefined } | undefined,
+  context: { policyVersion: number | null; strategyConfigVersion: string },
+): string | null {
   if (session.environment !== 'PAPER') return 'SESSION_ENVIRONMENT_NOT_PAPER';
   const mandate = completeMandate(session);
   if (!mandate) return 'SESSION_MANDATE_MISSING';
@@ -93,8 +103,8 @@ export function mandateEntryDenial(
   if (!laneScope || mandate.market_scope !== laneScope) return 'SESSION_MANDATE_SCOPE_INVALID';
   if (!Number.isFinite(at) || at < mandate.authorized_at) return 'SESSION_MANDATE_CLOCK_INVALID';
   if (at >= mandate.expires_at) return 'SESSION_MANDATE_EXPIRED';
-  if (currentPolicy()?.version !== mandate.risk_policy_version) return 'SESSION_RISK_POLICY_CHANGED';
-  if (mandate.strategy_config_version !== strategyConfigVersion()) return 'SESSION_STRATEGY_CONFIG_CHANGED';
+  if (context.policyVersion !== mandate.risk_policy_version) return 'SESSION_RISK_POLICY_CHANGED';
+  if (mandate.strategy_config_version !== context.strategyConfigVersion) return 'SESSION_STRATEGY_CONFIG_CHANGED';
   if (!entry) return null;
   if (entry.scope !== mandate.market_scope) return `MARKET_OUTSIDE_SESSION_MANDATE: ${entry.scope} entry in a ${mandate.market_scope} session`;
   if (!entry.strategy || !mandate.strategy_config_version.split(',').includes(`${entry.strategy.id}@${entry.strategy.version}`))
@@ -116,8 +126,13 @@ export function realizedNetSince(since: number): number {
 
 /** Display the exact ledger-backed mandate projection; never render an unknown balance as zero. */
 export function mandateCapitalInUse(mandate: TradingMandate, at = Date.now()) {
+  return mandateCapitalFrom(() => sessionCapitalUnits(mandate.authorized_at, at));
+}
+
+/** The mandate capital projection over a store's exact session fold; any failure is unverified, never zero. */
+export function mandateCapitalFrom(fold: () => { openUnits: number; realizedUnits: number }) {
   try {
-    const { openUnits, realizedUnits } = sessionCapitalUnits(mandate.authorized_at, at);
+    const { openUnits, realizedUnits } = fold();
     const loss = Math.max(0, -realizedUnits);
     const capital = checkedUnits(BigInt(openUnits) + BigInt(loss));
     return { openExposure: fromUnits(openUnits), realizedLoss: fromUnits(loss), capitalInUse: fromUnits(capital), verified: true };

@@ -46,9 +46,14 @@ function validAttempt(attempt: number) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Invalid durable attempt');
 }
 
-async function readCheckpoint(query: PgQuery, lane: BrainosLane): Promise<LaneCheckpoint | undefined> {
+/** The validated checkpoint row; unlocked for read-only snapshots (the preflight). */
+export async function readPostgresCheckpoint(query: PgQuery, lane: BrainosLane, lock = false): Promise<LaneCheckpoint | undefined> {
+  return readCheckpoint(query, lane, lock);
+}
+
+async function readCheckpoint(query: PgQuery, lane: BrainosLane, lock = true): Promise<LaneCheckpoint | undefined> {
   const raw = (await query(`SELECT lane,attempt::text,lease_holder,lease_acquired_at::text,lease_epoch::text,state,
-    started_at::text,finished_at::text,interrupted_attempts::text FROM brainos_lane_checkpoints WHERE lane=$1 FOR UPDATE`, [lane]))[0];
+    started_at::text,finished_at::text,interrupted_attempts::text FROM brainos_lane_checkpoints WHERE lane=$1${lock ? ' FOR UPDATE' : ''}`, [lane]))[0];
   if (!raw) return undefined;
   if (raw.lane !== lane || typeof raw.lease_holder !== 'string' || !raw.lease_holder ||
       (raw.state !== 'RUNNING' && raw.state !== 'COMPLETED' && raw.state !== 'FAILED'))

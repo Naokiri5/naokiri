@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGlite } from '@electric-sql/pglite';
 import { freshDb, seedInstrument, seedProtectionCheckpoint } from './helpers.js';
-import { all, closeDb, get } from '../src/db/db.js';
+import { all, closeDb, get, run } from '../src/db/db.js';
 import { config } from '../src/config.js';
 import { setupOwner } from '../src/api/auth.js';
 import { updateControl } from '../src/core/mode.js';
@@ -21,7 +21,9 @@ import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigrati
 import { PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
 import type { EngineView } from '../src/ops/readiness.js';
 import { storeIntegrityResult } from '../src/ops/runtimeIntegrity.js';
-import { paperSpotSessionPreflight } from '../src/ops/sessionPreflight.js';
+import { paperSpotPreflightEvidence, paperSpotSessionPreflight } from '../src/ops/sessionPreflight.js';
+import { postgresPaperSpotPreflight, postgresPaperSpotPreflightOn } from '../src/ops/postgresSessionPreflight.js';
+import { stepUpMethod } from '../src/security/stepUp.js';
 import { ledger, PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 
@@ -138,5 +140,54 @@ describe('owner session open: PostgreSQL rehearsal and SQLite agree', () => {
     expect(eventShape(await query('SELECT * FROM brainos_session_events'))).toEqual([{ version: 1, from: 'CLOSED', to: 'CLOSED', kind: 'PAPER_SPOT_SESSION_REQUIRED' }]);
     // A brand-new row opens like any closed session.
     expect(await sessions().openSpotSession(fence, request, ready)).toMatchObject({ state: 'RUNNING', version: 2, fence_epoch: 1 });
+  });
+
+  const pgContext = () => ({ stepUp: stepUpMethod(), offline: false });
+
+  it('reaches the same preflight checks from PostgreSQL as from SQLite, before and after the open', async () => {
+    await importSnapshot();
+    const pg = new PostgresRehearsalSession(query, schema);
+    const TIMES = ['authorized_at', 'expires_at', 'started_at', 'updated_at'] as const;
+    const timeless = (m: object | null) => m && Object.fromEntries(Object.entries(m).filter(([k]) => !(TIMES as readonly string[]).includes(k)));
+    const compare = async () => {
+      const at = Date.now();
+      const postgres = await postgresPaperSpotPreflight(pg, engine, at, pgContext());
+      const sqlite = paperSpotPreflightEvidence(engine, at);
+      expect(postgres.preflight.checks).toEqual(sqlite.preflight.checks);
+      expect({ ...postgres.preflight, checks: undefined, mandate: timeless(postgres.preflight.mandate) })
+        .toEqual({ ...sqlite.preflight, checks: undefined, mandate: timeless(sqlite.preflight.mandate) });
+      return postgres.preflight;
+    };
+    expect((await compare()).canRun).toBe(true);
+    // Opened in both stores with the PostgreSQL preflight on the open's own unit.
+    await sessions().openSpotSession(fence, request, { preflight: (t, q) => postgresPaperSpotPreflightOn(q, engine, t, pgContext()).then(r => r.preflight) });
+    authorizePaperSpotSession(engine, fence, request);
+    const running = await compare();
+    expect(running).toMatchObject({ state: 'RUNNING', canRun: false });
+    expect(running.mandate).toMatchObject({ verified: true, capital_ceiling: 4_000 });
+    // A stored mandate for a different strategy set: both stores deny the running session for the same reason.
+    run(`UPDATE brainos_sessions SET strategy_config_version='retired_strategy@0.9.0'`);
+    await query(`UPDATE brainos_sessions SET strategy_config_version='retired_strategy@0.9.0'`);
+    const changed = await compare();
+    expect(changed.checks.find(c => c.id === 'execution-lane')).toMatchObject({ status: 'BLOCKED',
+      detail: 'The deployed strategy set changed after authorization. Close the session and authorize a new one.' });
+  });
+
+  it("blocks the open on PostgreSQL's own facts: an unfunded ledger, a halted control or an expired lease", async () => {
+    await importSnapshot();
+    const pg = new PostgresRehearsalSession(query, schema);
+    const blocked = async (id: string) => {
+      const { preflight } = await postgresPaperSpotPreflight(pg, engine, Date.now(), pgContext());
+      expect(preflight.canRun).toBe(false);
+      expect(preflight.checks.find(c => c.id === id)?.status).toBe('BLOCKED');
+    };
+    const control = String((await query(`SELECT value FROM settings WHERE key='control'`))[0].value);
+    await query(`UPDATE settings SET value=$1 WHERE key='control'`, [JSON.stringify({ ...JSON.parse(control), emergency: true })]);
+    await blocked('owner-control');
+    await query(`UPDATE settings SET value=$1 WHERE key='control'`, [control]);
+    await query(`UPDATE runtime_leases SET expires_at=1 WHERE name='engine'`);
+    await blocked('execution-lane');
+    await expect(sessions().openSpotSession(fence, request, { preflight: (t, q) => postgresPaperSpotPreflightOn(q, engine, t, pgContext()).then(r => r.preflight) }))
+      .rejects.toThrow();
   });
 });

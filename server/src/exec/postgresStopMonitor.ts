@@ -67,7 +67,8 @@ const failure = (e: unknown) => `exit failed: ${String((e as { message?: unknown
 /** Market and book timestamps come from the app clock; the database clock may judge them only while the two agree. */
 export const MAX_DB_CLOCK_SKEW_MS = 1_000;
 export const CLOCK_SKEW_REASON = 'database clock disagrees with the market clock — stop cannot be evaluated';
-const leaseLost = (e: unknown) => /Engine lease (lost|required)|lease epoch|lease identity/i.test(String((e as { message?: unknown })?.message ?? e));
+/** Messages thrown by lockPostgresFence, the fenced session units and the lease module when this generation lost the engine. */
+export const isLeaseLost = (e: unknown) => /Engine lease (lost|required)|lease epoch|lease identity/i.test(String((e as { message?: unknown })?.message ?? e));
 
 export class PostgresStopMonitor {
   private readonly incidents: PostgresProtectionIncidents;
@@ -113,7 +114,7 @@ export class PostgresStopMonitor {
       });
     } catch (e) {
       if (e instanceof StaleSnapshot) return { positionId: p.id, outcome: 'stale' };
-      if (leaseLost(e)) throw e;
+      if (isLeaseLost(e)) throw e;
       return this.unprotected(ctx, p, e instanceof ExitUnavailable ? NO_EXECUTABLE_EXIT_REASON : failure(e));
     }
     consumedByInstrument.set(p.instrument, consumed);
