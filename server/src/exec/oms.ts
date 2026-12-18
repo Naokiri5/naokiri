@@ -75,7 +75,7 @@ function execQuote(instrumentId: string, side: 'BUY' | 'SELL', nowTs: number) {
  * slippage; the price is anchored to the freshest quote so a book that lags the ticker can never produce a fill
  * better than the current ask.
  */
-function simulateEntryFill(instrumentId: string, qty: number, nowTs: number): { fill?: SimFill; reason?: string } {
+export function simulateEntryFill(instrumentId: string, qty: number, nowTs: number): { fill?: SimFill; reason?: string } {
   const q = execQuote(instrumentId, 'BUY', nowTs);
   if (!q) return { reason: 'NO_FRESH_QUOTE: no price newer than the execution limit' };
   const book = market.deep.get(instrumentId)?.book ?? null; const age = bookAge(book, nowTs);

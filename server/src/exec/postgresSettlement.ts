@@ -26,6 +26,7 @@ import { paperRecoveryQueries } from './recoveryContract.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity,
   type EntrySizing, type EntryTarget, type ExitFillInput, type ExitPositionInput } from './settlementContract.js';
 import { readLocked } from '../ops/postgresDurableSession.js';
+import { postgresEntryDenial, readPostgresAuthorityFacts } from '../ops/postgresEntryAuthority.js';
 import { sessionBoundToLease, type DurableBrainosSession } from '../ops/sessionContract.js';
 import { completeMandate, LANE_SCOPE, type EntryScope, type TradingMandate } from '../ops/tradingMandateContract.js';
 
@@ -232,6 +233,12 @@ export interface PostgresEntryRequest {
    * quantity, limit price or cost). Host inputs: storage capacity of the PostgreSQL host.
    */
   riskGate: PostgresGateHost;
+  /**
+   * The rest of the entry authority judged on this store under the unit's locks (ops/postgresEntryAuthority.ts, the shared
+   * paperSpotEntryDenial rule): reconciliation, protection checkpoint and runtime integrity, besides the session checks.
+   * The PostgreSQL entry lane always sets it; without it these remain the incumbent runtime's (F6.03/F6.04).
+   */
+  storeAuthority?: { offline: boolean };
 }
 export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string; recorded?: true };
 
@@ -249,6 +256,14 @@ export async function postgresBookings(query: PgQuery, since: number): Promise<B
     principalRows: intOrNull(r.principalrows) as number, feeRows: intOrNull(r.feerows) as number,
     ledgerAt: intOrNull(r.ledgerat) as number, ledgerLastAt: intOrNull(r.ledgerlastat) as number,
   }));
+}
+
+/** SQLite reject() for a new entry: a REJECTED entry order under the candidate's client order id, journaled with it. */
+export async function insertPostgresEntryRejection(query: PgQuery, report: DecisionReport, reason: string, at: number) {
+  await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
+    position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',0,NULL,NULL,'REJECTED','ENTRY',NULL,$6,$7,$8,$8)`,
+  [uid('ord'), `entry-${report.candidateId}`, PAPER_ACCOUNT, VENUE, report.instrumentId, report.id, reason, at]);
+  await appendPostgresJournal(query, 'ORDER', `Entry rejected for ${report.asset}: ${reason}`, at, report.id);
 }
 
 /** PostgreSQL order row as the shared approval checks read it (bigint columns arrive as text). */
@@ -466,13 +481,9 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
       const changed = await query(`UPDATE orders SET status='REJECTED', reject_reason=$1, updated_at=$2 WHERE id=$3 AND ${UNFILLED_APPROVAL} RETURNING id`,
         [reason, dbNow, pending.id]);
       if (changed.length !== 1) return { ok: false, reason: 'ORDER_STATE_CHANGED: entry order changed before rejection' };
-    } else {
-      await query(`INSERT INTO orders(id,client_order_id,account,venue,instrument,side,type,qty,limit_price,stop_price,status,purpose,
-        position_id,decision_id,reject_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'BUY','MARKET',0,NULL,NULL,'REJECTED','ENTRY',NULL,$6,$7,$8,$8)`,
-      [uid('ord'), coid, PAPER_ACCOUNT, VENUE, report.instrumentId, report.id, reason, dbNow]);
-    }
-    // Journaled like SQLite reject(), but inside the unit, so the row commits only with the recorded refusal.
-    await appendPostgresJournal(query, 'ORDER', `Entry rejected for ${report.asset}: ${reason}`, dbNow, report.id);
+      // Journaled like SQLite reject(), but inside the unit, so the row commits only with the recorded refusal.
+      await appendPostgresJournal(query, 'ORDER', `Entry rejected for ${report.asset}: ${reason}`, dbNow, report.id);
+    } else await insertPostgresEntryRejection(query, report, reason, dbNow);
     // Same fence re-check as the fill path: a lease lost during the unit rolls the recorded refusal back too.
     await lockPostgresFence(query, request.fence);
     return { ok: false, reason, recorded: true };
@@ -480,6 +491,11 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
   const admitted = entryAdmission(locked, control, { report, fence: request.fence, admission: request.admission, at, judgedAt,
     entryCreatedAt: entryEvidenceAt(report, at, pending?.created_at), approvalMode: actor === 'owner' });
   if ('reason' in admitted) return { ok: false, reason: admitted.reason };
+  if (request.storeAuthority) {
+    const denial = postgresEntryDenial(await readPostgresAuthorityFacts(query, judgedAt, request.storeAuthority.offline), request.fence,
+      entryEvidenceAt(report, at, pending?.created_at), { scope: request.admission.scope, strategy: report.strategy });
+    if (denial) return { ok: false, reason: denial };
+  }
   const { session, mandate } = admitted;
   // Mandate-policy agreement is an admission check (SQLite mandateEntryDenial, a conflict with no row), so it is
   // judged before any refusal that records: a changed or missing policy never leaves a REJECTED order.
@@ -618,6 +634,8 @@ export interface PostgresApprovalRequest {
   at: number;
   report: DecisionReport;
   admission: PostgresEntryRequest['admission'];
+  /** As PostgresEntryRequest.storeAuthority: the full entry authority on this store under the queue's locks. */
+  storeAuthority?: { offline: boolean };
 }
 export type PostgresApprovalResult = { ok: true; orderId: string } | { ok: false; reason: string };
 
@@ -647,7 +665,15 @@ export class PostgresApprovals {
       const judgedAt = Math.max(at, dbNow);
       const admitted = entryAdmission(locked, control, { report, fence: request.fence, admission: request.admission, at,
         judgedAt, entryCreatedAt: entryEvidenceAt(report, at), approvalMode: true });
+      if (!('reason' in admitted) && request.storeAuthority) {
+        const denial = postgresEntryDenial(await readPostgresAuthorityFacts(query, judgedAt, request.storeAuthority.offline), request.fence,
+          entryEvidenceAt(report, at), { scope: request.admission.scope, strategy: report.strategy });
+        if (denial) return { ok: false, reason: denial };
+      }
       if ('reason' in admitted) return { ok: false, reason: admitted.reason };
+      // SQLite queueForApproval: the stored decision and its consensus must verify before anything is queued.
+      const evidenceDenial = await postgresDecisionEvidenceDenial(query, report, at);
+      if (evidenceDenial) return { ok: false, reason: evidenceDenial };
       // The queued order records the approval's quantity and limit price, bound to the current policy (oms.queueForApproval).
       const bounds = approvalBounds(report, judgedAt);
       const current = (await query('SELECT version::text AS version FROM risk_policy_versions ORDER BY version DESC LIMIT 1'))[0];

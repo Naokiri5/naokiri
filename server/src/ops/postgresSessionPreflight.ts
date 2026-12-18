@@ -9,29 +9,20 @@
  * in-process market, exactly as protectPositions does.
  */
 import { config } from '../config.js';
-import { controlAuthorityFrom, type ControlState } from '../core/mode.js';
 import { positionProtectionFrom } from '../exec/oms.js';
 import { paperRecoveryQueries } from '../exec/recoveryContract.js';
 import { PAPER_STOP_TYPE, VENUE } from '../exec/paperOrders.js';
 import { postgresBookings } from '../exec/postgresSettlement.js';
 import { PAPER_ACCOUNT } from '../portfolio/accountIdentity.js';
-import { postgresReconciliationFacts } from '../portfolio/postgresReconciliation.js';
 import { foldSessionCapital } from '../portfolio/sessionCapital.js';
 import { postgresOpenPositions } from '../risk/postgresGate.js';
-import { postgresCurrentPolicy } from '../risk/postgresPolicy.js';
 import type { stepUpMethod } from '../security/stepUp.js';
-import { ownsFenceAt, type LeaseFence } from './leaseContract.js';
-import { entryDenialFrom } from './paperSpotEntry.js';
-import { readSessionRow } from './postgresDurableSession.js';
-import { readPostgresCheckpoint } from './postgresLaneCheckpoint.js';
-import { readPostgresLease } from './postgresLease.js';
 import type { PgQuery } from './postgresMigration.js';
 import type { PostgresRehearsalSession } from './postgresRehearsalSession.js';
-import { postgresRuntimeIntegrity } from './postgresRuntimeIntegrity.js';
-import { currentProtectionCheckpoint, protectionCheckpointMatchesMonitor } from './protectionHealth.js';
 import type { EngineView } from './readiness.js';
 import { paperMonitoring, paperSpotPreflightFrom, type PaperSpotFacts } from './sessionPreflight.js';
-import { mandateCapitalFrom, mandateEntryDenialWith, sessionMandate, strategyConfigVersion } from './tradingMandate.js';
+import { mandateCapitalFrom, sessionMandate } from './tradingMandate.js';
+import { postgresEntryDenial, readPostgresAuthorityFacts } from './postgresEntryAuthority.js';
 
 export interface PostgresPreflightContext {
   /** The owner's step-up method; held by the identity store, not the trading database. */
@@ -47,19 +38,9 @@ const recovery = paperRecoveryQueries('postgres');
 /** The preflight on the caller's query (a read-only snapshot, or a unit such as openSpotSession that holds its locks). */
 export async function postgresPaperSpotPreflightOn(query: PgQuery, engine: EngineView, at: number, ctx: PostgresPreflightContext) {
   const offline = ctx.offline ?? config.offline;
-  const session = await readSessionRow(query, false);
-  const controlRow = (await query(`SELECT value FROM settings WHERE key='control'`))[0];
-  // A missing control setting is the default (OBSERVE); malformed JSON throws, as the incumbent getSetting did.
-  const control = controlAuthorityFrom(controlRow ? JSON.parse(String(controlRow.value)) as Partial<ControlState> : {}).control;
-  const policyVersion = (await postgresCurrentPolicy(query))?.version ?? null;
-  const lease = await readPostgresLease(query, 'engine');
-  const integrity = !offline && lease ? await postgresRuntimeIntegrity(query, at, lease) : null;
-  const recon = await postgresReconciliationFacts(query);
+  const authority = await readPostgresAuthorityFacts(query, at, offline);
+  const { session, control, policyVersion, lease, integrity, recon, protectionCurrent } = authority;
   const account = { ledger: recon.ledger, unresolved: recon.unresolvedOrders, fillGaps: recon.fillEvidenceMismatches };
-  const checkpoint = await readPostgresCheckpoint(query, 'protection');
-  /** hasCurrentProtection on this store: the fence still owns the lease and its protection checkpoint is current. */
-  const protectionCurrent = (fence: LeaseFence, monitorAt?: number) => !!lease && ownsFenceAt(lease, fence, at) &&
-    currentProtectionCheckpoint(checkpoint, fence, at) && (monitorAt === undefined || protectionCheckpointMatchesMonitor(checkpoint, monitorAt));
   const monitoring = paperMonitoring(engine, at, lease, !!lease && protectionCurrent(lease, engine.lastMonitorAt), offline);
 
   let protection: PaperSpotFacts['protection'] = null;
@@ -84,21 +65,7 @@ export async function postgresPaperSpotPreflightOn(query: PgQuery, engine: Engin
   const [exposure] = await query(`SELECT COALESCE(SUM(qty * entry_price),0) AS e FROM positions WHERE account=$1 AND status='OPEN'`, [PAPER_ACCOUNT]);
   const openExposure = Number(exposure?.e ?? 0);
 
-  const activeDenial = session?.state === 'RUNNING' ? entryDenialFrom({
-    session: () => session,
-    offline: () => offline,
-    unreconciled: () => recon.unresolvedOrders,
-    ledger: () => recon.ledger,
-    fillGaps: () => recon.fillEvidenceMismatches,
-    mandateDenial: s => mandateEntryDenialWith(s, at, undefined, { policyVersion, strategyConfigVersion: strategyConfigVersion() }),
-    leaseOwned: f => ownsFenceAt(lease, f, at),
-    control: () => control,
-    policyPresent: () => policyVersion !== null,
-    protectionCurrent: f => protectionCurrent(f),
-    // Integrity was measured for the current lease; any other fence has none.
-    integrityOk: f => integrity?.ok === true && !!lease && f.holder === lease.holder && f.epoch === lease.epoch && f.acquired_at === lease.acquired_at,
-  }, lease, at) : null;
-
+  const activeDenial = session?.state === 'RUNNING' ? postgresEntryDenial(authority, lease) : null;
   const facts: PaperSpotFacts = { session, control, policyVersion, stepUp: ctx.stepUp, lease, offline, integrity, activeDenial,
     account, monitoring, protection, capital, openExposure };
   return { ...paperSpotPreflightFrom(engine, at, facts), facts };
