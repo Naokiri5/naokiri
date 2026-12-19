@@ -1,11 +1,11 @@
 # G3: moving the HTTP API to PostgreSQL
 
-Status: **plan**, 2026-12-19. Nothing here is implemented yet.
+Status: step 1 **done** (2026-12-19): `api/stores.ts`, `api/routeGroups.ts`, `test/api-stores.test.ts`, `test/apiParity.ts`. Steps 2–7 not started.
 
 ## Why
 
-`exec/postgresRuntime.ts` can run the trading engine and scan loop on PostgreSQL, but the HTTP API (101 routes in
-`server/src/api/routes.ts`) still reads and writes SQLite. If the engine traded on PostgreSQL, the dashboard would
+`exec/postgresRuntime.ts` can run the trading engine and scan loop on PostgreSQL, but the HTTP API (144 routes: 102 in
+`server/src/api/routes.ts`, 16 DITAS and 26 Quant Academy routes it registers) still reads and writes SQLite. If the engine traded on PostgreSQL, the dashboard would
 show stale SQLite numbers, and owner actions (kill switch, approvals, closing positions) would change the wrong store.
 Cutover-runbook item 7 (`MIA_FINANCIAL_WRITER=postgres`) cannot be accepted until this is done.
 
@@ -36,7 +36,11 @@ store. That is a safety requirement, so the writes come first.
 | **D. Owner identity and security** | `/api/auth/*`, `/api/security*`, `/api/settings*`, `/api/wallet*`, `/api/calendar/tz`, `/api/connections` | the Privy owner, MFA, sessions and throttle on PostgreSQL (`security/postgresPrivy*.ts`, live on www.miaai.trade) | decide whether the trading server's owner sessions and settings join the Privy store; wallet addresses and withdrawal previews |
 | **E. Market data and caches** (no financial state) | `/api/scanner`, `/api/markets*`, `/api/instrument/:symbol`, `/api/bubbles`, `/api/dex`, `/api/whales`, `/api/fx`, `/api/discover`, `/api/copy`, `/api/news*`, `/api/fabric/*`, `/api/chart/replay`, `/api/latency`, `/api/telemetry/*`, `/api/stream`, `/api/shell`, `/api/health` | mostly in-memory today | only their small SQLite caches (provider usage, news, latency); these may stay in memory or move last |
 
-The Quant Academy (`knowledge/routes`) is separate from trading and is out of scope here.
+DITAS routes (`/api/ditas/*`) are in group C. The Quant Academy (`/api/academy/*`, group K) is separate from trading and moves last.
+
+The authoritative list is `server/src/api/routeGroups.ts`: every registered route with its group. On PostgreSQL, a route
+not in `POSTGRES_READY_ROUTES` refuses each request with 503 (`ROUTE_NOT_ON_POSTGRES`) in the API plugin's first
+request hook, before the owner-session check. A new route that is not listed fails `api-stores.test.ts`.
 
 ## Steps
 

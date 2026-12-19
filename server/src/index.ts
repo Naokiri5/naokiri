@@ -8,6 +8,7 @@ import { openDb } from './db/db.js';
 import './providers/binance.js'; import './providers/coinbase.js'; import './providers/kraken.js'; import './providers/coingecko.js';
 import './providers/dexscreener.js'; import './providers/frankfurter.js'; import './providers/googlenews.js'; import './providers/pending.js';
 import { routes } from './api/routes.js';
+import { sqliteApiStores, type ApiStores } from './api/stores.js';
 import { contentSecurityPolicy, privyConfigProblem, privyOwnerConfigProblem } from './security/privy.js';
 import { authMode } from './security/stepUp.js';
 import { seedStrategies } from './lab/lab.js';
@@ -16,7 +17,10 @@ import { seedConcepts } from './knowledge/concepts.js';
 import { isShuttingDown } from './ops/shutdown.js';
 import { READINESS_PATHS } from './ops/readiness.js';
 
-export async function buildApp() {
+export async function buildApp(opts: { stores?: ApiStores } = {}) {
+  // G3: the API runs on PostgreSQL only in offline rehearsal and tests; a server runs on SQLite (ops/financialWriter.ts).
+  const stores = opts.stores ?? sqliteApiStores();
+  if (stores.writer === 'postgres' && !config.offline) throw new Error('POSTGRES_API_REHEARSAL_ONLY: the API runs on PostgreSQL only offline, until the writer switch is authorized.');
   // G3: the server writes (sessions, audit, the engine), so it needs SQLite to be the authoritative writer.
   assertAuthoritativeWriter(config.financialWriter, config.sqliteRole);
   openDb(); seedStrategies(); seedCatalog(); seedConcepts(); resumeIngestion();
@@ -52,7 +56,7 @@ export async function buildApp() {
   }
   if (authMode() === 'privy' && !process.env.MIA_PRIVY_APP_ID)
     app.log.warn('Privy wallet login requires MIA_PRIVY_APP_ID and MIA_PRIVY_OWNER_ID on this server.');
-  await app.register(routes);
+  await app.register(routes, { stores });
   if (existsSync(config.webDist)) {
     await app.register(fastifyStatic, { root: config.webDist });
     app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/') ? reply.code(404).send({ error: 'not found' }) : reply.sendFile('index.html')));

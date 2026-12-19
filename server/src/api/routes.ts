@@ -1,4 +1,5 @@
 import { ditasRoutes } from '../ditas/routes.js';
+import { refusalBody, refusedOnStores, sqliteApiStores, type ApiStores } from './stores.js';
 import { acknowledgeEvidenceFindings, evaluateEvidenceIntegrity, MAX_ACKNOWLEDGE } from '../ditas/evidenceIntegrity.js';
 import { recentChoiceShadows } from '../ditas/memory.js';
 import { paperChoiceOutcomes } from '../ditas/execution.js';
@@ -158,7 +159,13 @@ export const isServerFault = (e: any) => e instanceof TypeError || e instanceof 
 // Per-session budgets for routes that call paid APIs, many upstream endpoints, or run long CPU work.
 const LIMITS = { joe: limiter(10, 5), backtest: limiter(6, 2), analyze: limiter(30, 10), instrument: limiter(60, 20), news: limiter(4, 2), futuresResearch: limiter(8, 2), watchdog: limiter(12, 3) };
 
-export async function routes(app: FastifyInstance) {
+export async function routes(app: FastifyInstance, opts: { stores?: ApiStores } = {}) {
+  // G3: on PostgreSQL every route not yet moved refuses its requests (api/stores.ts). This is the plugin's first hook,
+  // so it runs before the owner-session check (which reads the session store) and covers the routes registered below.
+  const stores = opts.stores ?? sqliteApiStores();
+  app.addHook('onRequest', async (req, reply) => {
+    if (refusedOnStores(stores, req.method, req.routeOptions?.url)) return reply.code(503).send(refusalBody);
+  });
   /**
    * Error classification: 400 validation · 401/403/404/409/429 typed errors · 502/503 upstream provider failures ·
    * 500 for programming/database faults (logged with the request id, internal message NOT sent to the client).
