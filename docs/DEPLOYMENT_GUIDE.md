@@ -373,6 +373,9 @@ Official capability references: [Function limits](https://vercel.com/docs/functi
 [Fastify Workflow integration](https://workflow-sdk.dev/docs/getting-started/fastify).
 These are deployment options, not a declaration of an activated or verified hosted runtime.
 
+The planned single-writer switch, its go/no-go checklist and the rollback procedure are in
+[`docs/brainos/CUTOVER_RUNBOOK.md`](brainos/CUTOVER_RUNBOOK.md). It cannot be executed yet.
+
 ## Backup & restore
 - Data lives in `$MIA_DATA_DIR/mia.db` (SQLite WAL). Set `MIA_BACKUP_KEY` in the server environment before the first Privy owner binding and before creating online or production backups. Set a 32-byte key as hex or base64 and retain a protected copy separate from backup files.
 - Run `npm run backup -- create` to create and verify an encrypted snapshot before retention. Run `npm run backup -- verify <snapshot>` with the original backup key to verify a stored snapshot. Verification checks SQLite structure and foreign-key consistency before accepting a snapshot. Legacy plaintext snapshots remain readable for recovery. The backup and data volumes must support hard links for atomic publication. Use a service-account-private temporary directory on protected storage for local snapshot and verification work files.
