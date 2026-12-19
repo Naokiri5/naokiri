@@ -17,6 +17,8 @@ export const PAPER_STOP_TYPE = 'STOP_MARKET (OMS-monitored, paper)';
  * recovery reports (exec/recovery.ts) instead of being hidden by a terminal status. Use in an UPDATE on `orders`.
  */
 export const UNFILLED_APPROVAL = "status='PENDING_APPROVAL' AND filled_qty=0 AND position_id IS NULL AND NOT EXISTS (SELECT 1 FROM fills f WHERE f.order_id=orders.id)";
+/** The owner's cancel-pending-entries scope (emergency pause/stop), shared by both stores: every unfilled entry approval. */
+export const PENDING_ENTRY_APPROVALS = `purpose='ENTRY' AND ${UNFILLED_APPROVAL}`;
 
 /** A pending entry approval as both stores read it (created_at is the moment the owner was asked). */
 export interface ApprovalOrder {

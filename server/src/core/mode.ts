@@ -11,7 +11,6 @@ function isAvailableMode(mode: unknown): mode is Exclude<Mode, 'BOUNDED_LIVE'> {
   return mode === 'OBSERVE' || mode === 'PAPER' || mode === 'APPROVAL';
 }
 
-const storedControl = (): ControlState => ({ ...DEFAULT, ...getSetting<Partial<ControlState>>('control', {}) });
 function effectiveControl(control: ControlState): ControlState {
   return isAvailableMode(control.mode) ? control : { ...control, mode: 'OBSERVE' };
 }
@@ -37,6 +36,19 @@ export function displayMode(c = getControl()) {
   return ({ OBSERVE: 'READ-ONLY', PAPER: 'PAPER', APPROVAL: 'USER-APPROVAL (PAPER)', BOUNDED_LIVE: 'BOUNDED LIVE' } as const)[c.mode];
 }
 export function updateControl(actor: string, patch: Partial<ControlState>, gateCheck?: (m: Mode) => { ok: boolean; reason?: string }) {
+  const { from, to } = planControlUpdate(getSetting<Partial<ControlState>>('control', {}), actor, patch, gateCheck, Date.now());
+  setSetting('control', to);
+  audit(actor, 'control.update', { from, to });
+  bus.publish('mode', { ...to, display: displayMode(to) });
+  return to;
+}
+
+/**
+ * updateControl's rules from a stored control value, shared by both stores: the LIVE lock, Trader Joe's advisory-only
+ * rule, owner-only mode changes and risk-only changes by automated actors. Throws on refusal; writes nothing.
+ */
+export function planControlUpdate(storedValue: Partial<ControlState>, actor: string, patch: Partial<ControlState>,
+  gateCheck: ((m: Mode) => { ok: boolean; reason?: string }) | undefined, now: number): { from: ControlState; to: ControlState } {
   // LIVE is not implemented or certified. Enforce this at the canonical mode authority,
   // not only at HTTP routes: an internal owner-context caller may omit gateCheck or
   // supply a permissive callback. Future LIVE support requires a server-owned,
@@ -46,7 +58,7 @@ export function updateControl(actor: string, patch: Partial<ControlState>, gateC
   }
   if (actor === 'trader-joe') throw new Error('Trader Joe is advisory only. Use the Risk Center for control changes.');
   if (patch.mode !== undefined && !isAvailableMode(patch.mode)) throw new Error('invalid execution mode');
-  const stored = storedControl();
+  const stored: ControlState = { ...DEFAULT, ...storedValue };
   const cur = effectiveControl(stored);
   if (patch.mode && patch.mode !== cur.mode) {
     if (actor !== 'owner') throw new Error('only the authenticated owner may change execution mode');
@@ -58,9 +70,5 @@ export function updateControl(actor: string, patch: Partial<ControlState>, gateC
     if (patch.pausedNewOrders === false || patch.emergency === false) throw new Error(`${actor} may not resume trading; owner action required`);
     if (patch.disabledStrategies && cur.disabledStrategies.some((id) => !patch.disabledStrategies!.includes(id))) throw new Error(`${actor} may not re-enable strategies`);
   }
-  const next = { ...cur, ...patch, mode: patch.mode ?? cur.mode, updatedAt: Date.now() };
-  setSetting('control', next);
-  audit(actor, 'control.update', { from: stored, to: next });
-  bus.publish('mode', { ...next, display: displayMode(next) });
-  return next;
+  return { from: stored, to: { ...cur, ...patch, mode: patch.mode ?? cur.mode, updatedAt: now } };
 }

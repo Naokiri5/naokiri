@@ -139,8 +139,8 @@ async function cancelUnfilledApprovals(query: PgQuery, reason: string, at: numbe
     WHERE account=$3 AND venue=$4 AND side='BUY' AND purpose='ENTRY' AND ${UNFILLED_APPROVAL}`, [reason, at, PAPER_ACCOUNT, VENUE]);
 }
 
-/** suspendDurableEntries' transition rules, unchanged. */
-async function suspendUnit(query: PgQuery, old: DurableBrainosSession | null,
+/** suspendDurableEntries' transition rules, unchanged. The caller holds the session row lock (readLocked). */
+export async function suspendUnit(query: PgQuery, old: DurableBrainosSession | null,
   kind: 'RISK_HALT' | 'OWNER_CLOSE_REQUESTED' | 'EMERGENCY_HALT', at: number) {
   if (!old) return null;
   if (kind === 'EMERGENCY_HALT')

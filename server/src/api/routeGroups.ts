@@ -156,4 +156,7 @@ export const API_ROUTE_GROUPS: Readonly<Record<string, ApiRouteGroup>> = {
 };
 
 /** Routes whose reads and writes go through the API stores on PostgreSQL. Empty until step 2 moves the first group. */
-export const POSTGRES_READY_ROUTES: ReadonlySet<string> = new Set<string>([]);
+export const POSTGRES_READY_ROUTES: ReadonlySet<string> = new Set<string>([
+  // Step 2: pause, cancel-pending, protect and stop. close-all still refuses on PostgreSQL (owner step-up, group D).
+  'POST /api/emergency/:action',
+]);

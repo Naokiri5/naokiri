@@ -1,6 +1,13 @@
 # G3: moving the HTTP API to PostgreSQL
 
-Status: step 1 **done** (2026-12-19): `api/stores.ts`, `api/routeGroups.ts`, `test/api-stores.test.ts`, `test/apiParity.ts`. Steps 2–7 not started.
+Status: step 1 **done** (2026-12-19): `api/stores.ts`, `api/routeGroups.ts`, `test/api-stores.test.ts`, `test/apiParity.ts`.
+Step 2 **in progress**: the emergency actions are done (`POST /api/emergency/:action` pause, cancel-pending, protect and
+stop on PostgreSQL, `exec/postgresEmergency.ts`, `test/emergency-paired.test.ts`). Close-all still refuses on PostgreSQL
+because it needs the owner step-up check (group D). On PostgreSQL the halt (control flags, session halt, cancelled
+approvals) commits first in one transaction; audit, alert and the protection check cannot roll it back, and a damaged
+control value, audit chain or session record is reported, not allowed to block the kill switch. `POST /api/control` and
+the other owner actions are next. The owner-session check on a PostgreSQL API still reads the SQLite sign-in tables
+(group D). Steps 3–7 not started.
 
 ## Why
 

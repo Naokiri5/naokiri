@@ -71,6 +71,7 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
     gap: 'F6.08: PostgreSQL lease lacks approved roles, TLS/pooling qualification and cutover.',
   },
   'exec/postgresBundle.ts': { store: 'postgres', tables: ['paper_bundle_legs', 'paper_bundle_receipts'] },
+  'exec/postgresEmergency.ts': { store: 'postgres', tables: ['orders'] },
   'exec/postgresIncidents.ts': { store: 'postgres', tables: ['protection_incidents'] },
   'exec/postgresSettlement.ts': { store: 'postgres', tables: ['fills', 'ledger_entries', 'orders', 'positions'] },
   'exec/postgresStopMonitor.ts': { store: 'postgres', tables: ['orders', 'positions'] },
@@ -80,6 +81,11 @@ const FINANCIAL_WRITERS: Readonly<Record<string, WriterEntry>> = {
   'portfolio/postgresAllocation.ts': { store: 'postgres', tables: ['ledger_entries'] },
   'risk/postgresPolicy.ts': { store: 'postgres', tables: ['risk_policy_versions'] },
   'db/migrations.ts': { store: 'schema', tables: ['brainos_sessions', 'brainos_session_events', 'ledger_entries'] },
+};
+
+/** The API's store seam and the PostgreSQL writers its PostgreSQL branch may call (docs/brainos/API_POSTGRES_PLAN.md). */
+const API_STORE_SEAM: Readonly<Record<string, readonly string[]>> = {
+  'api/routes.ts': ['exec/postgresEmergency.ts'],
 };
 
 const sorted = (xs: Iterable<string>) => [...xs].sort();
@@ -116,11 +122,14 @@ function inventoryViolations(tree: Tree, inventory: Readonly<Record<string, Writ
     const missing = direct.filter(t => !pg.tables.includes(t));
     if (missing.length) problems.push(`${file} counterpart ${e.pg} does not write [${missing}]`);
   }
-  // PostgreSQL rehearsal writers stay isolated: only other rehearsal modules may import them.
+  // PostgreSQL rehearsal writers stay isolated: only other rehearsal modules may import them, plus the API store seam
+  // (G3 API step 2), which reaches them only when buildApp was given PostgreSQL stores; buildApp refuses that outside
+  // offline rehearsal (api-stores.test.ts). Each writer the seam may use is listed here by name.
   const pgWriters = new Set(Object.entries(inventory).filter(([, e]) => e.store === 'postgres').map(([f]) => f));
   for (const f of tree.values()) {
     if (/^(ops|portfolio|exec|risk|decision|ditas|qci)\/postgres[A-Za-z]*\.ts$/.test(f.file)) continue;
-    for (const r of f.resolved) if (pgWriters.has(r)) problems.push(`${f.file} imports PostgreSQL rehearsal writer ${r}`);
+    const seam = API_STORE_SEAM[f.file] ?? [];
+    for (const r of f.resolved) if (pgWriters.has(r) && !seam.includes(r)) problems.push(`${f.file} imports PostgreSQL rehearsal writer ${r}`);
   }
   return problems;
 }

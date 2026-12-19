@@ -1,5 +1,6 @@
 import { ditasRoutes } from '../ditas/routes.js';
 import { refusalBody, refusedOnStores, sqliteApiStores, type ApiStores } from './stores.js';
+import { PostgresEmergency } from '../exec/postgresEmergency.js';
 import { acknowledgeEvidenceFindings, evaluateEvidenceIntegrity, MAX_ACKNOWLEDGE } from '../ditas/evidenceIntegrity.js';
 import { recentChoiceShadows } from '../ditas/memory.js';
 import { paperChoiceOutcomes } from '../ditas/execution.js';
@@ -163,6 +164,7 @@ export async function routes(app: FastifyInstance, opts: { stores?: ApiStores } 
   // G3: on PostgreSQL every route not yet moved refuses its requests (api/stores.ts). This is the plugin's first hook,
   // so it runs before the owner-session check (which reads the session store) and covers the routes registered below.
   const stores = opts.stores ?? sqliteApiStores();
+  const pgEmergency = stores.writer === 'postgres' ? new PostgresEmergency(stores.postgres) : null;
   app.addHook('onRequest', async (req, reply) => {
     if (refusedOnStores(stores, req.method, req.routeOptions?.url)) return reply.code(503).send(refusalBody);
   });
@@ -649,8 +651,17 @@ export async function routes(app: FastifyInstance, opts: { stores?: ApiStores } 
       });
     });
   });
-  app.post('/api/emergency/:action', async (req) => {
+  app.post('/api/emergency/:action', async (req, reply) => {
     const a = z.object({ action: z.string().max(40) }).parse(req.params).action; const b = z.object({ confirm: z.string().max(40).optional(), password: PW.optional() }).strict().parse(req.body ?? {});
+    if (pgEmergency) {
+      if (a === 'pause') return pgEmergency.pause('owner');
+      if (a === 'cancel-pending') return pgEmergency.cancelPending('owner');
+      if (a === 'protect') return pgEmergency.protect();
+      if (a === 'stop') return pgEmergency.stop('owner');
+      // Close-all needs the owner step-up check, which moves with group D (API_POSTGRES_PLAN.md step 5).
+      if (a === 'close-all') return reply.code(503).send(refusalBody);
+      throw httpError(404, 'unknown emergency action');
+    }
     if (a === 'pause') {
       const result = oms.pauseNewOrders('owner');
       suspendDurableEntries('RISK_HALT');

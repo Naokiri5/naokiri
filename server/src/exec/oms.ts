@@ -27,7 +27,7 @@ import { recordPaperFill } from './fillEvents.js';
 import { PaperBundleIntent, identifyPaperBundle, budgetUnits, lossUnits } from '../choice/bundlePlanner.js';
 import { checkedUnits, fromUnits, toUnits } from '../portfolio/money.js';
 import { config } from '../config.js';
-import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
+import { approvalBounds, matchesApproval, PAPER_STOP_TYPE, readApproval, PENDING_ENTRY_APPROVALS, UNFILLED_APPROVAL, VENUE, type ApprovalOrder } from './paperOrders.js';
 import { bundleDecision, bundleDecisionSuperseded, bundleExpiredAtCommit, bundleLegEvidenceValid, bundleReceiptDenial,
   type BundleDecisionRow, type BundleLegReceipt, type BundleReceiptRow, type PaperBundleReceipt } from './bundleContract.js';
 import { entryFillDenial, planEntrySettlement, planExitSettlement, settleableExitPosition, sizeExitQuantity } from './settlementContract.js';
@@ -696,7 +696,7 @@ export function autopsy(positionId: string) {
 // ── Part 17.8 emergency semantics — distinct actions with distinct reported states ──
 export function pauseNewOrders(actor: string) { updateControl(actor, { pausedNewOrders: true }); journal('INTERVENTION', `New orders paused by ${actor}`); return { state: 'CONFIRMED' }; }
 export function cancelPendingEntries(actor: string) {
-  const r = run(`UPDATE orders SET status='CANCELLED', reject_reason=?, updated_at=? WHERE account=? AND venue=? AND purpose='ENTRY' AND ${UNFILLED_APPROVAL}`, `cancelled by ${actor}`, Date.now(), PAPER_ACCOUNT, VENUE);
+  const r = run(`UPDATE orders SET status='CANCELLED', reject_reason=?, updated_at=? WHERE account=? AND venue=? AND ${PENDING_ENTRY_APPROVALS}`, `cancelled by ${actor}`, Date.now(), PAPER_ACCOUNT, VENUE);
   audit(actor, 'orders.cancelPendingEntries', { count: Number(r.changes) }); journal('INTERVENTION', `${r.changes} pending entries cancelled by ${actor}`);
   return { state: 'CONFIRMED', cancelled: Number(r.changes) };
 }
