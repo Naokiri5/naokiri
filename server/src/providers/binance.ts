@@ -86,7 +86,9 @@ function decodeKline(row: readonly unknown[]): Candle {
 export async function klines(symbol: string, interval: string, limit = 300, endTime?: number): Promise<Candle[]> {
   const end = endTime === undefined ? '' : `&endTime=${endTime}`;
   const raw: unknown = await fetchProvider('binance',
-    `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}${end}`);
+    `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}${end}`,
+    // A kline row is ~200 bytes; bound the body so a misbehaving upstream cannot exhaust memory.
+    { maxJsonBytes: 1_024 + Math.max(1, limit) * 512, rejectRedirects: true });
   if (!Array.isArray(raw)) {
     if (endTime !== undefined) throw new ProviderError('binance', 'invalid historical kline response envelope');
     return [];

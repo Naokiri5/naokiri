@@ -52,11 +52,16 @@ describe('market candles', () => {
     const res = await run('/api/market/candles?symbol=BTCUSDT&interval=1h&limit=3', { fetchCandles });
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(fetchCandles).toHaveBeenCalledWith('BTCUSDT', '1h', 3);
+    // Always the maximum, so one cache entry serves every limit; the answer is the last `limit` candles.
+    expect(fetchCandles).toHaveBeenCalledWith('BTCUSDT', '1h', 500);
     expect(body).toMatchObject({ schemaVersion: 'mia.market-candles.v1', symbol: 'BTCUSDT', interval: '1h', readOnly: true });
     expect(body.candles).toHaveLength(3);
     expect(body.candles[0].forming).toBeUndefined();
     expect(body.candles[2].forming).toBe(true);
+    // A different limit for the same chart is served from the cache, trimmed, with no second upstream call.
+    const two = await (await run('/api/market/candles?symbol=BTCUSDT&interval=1h&limit=2', { fetchCandles })).json();
+    expect(two.candles).toEqual(body.candles.slice(-2));
+    expect(fetchCandles).toHaveBeenCalledTimes(1);
   });
   it('maps upstream failure, malformed or empty data to a generic 502', async () => {
     for (const fetchCandles of [

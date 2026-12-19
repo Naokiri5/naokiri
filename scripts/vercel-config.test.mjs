@@ -159,3 +159,12 @@ test('research functions are thin, gated wrappers with no trading imports', () =
     assert.doesNotMatch(source, /\/exec\/|\/risk\/|\/portfolio\/|\/decision\/|config\.js/);
   }
 });
+
+test('public market data functions are thin, gated wrappers with no trading imports', () => {
+  for (const [file, handler] of [['market-candles.ts', 'handleMarketCandles'], ['market-dex.ts', 'handleMarketDex']]) {
+    const source = read(`web/api/${file}`);
+    assert.match(source, new RegExp(`import \\{ ${handler} \\} from '../../server/src/research/marketData.js'`));
+    assert.doesNotMatch(source, /\/exec\/|\/risk\/|\/portfolio\/|\/decision\/|config\.js/);
+  }
+  assert.doesNotMatch(read('server/src/research/marketData.ts'), /\/exec\/|\/risk\/|\/portfolio\/|\/decision\/|config\.js|\/db\//);
+});

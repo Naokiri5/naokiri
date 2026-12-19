@@ -78,7 +78,7 @@ function mapPair(raw: unknown): DexPair | null {
     fdv: metric(p.fdv), marketCap: metric(p.marketCap), volume24h: metric(p.volume?.h24), volume1h: metric(p.volume?.h1),
     buys24h: transactionCount(p.txns?.h24?.buys), sells24h: transactionCount(p.txns?.h24?.sells),
     buys1h: transactionCount(p.txns?.h1?.buys), sells1h: transactionCount(p.txns?.h1?.sells),
-    change1h: metric(p.priceChange?.h1, true), change24h: metric(p.priceChange?.h24, true), pairCreatedAt: p.pairCreatedAt ?? null,
+    change1h: metric(p.priceChange?.h1, true), change24h: metric(p.priceChange?.h24, true), pairCreatedAt: Number.isSafeInteger(p.pairCreatedAt) && (p.pairCreatedAt as number) > 0 ? p.pairCreatedAt as number : null,
     hasSocials: !!p.info?.socials?.length, hasWebsite: !!p.info?.websites?.length,
   };
 }
@@ -124,6 +124,6 @@ export async function latestTokenPairs(max = 30): Promise<DexPair[]> {
   return out;
 }
 export async function search(q: string): Promise<DexPair[]> {
-  const r = await fetchProvider('dexscreener', `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`);
+  const r = await fetchProvider('dexscreener', `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`, { maxJsonBytes: DEX_MAX_JSON_BYTES, rejectRedirects: true });
   return pairRows(r).map(mapPair).filter(pair => pair !== null);
 }

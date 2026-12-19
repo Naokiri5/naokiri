@@ -34,6 +34,12 @@ export interface MarketDependencies {
 
 const cache = new Map<string, { at: number; body: object }>();
 export const clearMarketCache = () => cache.clear();
+const MAX_CANDLES = 500;
+const lastCandles = (body: object, limit: number) => {
+  const full = body as { candles: unknown[] };
+  return { ...full, candles: full.candles.slice(-limit) };
+};
+
 function cached(key: string, now: number): object | null {
   const hit = cache.get(key);
   if (!hit) return null;
@@ -81,11 +87,13 @@ export async function handleMarketCandles(request: Request, deps: MarketDependen
   if (!(MARKET_INTERVALS as readonly string[]).includes(interval)) return reply({ error: 'invalid_interval' }, 400);
   if (limit < 1 || limit > 500) return reply({ error: 'invalid_limit' }, 400);
   const at = now();
-  const key = `c:${symbol}:${interval}:${limit}`;
+  // One cache entry per chart: always fetch the maximum and return the last `limit` candles, so varying `limit`
+  // cannot multiply upstream calls.
+  const key = `c:${symbol}:${interval}`;
   const hit = cached(key, at);
-  if (hit) return reply(hit, 200);
+  if (hit) return reply(lastCandles(hit, limit), 200);
   try {
-    const rows = await withTimeout(fetchCandles(symbol, interval as MarketInterval, limit));
+    const rows = await withTimeout(fetchCandles(symbol, interval as MarketInterval, MAX_CANDLES));
     // Fail closed: one malformed or out-of-order row invalidates the batch rather than drawing a guessed chart.
     let previous = -1;
     for (const row of rows) {
@@ -100,7 +108,7 @@ export async function handleMarketCandles(request: Request, deps: MarketDependen
     }));
     const body = { schemaVersion: 'mia.market-candles.v1', source: 'binance-spot-public', symbol, interval, asOf: at, readOnly: true, candles };
     remember(key, at, body);
-    return reply(body, 200);
+    return reply(lastCandles(body, limit), 200);
   } catch {
     return reply({ error: 'market_data_unavailable' }, 502);
   }
