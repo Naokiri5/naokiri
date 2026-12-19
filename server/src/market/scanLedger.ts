@@ -78,6 +78,14 @@ export class ScanLedger {
    * Terminal or invalid reports consume the key. All-legacy capacity history keeps its previous one-time
    * fresh re-evaluation behavior; a valid checkpoint always waits for a strictly newer committed cursor.
    */
+  /** Whether restore() would read the stored decision history for this key now (an async store reads it up front). */
+  historyWanted(key: string, expiresAt: number, nowTs: number, epoch: number): boolean {
+    if (this.processed.has(key)) return false;
+    if (!validCursor(epoch) || !Number.isSafeInteger(nowTs) || nowTs >= expiresAt) return false;
+    const previous = this.waiting.get(key);
+    return !(previous && (epoch <= previous.epoch || this.reevaluationsLeft <= 0));
+  }
+
   restore(key: string, meta: { instrumentId: string; strategyId: string }, sinceTs: number, expiresAt: number, nowTs: number, epoch: number,
     readDenials: CapacityDenialReader = storedCapacityDenials) {
     if (this.processed.has(key)) return;

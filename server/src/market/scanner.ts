@@ -44,7 +44,7 @@ export const _scanTest = { reset: () => ledger.clear() };
 const lastDecisions: DecisionReport[] = [];
 export const recentDecisions = () => lastDecisions.slice(-100).reverse();
 
-function rejectLog(symbol: string, stage: string, reason: string) {
+export function rejectLog(symbol: string, stage: string, reason: string) {
   rejections.push({ at: Date.now(), symbol, stage, reason }); if (rejections.length > 500) rejections.splice(0, rejections.length - 500);
 }
 
@@ -103,12 +103,111 @@ function captureProposalContext(candidate: Candidate, reason: string) {
   return freezeWorkerContext({ ...context, memorySnapshotId: proposal.snapshotId });
 }
 
+/**
+ * Shared by every store's scan loop: the pure steps of one scan (reads only market memory and the given control), so
+ * the incumbent SQLite loop below and the PostgreSQL loop (decision/postgresScan.ts) apply the same screening.
+ */
+export type ScanControl = { mode: string; disabledStrategies: readonly string[] };
+export type ScanSession = { state: string; environment: string; mind: string } | null;
+
+/** Online paper scans wait for a RUNNING PAPER spot session before consuming any candle as a decision. */
+export function paperScanAwaitsSession(ctl: ScanControl, offline: boolean, session: () => ScanSession): boolean {
+  const duringOnlinePaper = !offline && (ctl.mode === 'PAPER' || ctl.mode === 'APPROVAL');
+  const live = duringOnlinePaper ? session() : null;
+  return duringOnlinePaper && (live?.state !== 'RUNNING' || live.environment !== 'PAPER' || live.mind !== 'SPOT_PAPER');
+}
+
+/** One instrument's board row from market memory (published to the board), or null when its market data is absent. */
+export function scanInstrument(id: string) {
+  const inst = market.instruments.get(id); const d = market.deep.get(id); const t = market.tickers.get(id);
+  if (!inst || !d || !t) return null;
+  const f1 = d.engines['1h'].last;
+  const q = assessQuality(id); const safety = assessCexAsset(id); const reg = classifyRegime(f1); const stab = assessRegimeStability(d.engines['1h'].history);
+  const imp = bookImpact(d.book, 'buy', 1000);
+  const ind = readIndicators({ '15m': d.engines['15m'].last, '1h': f1, '4h': d.engines['4h'].last });
+  const row: BoardRow = {
+    instrumentId: id, symbol: inst.symbol, base: inst.base, price: t.last, changePct: t.changePct, quoteVolume: t.quoteVolume, regime: reg.regime, regimeStability: stab.stability,
+    safety: safety.status, quality: q.status, qualityIssues: q.issues, spreadBps: imp?.spreadBps ?? null, rsi1h: f1?.rsi14 ?? null,
+    trend1h: !f1 ? 'n/a' : f1.ema20 > f1.ema50 ? 'up' : 'down', signals: [], lastDecision: board.get(id)?.lastDecision,
+    bullish: ind.filter((x) => (x.signal ?? 0) > 0.25).length, bearish: ind.filter((x) => (x.signal ?? 0) < -0.25).length,
+  };
+  board.set(id, row);
+  return { id, inst, d, f1, q, safety, reg, stab, row };
+}
+export type ScannedInstrument = NonNullable<ReturnType<typeof scanInstrument>>;
+type Strategy = (typeof STRATEGIES)[number];
+
+/** The skipped-signal record when an instrument has no closed 1h candle. */
+export const noCandlesRecord = (id: string) => ({ kind: 'NO_SIGNAL' as const, instrumentId: id,
+  dedupeKey: `scan:no-candles:${id}:${Math.floor(Date.now() / 3600000)}`, reason: 'No closed 1h candles available' });
+
+/** A strategy's ledger key on the instrument's last closed candle, and when its signal may be acted on. */
+export function scanKey(id: string, s: Strategy, candleT: number) {
+  return { key: `${id}:${s.id}:${candleT}`, candleT, sinceTs: candleT + INTERVAL_MS[s.interval], expiresAt: candleT + 2 * INTERVAL_MS['1h'] };
+}
+
+/**
+ * One strategy's screen on the instrument's closed candle, after the ledger chose to evaluate it: a skipped-signal
+ * record to keep (with a rejection-log line for data and safety), nothing (a signal waiting for a paper session), or
+ * a signal to take through the full pipeline. A signal is added to the board row as soon as it exists.
+ */
+export type StrategyScreen =
+  | { kind: 'record'; record: { kind: 'NO_SIGNAL' | 'REJECTED'; instrumentId: string; strategyId: string; dedupeKey: string; reason: string }; reject?: { stage: string; reason: string } }
+  | { kind: 'skip' }
+  | { kind: 'signal'; signal: NonNullable<ReturnType<Strategy['generate']>> };
+export function screenStrategy(x: ScannedInstrument, s: Strategy, key: string, awaitingPaperSession: boolean): StrategyScreen {
+  const { id, q, safety, reg, stab, row } = x;
+  const record = (kind: 'NO_SIGNAL' | 'REJECTED', reason: string, reject?: { stage: string; reason: string }): StrategyScreen =>
+    ({ kind: 'record', record: { kind, instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason }, ...(reject ? { reject } : {}) });
+  if (q.status === 'FAIL') return record('REJECTED', `Data quality: ${q.issues.join('; ')}`, { stage: 'data-quality', reason: q.issues.join('; ') });
+  if (!s.suitableRegimes.includes(reg.regime)) return record('NO_SIGNAL', `Regime ${reg.regime} unsuitable for strategy ${s.version}`);
+  // Hysteresis: a suitable regime must be confirmed, not just read on one candle or flipping (regime/transition.ts).
+  if (stab.stability !== 'STABLE') return record('NO_SIGNAL', `Regime ${stab.stability}: ${stab.reason}`);
+  const sig = s.generate(x.f1!);
+  if (!sig) return record('NO_SIGNAL', `Strategy ${s.version}: no entry condition`);
+  row.signals.push(s.id);
+  // Board signals remain visible while awaiting authorization. Do not consume their candle as a decision.
+  if (awaitingPaperSession) return { kind: 'skip' };
+  if (!safety.eligibleForAutomation) return record('REJECTED', `Safety: ${safety.reasons.join('; ')}`,
+    { stage: 'safety', reason: `${s.id}: ${safety.status} — ${safety.reasons.join('; ')}` });
+  return { kind: 'signal', signal: sig };
+}
+
+/** The scan's candidate for a signal on the instrument's closed candle. */
+export function scanCandidate(x: ScannedInstrument, s: Strategy, signal: NonNullable<ReturnType<Strategy['generate']>>): Candidate {
+  const { id, inst, f1, reg } = x;
+  return { id: uid('cand'), eventId: `${inst.symbol}:${s.interval}:${f1!.t}`, traceId: uid('trace'), instrumentId: id, symbol: inst.symbol, base: inst.base, market: 'crypto', venue: 'binance',
+    strategyId: s.id, strategyVersion: s.version, interval: s.interval, signal, regime: reg.regime, createdAt: Date.now() };
+}
+
+/** Never turn a waiting key's old signal into a new decision after its candle expired or was superseded during QCI. */
+export const candleSuperseded = (id: string, candleT: number, expiresAt: number) =>
+  Date.now() >= expiresAt || market.deep.get(id)?.engines['1h'].last?.t !== candleT;
+
+/** Publish a decision to the board, the rejection log and the recent-decision list. */
+export function publishScanDecision(x: ScannedInstrument, s: Strategy, rep: DecisionReport, qci: { reason_codes: string[] }) {
+  x.row.lastDecision = { id: rep.id, decision: rep.decision, score: rep.opportunity.score, at: Date.now() };
+  if (rep.decision === 'REJECTED' || rep.decision === 'INSUFFICIENT_DATA') rejectLog(x.inst.symbol, 'decision', `${s.id}: ${rep.decision} — ${[...qci.reason_codes, ...(rep.risk?.reasonCodes ?? [])].slice(0, 3).join('; ')}`);
+  lastDecisions.push(rep); if (lastDecisions.length > 300) lastDecisions.shift();
+}
+
+/** A failing candidate never aborts the scan for the rest of the universe; it is retried next cycle. */
+export function scanCandidateFailed(scanLedger: ScanLedger, key: string, symbol: string, s: Strategy, e: unknown) {
+  scanLedger.forget(key); rejectLog(symbol, 'error', `${s.id}: ${String((e as { message?: unknown })?.message ?? e).slice(0, 200)}`);
+}
+
+/** Close a scan: prune the ledger, record the cycle, publish it. */
+export function finishScan(scanLedger: ScanLedger, t0: number, candidates: number) {
+  scanLedger.prune(Date.now());
+  record('scan.cycle', performance.now() - t0);
+  market.lastScanAt = Date.now();
+  bus.publish('scan', { at: market.lastScanAt, universe: market.universe.length, candidates });
+}
+
 export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: string) => void, continueScan?: () => boolean) {
   const t0 = performance.now();
   const ctl = getControl();
-  const duringOnlinePaper = !config.offline && (ctl.mode === 'PAPER' || ctl.mode === 'APPROVAL');
-  const session = duringOnlinePaper ? durableSessionStatus() : null;
-  const awaitingPaperSession = duringOnlinePaper && (session?.state !== 'RUNNING' || session.environment !== 'PAPER' || session.mind !== 'SPOT_PAPER');
+  const awaitingPaperSession = paperScanAwaitsSession(ctl, config.offline, durableSessionStatus);
   let candidates = 0;
   const settlementCursor = paperSettlementCursor();
   ledger.beginScan();
@@ -118,70 +217,42 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
       await nextTurn();
       if (!continueScan()) return { candidates, universe: market.universe.length, settlementCursor };
     }
-    const inst = market.instruments.get(id); const d = market.deep.get(id); const t = market.tickers.get(id);
-    if (!inst || !d || !t) continue;
-    const f1 = d.engines['1h'].last;
-    const q = assessQuality(id); const safety = assessCexAsset(id); const reg = classifyRegime(f1); const stab = assessRegimeStability(d.engines['1h'].history);
-    const imp = bookImpact(d.book, 'buy', 1000);
-    const ind = readIndicators({ '15m': d.engines['15m'].last, '1h': f1, '4h': d.engines['4h'].last });
-    const row: BoardRow = {
-      instrumentId: id, symbol: inst.symbol, base: inst.base, price: t.last, changePct: t.changePct, quoteVolume: t.quoteVolume, regime: reg.regime, regimeStability: stab.stability,
-      safety: safety.status, quality: q.status, qualityIssues: q.issues, spreadBps: imp?.spreadBps ?? null, rsi1h: f1?.rsi14 ?? null,
-      trend1h: !f1 ? 'n/a' : f1.ema20 > f1.ema50 ? 'up' : 'down', signals: [], lastDecision: board.get(id)?.lastDecision,
-      bullish: ind.filter((x) => (x.signal ?? 0) > 0.25).length, bearish: ind.filter((x) => (x.signal ?? 0) < -0.25).length,
-    };
-    board.set(id, row);
-    if (!f1) { recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, dedupeKey: `scan:no-candles:${id}:${Math.floor(Date.now() / 3600000)}`, reason: 'No closed 1h candles available' }); continue; }
+    const x = scanInstrument(id);
+    if (!x) continue;
+    const { inst, f1 } = x;
+    if (!f1) { recordOpportunity(noCandlesRecord(id)); continue; }
     for (const s of STRATEGIES) {
       if (ctl.disabledStrategies.includes(s.id)) continue;
-      const candleT = f1.t, key = `${id}:${s.id}:${candleT}`;
-      const sinceTs = candleT + INTERVAL_MS[s.interval], expiresAt = candleT + 2 * INTERVAL_MS['1h'];
+      const { key, candleT, sinceTs, expiresAt } = scanKey(id, s, f1.t);
       const observedAt = Date.now();
       ledger.restore(key, { instrumentId: id, strategyId: s.id }, sinceTs, expiresAt, observedAt, settlementCursor);
       const verdict = ledger.verdict(key, observedAt, settlementCursor);
       if (verdict !== 'EVALUATE') continue;
-      if (q.status === 'FAIL') { recordOpportunity({ kind: 'REJECTED', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Data quality: ${q.issues.join('; ')}` }); rejectLog(inst.symbol, 'data-quality', q.issues.join('; ')); continue; }
-      if (!s.suitableRegimes.includes(reg.regime)) { recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Regime ${reg.regime} unsuitable for strategy ${s.version}` }); continue; }
-      // Hysteresis: a suitable regime must be confirmed, not just read on one candle or flipping (regime/transition.ts).
-      if (stab.stability !== 'STABLE') { recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Regime ${stab.stability}: ${stab.reason}` }); continue; }
-      const sig = s.generate(f1);
-      if (!sig) { recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Strategy ${s.version}: no entry condition` }); continue; }
-      row.signals.push(s.id);
-      // Board signals remain visible while awaiting authorization. Do not consume their candle as a decision.
-      if (awaitingPaperSession) continue;
-      if (!safety.eligibleForAutomation) { recordOpportunity({ kind: 'REJECTED', instrumentId: id, strategyId: s.id, dedupeKey: `scan:${key}`, reason: `Safety: ${safety.reasons.join('; ')}` }); rejectLog(inst.symbol, 'safety', `${s.id}: ${safety.status} — ${safety.reasons.join('; ')}`); continue; }
+      const screen = screenStrategy(x, s, key, awaitingPaperSession);
+      if (screen.kind === 'record') { recordOpportunity(screen.record); if (screen.reject) rejectLog(inst.symbol, screen.reject.stage, screen.reject.reason); continue; }
+      if (screen.kind === 'skip') continue;
       candidates++;
       try {
-      const cand: Candidate = { id: uid('cand'), eventId: `${inst.symbol}:${s.interval}:${f1.t}`, traceId: uid('trace'), instrumentId: id, symbol: inst.symbol, base: inst.base, market: 'crypto', venue: 'binance',
-        strategyId: s.id, strategyVersion: s.version, interval: s.interval, signal: sig, regime: reg.regime, createdAt: Date.now() };
-      const ctx = captureProposalContext(cand, sig.reasons.join('; '));
+      const cand = scanCandidate(x, s, screen.signal);
+      const ctx = captureProposalContext(cand, screen.signal.reasons.join('; '));
       const qci = await runConsensus(ctx);
       if (continueScan && !continueScan()) return { candidates, universe: market.universe.length, settlementCursor };
-      // Never turn a waiting key's old signal into a new decision after its candle expired/superseded during QCI.
-      if (Date.now() >= expiresAt || market.deep.get(id)?.engines['1h'].last?.t !== candleT) {
-        ledger.markProcessed(key); continue;
-      }
+      if (candleSuperseded(id, candleT, expiresAt)) { ledger.markProcessed(key); continue; }
       const correlatedOpen = correlatedOpenCount(openPositions(), id, (currentPolicy()?.policy ?? DEFAULT_POLICY).correlationThreshold);
       // A settlement may commit while QCI awaited; record the cursor actually observed just before the decision.
       const decisionCheckpoint = ledger.checkpoint(key, paperSettlementCursor(), expiresAt);
       const rep = decide(ctx.candidate, ctx, qci, ctx.strategyStats, correlatedOpen, undefined, decisionCheckpoint);
       record('pipeline.candidate_to_decision', Date.now() - cand.createdAt);
-      row.lastDecision = { id: rep.id, decision: rep.decision, score: rep.opportunity.score, at: Date.now() };
-      if (rep.decision === 'REJECTED' || rep.decision === 'INSUFFICIENT_DATA') rejectLog(inst.symbol, 'decision', `${s.id}: ${rep.decision} — ${[...qci.reason_codes, ...(rep.risk?.reasonCodes ?? [])].slice(0, 3).join('; ')}`);
-      lastDecisions.push(rep); if (lastDecisions.length > 300) lastDecisions.shift();
+      publishScanDecision(x, s, rep, qci);
       // A capacity-only denial waits for a settlement; any other outcome ends this key for the candle.
       ledger.record(key, { instrumentId: id, strategyId: s.id }, rep.risk, decisionCheckpoint.settlementCursor, expiresAt, Date.now());
       onDecision?.(rep, ctx.memorySnapshotId);
       } catch (e: any) {
-        // One failing candidate must not abort the scan for the rest of the universe; it is retried next cycle.
-        ledger.forget(key); rejectLog(inst.symbol, 'error', `${s.id}: ${String(e?.message ?? e).slice(0, 200)}`);
+        scanCandidateFailed(ledger, key, inst.symbol, s, e);
       }
     }
   }
-  ledger.prune(Date.now());
-  record('scan.cycle', performance.now() - t0);
-  market.lastScanAt = Date.now();
-  bus.publish('scan', { at: market.lastScanAt, universe: market.universe.length, candidates });
+  finishScan(ledger, t0, candidates);
   return { candidates, universe: market.universe.length, settlementCursor };
 }
 
