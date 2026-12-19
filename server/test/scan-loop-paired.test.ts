@@ -10,8 +10,8 @@ import { all, closeDb } from '../src/db/db.js';
 import { config } from '../src/config.js';
 import { updateControl } from '../src/core/mode.js';
 import type { DecisionReport } from '../src/decision/engine.js';
-import { PostgresScanner } from '../src/decision/postgresScan.js';
-import { _scanTest, board, scanOnce } from '../src/market/scanner.js';
+import { postgresAnalyzeInstrument, PostgresScanner } from '../src/decision/postgresScan.js';
+import { _scanTest, analyzeInstrument, board, scanOnce } from '../src/market/scanner.js';
 import { market } from '../src/market/store.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
@@ -200,5 +200,28 @@ describe('scan loop: PostgreSQL rehearsal and SQLite agree', () => {
     const healthy: DecisionReport[] = [];
     await scanner().scanOnce(r => healthy.push(r));
     expect(healthy.some(r => r.instrumentId === eth)).toBe(true);
+  });
+
+  it('manual analysis decides and records like SQLite, on PostgreSQL only', async () => {
+    await importSnapshot();
+    const eth = 'crypto:binance:ETHUSDT';
+    const seq = sqliteSeq();
+    const pg = await postgresAnalyzeInstrument(session(), { storage: storageStatus }, eth);
+    expect(sqliteSeq()).toBe(seq); // nothing written to SQLite
+    const sq = await analyzeInstrument(eth);
+    expect('finalDecision' in pg).toBe(true);
+    expect('finalDecision' in sq).toBe(true);
+    if ('finalDecision' in pg && 'finalDecision' in sq) {
+      expect(decisionShape([pg])).toEqual(decisionShape([sq]));
+      expect(pg.source).toBe('MANUAL');
+      const row = (await query('SELECT report FROM decisions WHERE id=$1', [pg.id]))[0];
+      expect(JSON.parse(String(row.report)).source).toBe('MANUAL');
+    }
+    // An instrument with no entry condition answers NO_SIGNAL and records it on PostgreSQL.
+    const btc = 'crypto:binance:BTCUSDT';
+    const pgNone = await postgresAnalyzeInstrument(session(), { storage: storageStatus }, btc, 'range_reversion');
+    const sqNone = await analyzeInstrument(btc, 'range_reversion');
+    expect('status' in pgNone ? pgNone.status : 'DECIDED').toBe('status' in sqNone ? sqNone.status : 'DECIDED');
+    expect(await pgRecords(0)).toEqual(expect.arrayContaining(sqliteRecords(seq).filter(r => String(r.dedupe).startsWith('manual')).map(r => ({ ...r, dedupe: expect.any(String) }))));
   });
 });

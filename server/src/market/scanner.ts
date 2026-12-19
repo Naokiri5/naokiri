@@ -257,7 +257,8 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
 }
 
 /** Manual owner/Scanner "analyze now" for any instrument & strategy. Runs the full pipeline even with no live signal → evaluation only. */
-export async function analyzeInstrument(id: string, strategyId?: string): Promise<DecisionReport | { instrumentId: string; status: string; reason: string; indicators: ReturnType<typeof readIndicators>; regime: Regime; safety: SafetyResult; quality: ReturnType<typeof assessQuality> }> {
+/** What manual analysis reads from market memory, refreshing the deep data on demand when it is absent or stale. */
+export async function analysisMarket(id: string) {
   const inst = market.instruments.get(id); if (!inst) throw new Error('unknown instrument');
   const held = market.deep.get(id);
   if (!held || !held.engines['1h'].last || !bookFreshForExecution(held.book)) {
@@ -265,18 +266,50 @@ export async function analyzeInstrument(id: string, strategyId?: string): Promis
   }
   const d = market.deep.get(id)!; const f1 = d.engines['1h'].last; const reg = classifyRegime(f1); const stab = assessRegimeStability(d.engines['1h'].history);
   const ind = readIndicators({ '15m': d.engines['15m'].last, '1h': f1, '4h': d.engines['4h'].last });
+  return { id, inst, f1, reg, stab, ind };
+}
+export type AnalysisMarket = Awaited<ReturnType<typeof analysisMarket>>;
+export type ManualNoSignal = { instrumentId: string; status: string; reason: string; indicators: ReturnType<typeof readIndicators>; regime: Regime; safety: SafetyResult; quality: ReturnType<typeof assessQuality> };
+
+/** The first strategy (or the named one) whose entry condition holds, as a MANUAL candidate; null when none does. */
+export function manualCandidate(a: AnalysisMarket, strategyId?: string): { cand: Candidate; reason: string } | null {
+  const { id, inst, f1, reg, stab } = a;
   const strategies = strategyId ? STRATEGIES.filter((s) => s.id === strategyId) : STRATEGIES;
   for (const s of strategies) {
     const sig = f1 && s.suitableRegimes.includes(reg.regime) && stab.stability === 'STABLE' ? s.generate(f1) : null;
     if (!sig) continue;
     const cand: Candidate = { id: uid('cand'), eventId: `${inst.symbol}:manual:${Date.now()}`, traceId: uid('trace'), instrumentId: id, symbol: inst.symbol, base: inst.base, market: 'crypto', venue: 'binance', strategyId: s.id, strategyVersion: s.version, interval: s.interval, signal: sig, regime: reg.regime, createdAt: Date.now() };
-    const ctx = captureProposalContext(cand, sig.reasons.join('; '));
+    return { cand, reason: sig.reasons.join('; ') };
+  }
+  return null;
+}
+
+/** Manual analysis with no entry condition: the NO_SIGNAL record to store and the answer to return. */
+export function manualNoSignal(a: AnalysisMarket, strategyId?: string): { record: { kind: 'NO_SIGNAL'; instrumentId: string; strategyId?: string; dedupeKey: string; reason: string }; result: ManualNoSignal } {
+  const { id, reg, stab, ind } = a;
+  return {
+    record: { kind: 'NO_SIGNAL', instrumentId: id, strategyId, dedupeKey: `manual:${id}:${uid('analysis')}`, reason: `No strategy entry condition (regime ${reg.regime})` },
+    result: { instrumentId: id, status: 'NO_SIGNAL', reason: `No strategy entry condition is met (regime ${reg.regime}, ${stab.stability.toLowerCase()}: ${stab.reason}). Nothing to trade - monitoring.`, indicators: ind, regime: reg.regime, safety: assessCexAsset(id), quality: assessQuality(id) },
+  };
+}
+
+/** A manual decision joins the recent-decisions view the scanner publishes. */
+export function publishManualDecision(rep: DecisionReport) {
+  lastDecisions.push(rep); if (lastDecisions.length > 300) lastDecisions.shift();
+}
+
+export async function analyzeInstrument(id: string, strategyId?: string): Promise<DecisionReport | ManualNoSignal> {
+  const a = await analysisMarket(id);
+  const found = manualCandidate(a, strategyId);
+  if (found) {
+    const ctx = captureProposalContext(found.cand, found.reason);
     const qci = await runConsensus(ctx);
     const rep = decide(ctx.candidate, ctx, qci, ctx.strategyStats, 0, 'MANUAL');
-    lastDecisions.push(rep); if (lastDecisions.length > 300) lastDecisions.shift();
+    publishManualDecision(rep);
     return rep;
   }
-  recordOpportunity({ kind: 'NO_SIGNAL', instrumentId: id, strategyId, dedupeKey: `manual:${id}:${uid('analysis')}`, reason: `No strategy entry condition (regime ${reg.regime})` });
-  return { instrumentId: id, status: 'NO_SIGNAL', reason: `No strategy entry condition is met (regime ${reg.regime}, ${stab.stability.toLowerCase()}: ${stab.reason}). Nothing to trade - monitoring.`, indicators: ind, regime: reg.regime, safety: assessCexAsset(id), quality: assessQuality(id) };
+  const { record: noSignal, result } = manualNoSignal(a, strategyId);
+  recordOpportunity(noSignal);
+  return result;
 }
 export function dexBoard() { return market.dex.map((p) => ({ ...p, safety: assessDexPair(p) })).sort((a, b) => (b.volume24h ?? -1) - (a.volume24h ?? -1)); }

@@ -20,14 +20,14 @@ import { config } from '../config.js';
 import { record } from '../core/latency.js';
 import { STRATEGIES } from '../lab/strategies.js';
 import { ScanLedger } from '../market/scanLedger.js';
-import { candleSuperseded, finishScan, noCandlesRecord, paperScanAwaitsSession, publishScanDecision, rejectLog, scanCandidate,
+import { analysisMarket, candleSuperseded, finishScan, manualCandidate, manualNoSignal, noCandlesRecord, publishManualDecision, type ManualNoSignal, paperScanAwaitsSession, publishScanDecision, rejectLog, scanCandidate,
   scanCandidateFailed, scanInstrument, scanKey, screenStrategy } from '../market/scanner.js';
 import { market } from '../market/store.js';
 import { readSessionRow } from '../ops/postgresDurableSession.js';
 import type { PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
 import type { PostgresGateHost } from '../risk/postgresGate.js';
 import type { DecisionReport } from './engine.js';
-import { decidePostgresCandidate, postgresControl, proposePostgresCandidate, recordPostgresScanOutcome } from './postgresDecision.js';
+import { decidePostgresCandidate, evaluatePostgresCandidate, postgresControl, proposePostgresCandidate, recordPostgresScanOutcome } from './postgresDecision.js';
 import { postgresDenialReader, postgresSettlementCursor } from './postgresScanInputs.js';
 
 export interface PostgresScanResult { candidates: number; universe: number; settlementCursor: number }
@@ -118,3 +118,22 @@ export class PostgresScanner {
 
 /** A key the ledger does not need history for is restored without a read; a read here is a ledger fault. */
 const refuseHistoryRead = (): never => { throw new Error('SCAN_LEDGER_UNEXPECTED_READ'); };
+
+/**
+ * Manual analysis (POST /api/analyze) on PostgreSQL: the same market reading and strategy choice as analyzeInstrument
+ * (market/scanner.ts, through analysisMarket, manualCandidate and manualNoSignal), with the proposal, consensus and
+ * MANUAL decision, or the NO_SIGNAL record, written to PostgreSQL. A MANUAL decision is never an automated entry: the
+ * entry path refuses it, as it does on SQLite. Not wired to the runtime.
+ */
+export async function postgresAnalyzeInstrument(session: PostgresRehearsalSession, riskGate: PostgresGateHost, id: string, strategyId?: string): Promise<DecisionReport | ManualNoSignal> {
+  const a = await analysisMarket(id);
+  const found = manualCandidate(a, strategyId);
+  if (found) {
+    const { report } = await evaluatePostgresCandidate(session, { candidate: found.cand, reason: found.reason, source: 'MANUAL', riskGate });
+    publishManualDecision(report);
+    return report;
+  }
+  const { record: noSignal, result } = manualNoSignal(a, strategyId);
+  await recordPostgresScanOutcome(session, noSignal);
+  return result;
+}
