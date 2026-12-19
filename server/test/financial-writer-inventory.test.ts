@@ -119,7 +119,7 @@ function inventoryViolations(tree: Tree, inventory: Readonly<Record<string, Writ
   // PostgreSQL rehearsal writers stay isolated: only other rehearsal modules may import them.
   const pgWriters = new Set(Object.entries(inventory).filter(([, e]) => e.store === 'postgres').map(([f]) => f));
   for (const f of tree.values()) {
-    if (/^(ops|portfolio|exec)\/postgres[A-Za-z]*\.ts$/.test(f.file)) continue;
+    if (/^(ops|portfolio|exec|risk|decision|ditas|qci)\/postgres[A-Za-z]*\.ts$/.test(f.file)) continue;
     for (const r of f.resolved) if (pgWriters.has(r)) problems.push(`${f.file} imports PostgreSQL rehearsal writer ${r}`);
   }
   return problems;

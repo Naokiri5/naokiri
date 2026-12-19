@@ -14,6 +14,13 @@ import { PAPER_ACCOUNT } from '../src/portfolio/ledger.js';
 import { readIndicators } from '../src/workers/indicators.js';
 import type { Candidate } from '../src/workers/types.js';
 import { freshDb, seedInstrument } from './helpers.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { PGlite } from '@electric-sql/pglite';
+import { postgresRecallPriorOutcomes } from '../src/ditas/postgresRecall.js';
+import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
+import { importPostgresSnapshot, type PgQuery } from '../src/ops/postgresMigration.js';
 
 const BASE = 1_800_000_000_000;
 const CUTOFF = BASE + 60_000;
@@ -244,5 +251,56 @@ describe('CORTEX-03 outcome recall', () => {
     const s = source();
     run('DROP TABLE ditas_trade_outcomes');
     expect(() => recall(s.target)).toThrow(/no such table/);
+  });
+});
+
+// BrainOS G3: the same recall read on the PostgreSQL rehearsal store (ditas/postgresRecall.ts) returns exactly the
+// incumbent answer over an imported copy of the same evidence.
+describe('CORTEX-03 outcome recall on the PostgreSQL rehearsal store', () => {
+  const schema = 'mia_rehearsal_recall';
+  let root: string, pg: PGlite | undefined;
+  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(BASE); freshDb(); market.reset(); serial = 0; root = mkdtempSync(join(tmpdir(), 'mia-recall-')); });
+  afterEach(async () => { vi.restoreAllMocks(); await pg?.close(); pg = undefined; rmSync(root, { recursive: true, force: true }); });
+
+  async function imported(): Promise<PgQuery> {
+    const key = Buffer.alloc(32, 31), evidence = Buffer.alloc(32, 37);
+    const backup = createBackup({ dir: root, key, nowTs: CUTOFF + 10_000 });
+    const stage = join(root, 'stage');
+    stageBackupRestore(join(root, backup.file), stage, key, evidence);
+    pg = new PGlite();
+    const db = pg;
+    const query: PgQuery = async (sql, params = []) => (await db.query<Record<string, unknown>>(sql, params)).rows;
+    await importPostgresSnapshot(stage, schema, query);
+    await query(`SET search_path TO ${schema}`);
+    return query;
+  }
+  async function agree(query: PgQuery, targets: MarketFingerprint[], versions = ['1.0.0', '2.0.0']) {
+    for (const fingerprint of targets) for (const strategyVersion of versions) for (const cutoffMs of [CUTOFF, BASE + 450]) {
+      const input = { fingerprint, strategyId: 'trend_pullback', strategyVersion, cutoffMs };
+      expect(await postgresRecallPriorOutcomes(query, input)).toEqual(recallPriorOutcomes(input));
+    }
+  }
+
+  it('ranks, deduplicates and excludes the same evidence', async () => {
+    const a = source({ at: BASE + 100, linkedAt: BASE + 500, netPnl: 100 });
+    source({ at: BASE + 200, linkedAt: BASE + 500, netPnl: -1 });
+    insertOutcome({ ...a.row, position_id: 'duplicate_source', closed_at: BASE + 300, linked_at: BASE + 501 });
+    source({ at: BASE + 400, linkedAt: BASE + 500, netPnl: 1_000 });
+    const late = source({ linkedAt: CUTOFF + 1 });
+    const query = await imported();
+    expect(recall(a.target).episodes.length).toBeGreaterThan(1);
+    await agree(query, [a.target, late.target, { ...a.target, regime: 'RANGE' }, { ...a.target, timeframe: '15m' }]);
+  });
+
+  it('applies the same scan cap, boundary-tie and byte-budget rules', async () => {
+    const s = source({ closedAt: BASE + 1_000, linkedAt: BASE + 1_001 });
+    for (let i = 0; i < 100; i++) insertOutcome({ ...s.row, position_id: `tied_${i}` });
+    insertOutcome({ ...s.row, position_id: 'complete_newer_group', closed_at: BASE + 1_002, linked_at: BASE + 1_003 });
+    for (let i = 0; i < 105; i++) insertOutcome({ ...s.row, position_id: `other_${i}`, strategy_version: 'different-version',
+      closed_at: BASE + 900 - i, linked_at: BASE + 901 });
+    let target = s.target;
+    for (let i = 0; i < 25; i++) target = source({ at: BASE + 2_000 + i * 100 }).target;
+    const query = await imported();
+    await agree(query, [s.target, target]);
   });
 });

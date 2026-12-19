@@ -7,7 +7,7 @@ import { freezeWorkerContext, workerContextHash } from '../market/workerContext.
 import { QUALITY_LIMITS } from '../market/quality.js';
 import { INTERVAL_MS, type Interval } from '../market/types.js';
 import { challengePanel } from './challenge.js';
-import { discountSupport, storedSupportDiscounts } from './supportDiscount.js';
+import { discountSupport, storedSupportDiscounts, type StoredSupportDiscounts } from './supportDiscount.js';
 import type { WorkerContext } from '../workers/types.js';
 import { uid, iso } from '../core/util.js';
 import { record } from '../core/latency.js';
@@ -100,6 +100,23 @@ export function aggregate(packets: EvidencePacket[], applicableDomains: Set<stri
 }
 
 export async function runConsensus(input: WorkerContext): Promise<ConsensusRecord> {
+  const { record: rec, packets } = await assembleConsensus(input);
+  rec.commit_receipt = commitConsensus(rec, packets);
+  return rec;
+}
+
+/** What consensus reads from or records to its store; the SQLite defaults are the incumbent behaviour. */
+export interface ConsensusStore {
+  supportDiscounts: StoredSupportDiscounts | null;
+  /** Best-effort worker telemetry flush. */
+  flushStats: () => void;
+}
+
+/**
+ * The consensus record and its signed packets, not yet committed. The caller commits them to its store
+ * (runConsensus: SQLite; qci/postgresCommittedEvidence.ts: PostgreSQL) and sets the receipt.
+ */
+export async function assembleConsensus(input: WorkerContext, store?: ConsensusStore): Promise<{ record: ConsensusRecord; packets: EvidencePacket[] }> {
   const t0 = performance.now();
   const ctx = freezeWorkerContext(input);
   const contextHash = workerContextHash(ctx);
@@ -134,7 +151,7 @@ export async function runConsensus(input: WorkerContext): Promise<ConsensusRecor
   }
   const applicable = new Set(DOMAINS.filter((d) => d !== 'onchain' || ctx.candidate.market === 'crypto-dex'));
   // Measured-unreliable SUPPORT is scored as ABSTAIN on a copy; vetoes, challenge and storage use the signed originals.
-  const { scored, discounted } = discountSupport(packets, storedSupportDiscounts());
+  const { scored, discounted } = discountSupport(packets, store ? store.supportDiscounts : storedSupportDiscounts());
   const agg = aggregate(scored, applicable);
   const challenge = challengePanel(ctx, packets);
   const responding = packets.filter((p) => p.stance !== 'ABSTAIN').length;
@@ -201,7 +218,7 @@ export async function runConsensus(input: WorkerContext): Promise<ConsensusRecor
   }
   if (discounted.length) reasons.push(`support discounted (measured below base win rate): ${discounted.map((d) => d.worker_id).join(', ')}`);
   const ms = performance.now() - t0; record('qci.consensus', ms);
-  flushWorkerStats();
+  (store?.flushStats ?? flushWorkerStats)();
   // Do not extend a packet's evidence lifetime merely by aggregating it in a new record.
   const expires = packets.reduce((earliest, p) => Math.min(earliest,
     p.expires_at ? Date.parse(p.expires_at) : Date.parse(p.analysis_timestamp) + QCI_POLICY.validityMs), created + QCI_POLICY.validityMs);
@@ -214,8 +231,7 @@ export async function runConsensus(input: WorkerContext): Promise<ConsensusRecor
     domains: agg.domains, dependency_groups: agg.groups, weighted_support: round3(agg.weightedSupport), weighted_opposition: round3(agg.weightedOpposition),
     vetoes, challenge, support_discounts: discounted, missing_inputs: missing, coordinator_version: COORDINATOR_VERSION, trace_id: ctx.candidate.traceId,
   };
-  rec.commit_receipt = commitConsensus(rec, packets);
-  return rec;
+  return { record: rec, packets };
 }
 export const isExpired = (r: ConsensusRecord, nowTs = Date.now()) => {
   const created = Date.parse(r.created_at), expires = Date.parse(r.expires_at);

@@ -32,7 +32,22 @@ const feature = copyFeatureSnapshot;
 type ProposalTickerObservation = { ticker: Readonly<TickerState> | null; quoteSampledAtMs: number };
 
 /** Explicit allowlist: no credentials, config, chats or unrestricted agent tool context. */
-function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: WorkerContext, proposal?: { ticker?: ProposalTickerObservation }) {
+/**
+ * What a snapshot reads from the store: the owner controls and the prior-outcome recall. The SQLite defaults are the
+ * incumbent reads; the PostgreSQL proposal writer (decision/postgresDecision.ts) supplies its own, read in its unit.
+ */
+export interface SnapshotStoreReads {
+  control: ReturnType<typeof getControl>;
+  recall: (input: Parameters<typeof recallPriorOutcomes>[0]) => ReturnType<typeof recallPriorOutcomes>;
+}
+
+export type { ProposalTickerObservation };
+
+/**
+ * Everything a snapshot reads from live market memory, read at once at `asOf` into plain values. A capture that must
+ * await store reads (the PostgreSQL proposal) takes this first, so no later market update can enter the snapshot.
+ */
+export function captureMarketView(instrumentId: string, interval: Interval, asOf: number, ctx?: WorkerContext, proposal?: { ticker?: ProposalTickerObservation }) {
   const d = market.deep.get(instrumentId);
   const observation = proposal?.ticker;
   const t = observation ? observation.ticker : market.tickers.get(instrumentId);
@@ -50,21 +65,45 @@ function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: W
     ? captureF02Evidence({ asOf, context: workerEvidence.context, contextHash: workerContextHash, instrumentId,
       point: signalEngine.chartEmaObservations(1)[0], inputAvailableThrough: signalEngine.chartEmaInputsAvailableThrough() }) : null;
   const capturedFingerprint = ctx ? fingerprint(ctx, asOf) : null;
+  const recallInput = ctx && capturedFingerprint ? { fingerprint: capturedFingerprint,
+    strategyId: ctx.candidate.strategyId, strategyVersion: ctx.candidate.strategyVersion, cutoffMs: asOf } : null;
+  return { asOf, instrumentId, interval, ctx, observation, ticker, strategyRegimePolicy, workerEvidence, workerContextHash,
+    f02Evidence, capturedFingerprint, recallInput,
+    regime: classifyRegime(d?.engines[interval].last ?? null).regime,
+    candles: Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, d?.engines[iv].candles.map(c => pick(c, 't o h l c v qv n tbv closeTime')) ?? []])),
+    features: Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, feature(ctx ? ctx.f[iv] : d?.engines[iv].last)])),
+    book: d?.book ? { ts: d.book.ts, bids: d.book.bids.slice(0, 100).map(l => structuredClone(l)), asks: d.book.asks.slice(0, 100).map(l => structuredClone(l)) } : null,
+    cross: Object.fromEntries(Object.entries(d?.cross ?? {}).map(([venue, q]) => [venue, pick(q, 'price bid ask ts venue')])),
+    quality: ctx?.quality ?? assessQuality(instrumentId, interval, asOf) };
+}
+export type MarketView = ReturnType<typeof captureMarketView>;
+
+/** The snapshot JSON from a market view taken at its `asOf` and the store reads (owner controls, prior-outcome recall). */
+export function snapshotFromView(view: MarketView, reads: SnapshotStoreReads): string {
+  return J(snapshotObject(view, reads));
+}
+
+function capture(instrumentId: string, interval: Interval, asOf: number, ctx?: WorkerContext, proposal?: { ticker?: ProposalTickerObservation },
+  reads: SnapshotStoreReads = { control: getControl(), recall: recallPriorOutcomes }) {
+  return snapshotObject(captureMarketView(instrumentId, interval, asOf, ctx, proposal), reads);
+}
+
+function snapshotObject(v: MarketView, reads: SnapshotStoreReads) {
+  const { asOf, ctx, observation, ticker, workerEvidence, workerContextHash, strategyRegimePolicy, f02Evidence } = v;
   // The scanner reaches this before QCI. Freeze what was actually available at
   // capture, once; decisions and owner reads reuse these same immutable bytes.
-  const recall = ctx && capturedFingerprint ? recallPriorOutcomes({ fingerprint: capturedFingerprint,
-    strategyId: ctx.candidate.strategyId, strategyVersion: ctx.candidate.strategyVersion, cutoffMs: asOf }) : null;
-  const workingMemory = observation && workerEvidence && workerContextHash && ctx?.candidate.instrumentId === instrumentId
+  const recall = v.recallInput ? reads.recall(v.recallInput) : null;
+  const workingMemory = observation && workerEvidence && workerContextHash && ctx?.candidate.instrumentId === v.instrumentId
     ? buildWorkingMemorySeed({ asOf, context: workerEvidence.context, contextHash: workerContextHash,
       capturedRecallHash: recall?.recallHash ?? null, ticker, quoteSampledAtMs: observation.quoteSampledAtMs }) : null;
   return {
-    schemaVersion: 'ditas.snapshot.v1', asOf, instrumentId, interval, regime: classifyRegime(d?.engines[interval].last ?? null).regime,
+    schemaVersion: 'ditas.snapshot.v1', asOf, instrumentId: v.instrumentId, interval: v.interval, regime: v.regime,
     ticker,
-    candles: Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, d?.engines[iv].candles.map(c => pick(c, 't o h l c v qv n tbv closeTime')) ?? []])),
-    features: Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, feature(ctx ? ctx.f[iv] : d?.engines[iv].last)])),
-    book: d?.book ? { ts: d.book.ts, bids: d.book.bids.slice(0, 100), asks: d.book.asks.slice(0, 100) } : null,
-    cross: Object.fromEntries(Object.entries(d?.cross ?? {}).map(([venue, q]) => [venue, pick(q, 'price bid ask ts venue')])), quality: ctx?.quality ?? assessQuality(instrumentId, interval, asOf),
-    control: getControl(), fingerprint: capturedFingerprint, recall,
+    candles: v.candles,
+    features: v.features,
+    book: v.book,
+    cross: v.cross, quality: v.quality,
+    control: reads.control, fingerprint: v.capturedFingerprint, recall,
     context: ctx ? { breadth: ctx.breadth ?? null, frameQuality: ctx.frameQuality ?? null, btc1h: feature(ctx.btc1h), btc4h: feature(ctx.btc4h), ticker: ctx.ticker ? pick(ctx.ticker, 'last changePct quoteVolume trades high low') : null, safety: ctx.safety, impact: ctx.impact, news: ctx.news, prints: ctx.prints, corrToBtc: ctx.corrToBtc, feeRate: ctx.feeRate, intendedNotional: ctx.intendedNotional, strategyStats: ctx.strategyStats } : null,
     ...(workerEvidence ? { workerContextEvidence: workerEvidence, workerContextHash } : {}),
     ...(workingMemory ? { workingMemory } : {}),

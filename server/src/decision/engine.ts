@@ -6,8 +6,8 @@ import { committedConsensus } from '../qci/committedEvidence.js';
 import { canonical } from '../core/signing.js';
 import { decisionEvidenceHash } from './commitment.js';
 import { scoreOpportunity, type OpportunityScore } from './scoring.js';
-import { evaluateRisk, type RiskDecision } from '../risk/gate.js';
-import { currentPolicy, DEFAULT_POLICY } from '../risk/policy.js';
+import { evaluateRisk, type RiskDecision, type RiskProposal } from '../risk/gate.js';
+import { currentPolicy, DEFAULT_POLICY, type RiskPolicy } from '../risk/policy.js';
 import { controlAuthority } from '../core/mode.js';
 import { recordOpportunity, verifyWorkerContextSnapshot } from '../ditas/memory.js';
 import { workerContextHash } from '../market/workerContext.js';
@@ -46,8 +46,54 @@ export interface DecisionReport {
   scanCheckpoint?: ScanDecisionCheckpoint;
 }
 
+/** One scan decision's inputs, as the scanner hands them over. */
+export interface DecisionArgs {
+  cand: Candidate; ctx: WorkerContext; qci: ConsensusRecord; stratStats: { trades: number; expectancyR: number } | null;
+  correlatedOpen: number; source?: DecisionReport['source']; scanCheckpoint?: ScanDecisionCheckpoint;
+}
+
+/**
+ * Everything the decision reads from its store, read once at `decisionAt`. Shared by the SQLite engine (decide) and the
+ * PostgreSQL port (decision/postgresDecision.ts), so both stores reach the same decision from the same facts.
+ */
+export interface DecisionFacts {
+  decisionAt: number;
+  /** The committed consensus proof, read only for an unexpired STRONG_CONSENSUS; otherwise null. */
+  proof: { consensus: ConsensusRecord; hash: string } | null;
+  /** The pre-QCI worker-context snapshot verifies against the record's context hash (read only when it can matter). */
+  snapshotVerified: boolean;
+  policy: RiskPolicy;
+  authority: { control: { mode: string }; unavailableMode: boolean };
+}
+
+/** Which reads a decision needs at `decisionAt`: the proof only for an unexpired strong consensus, the snapshot only with a proof. */
+export function decisionReadsNeeded(a: Pick<DecisionArgs, 'qci' | 'ctx'>, decisionAt: number) {
+  const proof = a.qci.state === 'STRONG_CONSENSUS' && !isExpired(a.qci, decisionAt);
+  return { proof, snapshot: (hasProof: boolean) => hasProof && a.qci.context_hash !== undefined &&
+    a.qci.context_hash === workerContextHash(a.ctx) && a.ctx.memorySnapshotId !== undefined };
+}
+
 export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord, stratStats: { trades: number; expectancyR: number } | null, correlatedOpen: number, source?: DecisionReport['source'], scanCheckpoint?: ScanDecisionCheckpoint): DecisionReport {
   const t0 = performance.now();
+  const args: DecisionArgs = { cand, ctx, qci, stratStats, correlatedOpen, source, scanCheckpoint };
+  const decisionAt = Date.now();
+  const needs = decisionReadsNeeded(args, decisionAt);
+  const proof = needs.proof ? committedConsensus(qci.consensus_id, decisionAt, qci.commit_receipt) : null;
+  const facts: DecisionFacts = { decisionAt, proof,
+    snapshotVerified: needs.snapshot(!!proof) && verifyWorkerContextSnapshot(ctx.memorySnapshotId!, cand.instrumentId, qci.context_hash!),
+    policy: currentPolicy()?.policy ?? DEFAULT_POLICY, authority: controlAuthority() };
+  const prepared = prepareDecision(args, facts);
+  const risk = prepared.proposal ? evaluateRisk(prepared.proposal) : null;
+  const report = completeDecision(args, prepared, risk);
+  record('decision.engine', performance.now() - t0);
+  persistDecision(report, cand, ctx, qci.consensus_id);
+  bus.publish('decision', { id: report.id, asset: report.asset, decision: report.decision, score: report.opportunity.score, strategy: cand.strategyId });
+  return report;
+}
+
+/** The decision up to the risk gate, from the facts alone. Pure: no store reads, no writes. */
+export function prepareDecision(args: DecisionArgs, facts: DecisionFacts) {
+  const { cand, ctx, qci, stratStats, correlatedOpen, scanCheckpoint } = args;
   const steps: PipelineStep[] = []; let n = 0;
   const step = (name: string, result: PipelineStep['result'], detail: string) => steps.push({ step: ++n, name, result, detail });
   const q = ctx.quality; const s = cand.signal;
@@ -59,15 +105,13 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   for (const [name, d] of [['Technical conditions', 'trend'], ['Order flow', 'flow'], ['Whale / large-print activity', 'flow'], ['News & source credibility', 'news']] as const) {
     const x = dom(d); step(name, x?.score == null ? 'SKIP' : x.score > 0 ? 'PASS' : 'WARN', x?.score == null ? 'no non-abstaining evidence' : `domain score ${x.score.toFixed(2)} (${x.support}↑ ${x.oppose}↓ ${x.abstain}○)`);
   }
-  const decisionAt = Date.now();
-  const expired = isExpired(qci, decisionAt);
+  const expired = isExpired(qci, facts.decisionAt);
   const { commit_receipt, ...summary } = qci;
-  const proof = qci.state === 'STRONG_CONSENSUS' && !expired ? committedConsensus(qci.consensus_id, decisionAt, commit_receipt) : null;
+  const proof = qci.state === 'STRONG_CONSENSUS' && !expired ? facts.proof : null;
   // New context-bound verdicts cannot authorize exposure without the actual
   // committed pre-QCI observation. Older checkpoint-free reports remain readable.
   const contextVerified = !!proof && (qci.context_hash !== undefined
-    ? qci.context_hash === workerContextHash(ctx) && ctx.memorySnapshotId !== undefined &&
-      verifyWorkerContextSnapshot(ctx.memorySnapshotId, cand.instrumentId, qci.context_hash)
+    ? qci.context_hash === workerContextHash(ctx) && ctx.memorySnapshotId !== undefined && facts.snapshotVerified
     : ctx.memorySnapshotId === undefined && scanCheckpoint === undefined);
   const evidenceValid = contextVerified && !!proof && canonical(proof.consensus) === canonical(summary) &&
     qci.candidate_id === cand.id && qci.instrument_id === cand.instrumentId && qci.event_id === cand.eventId &&
@@ -76,10 +120,10 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   step('QCI consensus record', evidenceValid ? 'PASS' : qci.state === 'VETOED' ? 'FAIL' : 'WARN', `${expired ? 'EXPIRED' : qci.state === 'STRONG_CONSENSUS' && !evidenceValid ? 'UNVERIFIED_COMMITTED_EVIDENCE' : qci.state}: ${qci.reason_codes.slice(0, 3).join('; ')}`);
   step('Strategy performance & regime suitability', stratStats && stratStats.trades >= 20 ? (stratStats.expectancyR > 0 ? 'PASS' : 'FAIL') : 'WARN', stratStats ? `OOS ${stratStats.trades} trades, ${stratStats.expectancyR.toFixed(3)}R expectancy; regime ${cand.regime}` : `no out-of-sample record; regime ${cand.regime}`);
   const opp = scoreOpportunity(qci, stratStats, correlatedOpen);
-  const pol = currentPolicy()?.policy ?? DEFAULT_POLICY;
+  const pol = facts.policy;
 
-  let decision: DecisionState; let risk: RiskDecision | null = null;
-  const authority = controlAuthority(), mode = authority.control.mode;
+  let decision: DecisionState | null = null; let proposal: RiskProposal | null = null;
+  const authority = facts.authority, mode = authority.control.mode;
   if (authority.unavailableMode) decision = 'REJECTED';
   else if (q.status === 'FAIL' || !ctx.ticker) decision = 'INSUFFICIENT_DATA';
   else if (!ctx.safety.eligibleForAutomation || qci.state === 'VETOED') decision = 'REJECTED';
@@ -91,10 +135,19 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
   // PAPER_TRADE decision. PR #117 also protects the lower-level mode authority;
   // this decision engine remains non-executing until a certified LIVE path exists.
   else if (mode !== 'PAPER' && mode !== 'APPROVAL') decision = 'REJECTED';
-  else {
-    risk = evaluateRisk({ instrumentId: cand.instrumentId, strategyId: cand.strategyId, strategyVersion: cand.strategyVersion, side: 'buy', entryPrice: s.entryRef, stopPrice: s.stop, idempotencyKey: `entry-${cand.id}`, traceId: cand.traceId });
-    decision = risk.decision === 'DENY' ? 'REJECTED' : risk.decision === 'NEEDS_REVIEW' ? 'APPROVED_FOR_USER_CONFIRMATION' : mode === 'APPROVAL' ? 'APPROVED_FOR_USER_CONFIRMATION' : 'PAPER_TRADE';
-  }
+  else proposal = { instrumentId: cand.instrumentId, strategyId: cand.strategyId, strategyVersion: cand.strategyVersion, side: 'buy', entryPrice: s.entryRef, stopPrice: s.stop, idempotencyKey: `entry-${cand.id}`, traceId: cand.traceId };
+  return { steps, n, expired, commit_receipt, proof, evidenceValid, opp, pol, mode, decision, proposal };
+}
+
+/** The finished report from a prepared decision and the risk gate's verdict (null when the gate was not reached). Pure. */
+export function completeDecision(args: DecisionArgs, prepared: ReturnType<typeof prepareDecision>, risk: RiskDecision | null): DecisionReport {
+  const { cand, ctx, qci, correlatedOpen, source, scanCheckpoint } = args;
+  const { steps, expired, commit_receipt, proof, evidenceValid, opp, pol, mode } = prepared;
+  let n = prepared.n;
+  const step = (name: string, result: PipelineStep['result'], detail: string) => steps.push({ step: ++n, name, result, detail });
+  const q = ctx.quality; const s = cand.signal;
+  if ((risk === null) !== (prepared.proposal === null)) throw new Error('risk verdict does not match the prepared decision');
+  const decision: DecisionState = prepared.decision ?? (risk!.decision === 'DENY' ? 'REJECTED' : risk!.decision === 'NEEDS_REVIEW' ? 'APPROVED_FOR_USER_CONFIRMATION' : mode === 'APPROVAL' ? 'APPROVED_FOR_USER_CONFIRMATION' : 'PAPER_TRADE');
   step('Expected fees / slippage / impact', risk?.evaluated.costR != null ? (Number(risk.evaluated.costR) <= pol.maxCostR ? 'PASS' : 'FAIL') : 'SKIP', risk ? `cost ${risk.evaluated.costR}R, spread ${risk.evaluated.spreadBps}bps, impact ${risk.evaluated.impactBps}bps` : 'computed by risk engine when eligible');
   step('Position size', risk?.sizing ? 'PASS' : 'SKIP', risk?.sizing ? `qty ${risk.sizing.qty} ($${risk.sizing.notional}), planned max loss $${risk.sizing.plannedMaxLoss}` : '—');
   step('Portfolio correlation & exposure', correlatedOpen > 0 ? 'WARN' : 'PASS', `${correlatedOpen} correlated open positions`);
@@ -137,9 +190,6 @@ export function decide(cand: Candidate, ctx: WorkerContext, qci: ConsensusRecord
     disclaimer: 'Opportunity score and consensus are evidence summaries, not probabilities of profit. Paper trading only.',
   };
   report.evidenceHash = decisionEvidenceHash(report);
-  record('decision.engine', performance.now() - t0);
-  persistDecision(report, cand, ctx, qci.consensus_id);
-  bus.publish('decision', { id: report.id, asset: report.asset, decision, score: opp.score, strategy: cand.strategyId });
   return report;
 }
 

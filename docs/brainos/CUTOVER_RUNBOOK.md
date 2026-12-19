@@ -35,7 +35,7 @@ one database to the other mid-flight.
 | 1 | G0: continuous host chosen and the protection lane measured on it | owner decision + soak notes | **Open** |
 | 2 | G1: shared PostgreSQL 16+ provisioned with backups and a least-privilege application role | provider console + restore test | **Open** |
 | 3 | G2 ports and paired tests green | `npm test`, `npm run test:pg16` on the exact commit | Done in code |
-| 4 | Scan lane writes its decision evidence to PostgreSQL | paired test | **NOT IMPLEMENTED** |
+| 4 | Scan lane writes its decision evidence to PostgreSQL | `scan-evidence-paired.test.ts`, recall parity in `ditas-recall.test.ts` | **PARTIAL**: proposal snapshot, consensus and decision are written to PostgreSQL (`decision/postgresDecision.ts`); the worker-context inputs (account equity, policy, strategy stats, correlation, scan ledger) are still built from SQLite by the scanner |
 | 5 | `storeAuthority` required on entry and approval requests | type + test | **NOT IMPLEMENTED** |
 | 6 | Composition root can select the PostgreSQL engine driver | config + startup test | **NOT IMPLEMENTED** |
 | 7 | `MIA_FINANCIAL_WRITER=postgres` accepted only with the checks above | `financialWriter` test | **NOT IMPLEMENTED** (refused) |
@@ -183,7 +183,7 @@ then, delete nothing.
 
 ## 9. Open work this runbook depends on
 
-- Scan lane writing decision evidence to PostgreSQL (go/no-go 4).
+- Scan-lane worker-context inputs read from PostgreSQL: account equity, policy, strategy stats, open-position correlation and the scan ledger (go/no-go 4; the evidence writes themselves are done).
 - Required `storeAuthority` on entry and approval requests (5).
 - Composition-root selection of the PostgreSQL engine and an authorized `MIA_FINANCIAL_WRITER=postgres` (6, 7).
 - A PostgreSQL → SQLite reverse export, or the owner's written acceptance of 7.2 step 4.

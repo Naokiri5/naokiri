@@ -10,7 +10,7 @@ import { sha256 } from '../core/util.js';
 import { PAPER_ACCOUNT } from '../portfolio/ledger.js';
 import { REGIMES } from '../regime/regime.js';
 import { compareFingerprints, type MarketFingerprint } from './fingerprint.js';
-import { memoryEventContentHash, readVerifiedWorkerContextSnapshot, type MemoryEventContent } from './memoryEvidence.js';
+import { memoryEventContentHash, verifiedWorkerContextFrom, type MemoryEventContent, type SnapshotRow } from './memoryEvidence.js';
 import { storedContentHash, TRADE_OUTCOME_SCHEMA } from './tradeOutcomes.js';
 
 const CANDIDATE_LIMIT = 100;
@@ -118,10 +118,55 @@ export function readCapturedRecall(raw: unknown, expected: {
   return sha256(canonical(payload)) === recallHash ? value : null;
 }
 
+/**
+ * The reads recall makes, one at a time and in order. The core (recallSteps) yields each read and receives its answer,
+ * so the SQLite reader answers synchronously and the PostgreSQL reader (ditas/postgresRecall.ts) asynchronously,
+ * from one implementation: the same exclusions, byte budgets and episode order on both stores.
+ */
+export type RecallRead =
+  | { read: 'candidates'; strategy: string; cutoffMs: number; limit: number }
+  | { read: 'outcomePayload'; positionId: string }
+  | { read: 'event'; id: string }
+  | { read: 'eventPayload'; id: string }
+  | { read: 'predecessorHash'; seq: number }
+  | { read: 'decisionMeta'; id: string }
+  | { read: 'report'; id: string }
+  | { read: 'position'; id: string }
+  | { read: 'snapshotMeta'; id: string }
+  | { read: 'snapshotRow'; id: string };
+export type RecallInput = { fingerprint: MarketFingerprint; strategyId: string; strategyVersion: string; cutoffMs: number };
+export type { OutcomeRow as RecallOutcomeRow, EventRow as RecallEventRow };
+
+/** The SQLite answer to one recall read (the incumbent queries). */
+function sqliteRecallRead(r: RecallRead): unknown {
+  switch (r.read) {
+    case 'candidates': return all<OutcomeRow>(`SELECT position_id,decision_id,strategy,strategy_version,instrument,decision_event_id,
+      opened_at,closed_at,linked_at,settlement,net_pnl,net_r,hash,length(CAST(payload AS BLOB)) bytes
+    FROM ditas_trade_outcomes INDEXED BY ditas_trade_outcomes_strategy WHERE strategy=? AND closed_at<=?
+    ORDER BY closed_at DESC,rowid DESC LIMIT ?`, r.strategy, r.cutoffMs, r.limit);
+    case 'outcomePayload': return get<{ payload: string }>('SELECT payload FROM ditas_trade_outcomes WHERE position_id=?', r.positionId)?.payload;
+    case 'event': return get<EventRow>(`SELECT seq,id,dedupe_key,created_at,kind,instrument,strategy,decision_id,snapshot_id,
+      parent_event_id,prev_hash,hash,length(CAST(payload AS BLOB)) bytes FROM ditas_events WHERE id=?`, r.id);
+    case 'eventPayload': return get<{ payload: string }>('SELECT payload FROM ditas_events WHERE id=?', r.id)?.payload;
+    case 'predecessorHash': return get<{ hash: string }>('SELECT hash FROM ditas_events WHERE seq=?', r.seq)?.hash;
+    case 'decisionMeta': return get('SELECT candidate_id,instrument,strategy,created_at,length(CAST(report AS BLOB)) bytes FROM decisions WHERE id=?', r.id);
+    case 'report': return get<{ report: string }>('SELECT report FROM decisions WHERE id=?', r.id)?.report;
+    case 'position': return get('SELECT account,status,instrument,strategy,direction,decision_id,opened_at,closed_at FROM positions WHERE id=?', r.id);
+    case 'snapshotMeta': return get('SELECT created_at,length(CAST(payload AS BLOB)) bytes FROM ditas_snapshots WHERE id=?', r.id);
+    case 'snapshotRow': return get<SnapshotRow>('SELECT instrument,payload,hash FROM ditas_snapshots WHERE id=?', r.id);
+  }
+}
+
 /** Trusted internal capture boundary. The cutoff is the new snapshot's clock, never an API query. */
-export function recallPriorOutcomes(input: {
-  fingerprint: MarketFingerprint; strategyId: string; strategyVersion: string; cutoffMs: number;
-}): PriorOutcomeRecall {
+export function recallPriorOutcomes(input: RecallInput): PriorOutcomeRecall {
+  const steps = recallSteps(input);
+  let next = steps.next();
+  while (!next.done) next = steps.next(sqliteRecallRead(next.value));
+  return next.value;
+}
+
+/** The recall core: yields each read, receives its answer. Pure apart from the reads. */
+export function* recallSteps(input: RecallInput): Generator<RecallRead, PriorOutcomeRecall, unknown> {
   const target = Fingerprint.parse(input.fingerprint);
   const scope = Scope.parse({ instrumentId: target.instrumentId, strategyId: input.strategyId,
     strategyVersion: input.strategyVersion, timeframe: target.timeframe, regime: target.regime });
@@ -152,10 +197,7 @@ export function recallPriorOutcomes(input: {
   // other cohort filters, so an empty exact cohort cannot scan the whole table.
   // This is a bounded recent-strategy window, not an exhaustive nearest search.
   // Metadata precedes every TEXT fetch; the extra metadata row signals truncation.
-  const rows = all<OutcomeRow>(`SELECT position_id,decision_id,strategy,strategy_version,instrument,decision_event_id,
-      opened_at,closed_at,linked_at,settlement,net_pnl,net_r,hash,length(CAST(payload AS BLOB)) bytes
-    FROM ditas_trade_outcomes INDEXED BY ditas_trade_outcomes_strategy WHERE strategy=? AND closed_at<=?
-    ORDER BY closed_at DESC,rowid DESC LIMIT ?`, scope.strategyId, input.cutoffMs, CANDIDATE_LIMIT + 1);
+  const rows = (yield { read: 'candidates', strategy: scope.strategyId, cutoffMs: input.cutoffMs, limit: CANDIDATE_LIMIT + 1 }) as OutcomeRow[];
   truncated = rows.length > CANDIDATE_LIMIT;
   let candidates = rows.slice(0, CANDIDATE_LIMIT);
   if (truncated && rows[CANDIDATE_LIMIT].closed_at === candidates[candidates.length - 1].closed_at) {
@@ -176,7 +218,7 @@ export function recallPriorOutcomes(input: {
     if (row.strategy_version !== scope.strategyVersion || row.instrument !== scope.instrumentId) { exclude('SOURCE_SCOPE_MISMATCH'); continue; }
     if (!validTime(row.linked_at) || row.linked_at > input.cutoffMs) { exclude('SOURCE_TIME_MISMATCH'); continue; }
     if (!budget(row.bytes, OUTCOME_BYTES)) continue;
-    const payload = get<{ payload: string }>('SELECT payload FROM ditas_trade_outcomes WHERE position_id=?', row.position_id)?.payload;
+    const payload = (yield { read: 'outcomePayload', positionId: row.position_id }) as string | undefined;
     if (payload === undefined || row.settlement !== 'VERIFIED' || storedContentHash({ ...row, payload }) !== row.hash ||
         !Number.isFinite(row.net_pnl) || (row.net_r !== null && !Number.isFinite(row.net_r))) { exclude('OUTCOME_UNVERIFIED'); continue; }
     const outcome = OutcomePayload.safeParse(parseJson(payload));
@@ -185,23 +227,21 @@ export function recallPriorOutcomes(input: {
     }
     const snapshot = outcome.data.snapshotId;
     if (seenSnapshots.has(snapshot)) { exclude('DUPLICATE_SNAPSHOT'); continue; }
-    const event = get<EventRow>(`SELECT seq,id,dedupe_key,created_at,kind,instrument,strategy,decision_id,snapshot_id,
-      parent_event_id,prev_hash,hash,length(CAST(payload AS BLOB)) bytes FROM ditas_events WHERE id=?`, row.decision_event_id);
+    const event = (yield { read: 'event', id: row.decision_event_id }) as EventRow | undefined;
     if (!event) { exclude('SOURCE_LINK_MISSING'); continue; }
     if (!budget(event.bytes, EVENT_BYTES)) continue;
-    const eventPayload = get<{ payload: string }>('SELECT payload FROM ditas_events WHERE id=?', event.id)?.payload;
-    const predecessor = event.seq > 1 ? get<{ hash: string }>('SELECT hash FROM ditas_events WHERE seq=?', event.seq - 1) : null;
+    const eventPayload = (yield { read: 'eventPayload', id: event.id }) as string | undefined;
+    const predecessorHash = event.seq > 1 ? (yield { read: 'predecessorHash', seq: event.seq - 1 }) as string | undefined : undefined;
     if (eventPayload === undefined || !Number.isSafeInteger(event.seq) || event.seq < 1 || event.kind !== 'DECISION' ||
         event.decision_id !== row.decision_id || event.snapshot_id !== snapshot || event.parent_event_id !== null ||
         event.instrument !== scope.instrumentId || event.strategy !== scope.strategyId ||
         memoryEventContentHash({ ...event, payload: eventPayload }) !== event.hash ||
-        event.prev_hash !== (event.seq === 1 ? 'GENESIS' : predecessor?.hash)) { exclude('EVENT_UNVERIFIED'); continue; }
+        event.prev_hash !== (event.seq === 1 ? 'GENESIS' : predecessorHash)) { exclude('EVENT_UNVERIFIED'); continue; }
     const original = EventPayload.safeParse(parseJson(eventPayload));
-    const decision = get<{ candidate_id: string; instrument: string; strategy: string; created_at: number; bytes: number }>(
-      'SELECT candidate_id,instrument,strategy,created_at,length(CAST(report AS BLOB)) bytes FROM decisions WHERE id=?', row.decision_id);
+    const decision = (yield { read: 'decisionMeta', id: row.decision_id }) as { candidate_id: string; instrument: string; strategy: string; created_at: number; bytes: number } | undefined;
     if (!original.success || !decision) { exclude('SOURCE_LINK_MISSING'); continue; }
     if (!budget(decision.bytes, EVENT_BYTES)) continue;
-    const reportText = get<{ report: string }>('SELECT report FROM decisions WHERE id=?', row.decision_id)?.report;
+    const reportText = (yield { read: 'report', id: row.decision_id }) as string | undefined;
     const decoded = reportText === undefined ? null : parseJson(reportText), report = Decision.safeParse(decoded);
     if (!report.success || !sameJson(decoded, original.data.report) || report.data.id !== row.decision_id ||
         report.data.candidateId !== decision.candidate_id || decision.instrument !== scope.instrumentId ||
@@ -211,17 +251,16 @@ export function recallPriorOutcomes(input: {
         (report.data.consensus.memorySnapshotId !== undefined && report.data.consensus.memorySnapshotId !== snapshot)) {
       exclude('DECISION_UNVERIFIED'); continue;
     }
-    const position = get<{ account: string; status: string; instrument: string; strategy: string; direction: string;
-      decision_id: string | null; opened_at: number; closed_at: number | null }>(
-      'SELECT account,status,instrument,strategy,direction,decision_id,opened_at,closed_at FROM positions WHERE id=?', row.position_id);
+    const position = (yield { read: 'position', id: row.position_id }) as { account: string; status: string; instrument: string; strategy: string; direction: string;
+      decision_id: string | null; opened_at: number; closed_at: number | null } | undefined;
     if (!position || position.account !== PAPER_ACCOUNT || position.status !== 'CLOSED' || position.direction !== 'LONG' ||
         position.instrument !== scope.instrumentId || position.strategy !== scope.strategyId || position.decision_id !== row.decision_id ||
         position.opened_at !== row.opened_at || position.closed_at !== row.closed_at) { exclude('SOURCE_LINK_MISSING'); continue; }
-    const metadata = get<{ created_at: number; bytes: number }>(
-      'SELECT created_at,length(CAST(payload AS BLOB)) bytes FROM ditas_snapshots WHERE id=?', snapshot);
+    const metadata = (yield { read: 'snapshotMeta', id: snapshot }) as { created_at: number; bytes: number } | undefined;
     if (!metadata) { exclude('SOURCE_LINK_MISSING'); continue; }
     if (!budget(metadata.bytes, SNAPSHOT_BYTES)) continue;
-    const source = readVerifiedWorkerContextSnapshot(snapshot, scope.instrumentId, report.data.consensus.contextHash);
+    const source = verifiedWorkerContextFrom((yield { read: 'snapshotRow', id: snapshot }) as SnapshotRow | undefined,
+      snapshot, scope.instrumentId, report.data.consensus.contextHash);
     const historical = Fingerprint.safeParse(source?.fingerprint), context = Context.safeParse(source?.context);
     if (!source || !historical.success || !context.success) { exclude('SNAPSHOT_UNVERIFIED'); continue; }
     const fp = historical.data, cand = context.data.candidate;

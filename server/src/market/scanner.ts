@@ -48,7 +48,7 @@ function rejectLog(symbol: string, stage: string, reason: string) {
   rejections.push({ at: Date.now(), symbol, stage, reason }); if (rejections.length > 500) rejections.splice(0, rejections.length - 500);
 }
 
-function buildCandidateContext(cand: Candidate) {
+export function buildCandidateContext(cand: Candidate) {
   const d = market.deep.get(cand.instrumentId)!;
   const observed = market.tickers.get(cand.instrumentId);
   const t = observed ? { ...observed } : null;

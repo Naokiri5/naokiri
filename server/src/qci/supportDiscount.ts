@@ -27,6 +27,11 @@ const isDiscount = (v: unknown): v is SupportDiscount => !!v && typeof v === 'ob
 export function storedSupportDiscounts(): StoredSupportDiscounts | null {
   let raw: unknown;
   try { raw = getSetting<unknown>(SUPPORT_DISCOUNT_KEY, null); } catch { return null; }
+  return supportDiscountsFrom(raw);
+}
+
+/** The stored discounts from an already-read setting value (any store); malformed values read as none. */
+export function supportDiscountsFrom(raw: unknown): StoredSupportDiscounts | null {
   if (!raw || typeof raw !== 'object') return null;
   const { computedAt, workers } = raw as StoredSupportDiscounts;
   return Number.isSafeInteger(computedAt) && Array.isArray(workers) && workers.every(isDiscount) ? { computedAt, workers } : null;
