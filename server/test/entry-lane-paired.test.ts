@@ -28,6 +28,11 @@ import { acceptPolicy, DEFAULT_POLICY } from '../src/risk/policy.js';
 import { queueForApproval, submitEntry } from '../src/exec/oms.js';
 import { PostgresEntryLane, type PostgresEntryLaneContext } from '../src/exec/postgresEntryLane.js';
 import type { DecisionReport } from '../src/decision/engine.js';
+import { decisionEvidenceHash } from '../src/decision/commitment.js';
+import { PostgresDecisionMemory } from '../src/decision/postgresDecisionMemory.js';
+import { commitPostgresConsensus } from '../src/qci/postgresCommittedEvidence.js';
+import type { ConsensusRecord } from '../src/qci/schemas.js';
+import type { Candidate } from '../src/workers/types.js';
 
 const key = Buffer.alloc(32, 71);
 const evidence = Buffer.alloc(32, 73);
@@ -168,7 +173,7 @@ describe('entry lane: PostgreSQL rehearsal and SQLite agree', () => {
     await mirrorEntryEvidence(query, report);
     expect(await lane().onDecision(report, ctx(at, { monitor: { lastMonitorAt: monitorAt, monitorFailing: true } })))
       .toEqual({ kind: 'IGNORED', reason: 'PROTECTION_MONITOR_NOT_CURRENT' });
-    expect(await lane().onDecision(report, ctx(at, { monitor: { lastMonitorAt: monitorAt - 1, monitorFailing: false } })))
+    expect(await lane().onDecision(report, ctx(at, { monitor: { lastMonitorAt: Number(laneCheckpoint('protection')!.started_at) - 1, monitorFailing: false } })))
       .toEqual({ kind: 'IGNORED', reason: 'PROTECTION_NOT_CURRENT' });
     expect(await pgCounts()).toEqual(before);
   });
@@ -196,5 +201,40 @@ describe('entry lane: PostgreSQL rehearsal and SQLite agree', () => {
     expect(retry.result.reason).toMatch(/^DUPLICATE: order .* already FILLED$/);
     expect(sqliteRetry.reason).toMatch(/^DUPLICATE: order .* already FILLED$/);
     expect(await query(`SELECT 1 FROM orders WHERE purpose='ENTRY'`)).toHaveLength(1);
+  });
+
+  it('a decision whose evidence was committed only on PostgreSQL (consensus, decision row, memory event) books', async () => {
+    await importSnapshot();
+    const now = Date.now(), cid = `cand_native_${Math.random().toString(36).slice(2)}`;
+    const expiresAt = new Date(now + 60_000).toISOString();
+    const record = { schema_version: '1.0', consensus_id: `qci_native_${cid}`, candidate_id: cid, event_id: 'evt-native',
+      instrument_id: instrument, strategy_id: 'trend_pullback', strategy_version: '1.0.0', trace_id: 'tr-native', state: 'STRONG_CONSENSUS',
+      reason_codes: ['NATIVE POSTGRES EVIDENCE'], created_at: new Date(now - 1_000).toISOString(), expires_at: expiresAt, analysis_ms: 1,
+      method: { id: 'domain-capped-weighted-v4', support_threshold: 0.5, max_opposition: 0.25, min_response_ratio: 0.6, calibration: 'NOT_CALIBRATED' },
+      workers: { eligible: 0, responding: 0, abstaining: 0, failed: 0, quarantined: 0, rejected_packets: 0 },
+      domains: [], dependency_groups: 0, weighted_support: 0.7, weighted_opposition: 0.1, vetoes: [], challenge: [], missing_inputs: [],
+      coordinator_version: 'native-test' } as ConsensusRecord;
+    const session = new PostgresRehearsalSession(query, schema);
+    const receipt = await commitPostgresConsensus(session, record, []);
+    const proof = JSON.parse(String((await query('SELECT record FROM consensus_records WHERE id=$1', [record.consensus_id]))[0].record));
+    const report = { createdAt: new Date(now - 1).toISOString(), id: `dec_${cid}`, candidateId: cid, traceId: 'tr-native', asset: 'ETHUSDT',
+      instrumentId: instrument, market: 'crypto', venue: 'binance', direction: 'LONG', strategy: { id: 'trend_pullback', version: '1.0.0' }, regime: 'TREND_UP',
+      entryRef: last, stopLoss: last * 0.97, takeProfit: [{ price: last * 1.045, fraction: 0.5, r: 1.5 }, { price: last * 1.09, fraction: 0.5, r: 3 }],
+      consensus: { id: record.consensus_id, state: 'STRONG_CONSENSUS', support: 0.7, opposition: 0.1, expiresAt, evidenceHash: proof.evidence_hash, commitReceipt: receipt },
+      decision: 'PAPER_TRADE', reason: 'native evidence', opportunity: { score: 70, version: 'v', factors: [], missing: [] } } as unknown as DecisionReport;
+    report.evidenceHash = decisionEvidenceHash(report);
+    const candidate = { id: cid, instrumentId: instrument, market: 'crypto', strategyId: 'trend_pullback', strategyVersion: '1.0.0' } as Candidate;
+    await new PostgresDecisionMemory(session).recordDecision({ report, candidate, consensusId: record.consensus_id,
+      snapshot: JSON.stringify({ instrument, note: 'native evidence snapshot' }) });
+    // SQLite holds none of this evidence: only PostgreSQL can authorize the entry.
+    expect(get('SELECT 1 FROM consensus_records WHERE id=?', record.consensus_id)).toBeUndefined();
+    // The same decision presented with any other receipt is not the committed evidence: refused, nothing written.
+    const before = await pgCounts();
+    const forged = { ...report, consensus: { ...report.consensus, commitReceipt: '0'.repeat(64) } } as DecisionReport;
+    expect(await lane().onDecision(forged, ctx(Date.now()))).toEqual({ kind: 'ENTRY', result: { ok: false, reason: 'QCI_COMMITTED_EVIDENCE_UNVERIFIED' } });
+    expect(await pgCounts()).toEqual(before);
+    const out = await lane().onDecision(report, ctx(Date.now()));
+    expect(out).toMatchObject({ kind: 'ENTRY', result: { ok: true } });
+    expect(await query(`SELECT status, decision_id FROM orders WHERE client_order_id=$1`, [`entry-${cid}`])).toEqual([{ status: 'FILLED', decision_id: report.id }]);
   });
 });

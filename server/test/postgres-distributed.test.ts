@@ -12,6 +12,8 @@ import { closeDb, getDb } from '../src/db/db.js';
 import { createBackup, stageBackupRestore } from '../src/ops/backup.js';
 import { importPostgresSnapshot, POSTGRES_REHEARSAL_MIGRATION_LOCK, type PgQuery } from '../src/ops/postgresMigration.js';
 import { postgresClock, POSTGRES_LOCK_TIMEOUT_MS, PostgresRehearsalSession } from '../src/ops/postgresRehearsalSession.js';
+import { commitPostgresConsensus, postgresCommittedConsensus } from '../src/qci/postgresCommittedEvidence.js';
+import type { ConsensusRecord } from '../src/qci/schemas.js';
 import { lockFinancialTables } from '../src/exec/postgresUnit.js';
 import { PostgresLeases } from '../src/ops/postgresLease.js';
 import { PostgresDurableSessions } from '../src/ops/postgresDurableSession.js';
@@ -1284,6 +1286,30 @@ describe.skipIf(!configured)('distributed PostgreSQL rehearsal (two independent 
     } finally { await a('ROLLBACK'); }
     // The connection is still usable for the next evaluation.
     expect((await readRiskPostgres(reader, proposal, Date.now(), { storage: storageStatus })).decision).toBe('DENY');
+  }, 30_000);
+  it('cancels a blocked consensus commit at its 250 ms budget, rolls it back and returns no receipt', async () => {
+    const committer = new PostgresRehearsalSession(b, schema);
+    const baseline = (await b('SHOW statement_timeout'))[0].statement_timeout;
+    const record = { schema_version: '1.0', consensus_id: `qci_blocked_${Date.now()}`, candidate_id: 'cand_blocked', event_id: 'evt-blocked',
+      instrument_id: 'binance:spot:ETHUSDT', strategy_id: 'trend_pullback', strategy_version: '1.0.0', trace_id: 'tr-blocked', state: 'STRONG_CONSENSUS',
+      reason_codes: ['BLOCKED'], created_at: new Date(Date.now() - 1_000).toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(), analysis_ms: 1,
+      method: { id: 'domain-capped-weighted-v4', support_threshold: 0.5, max_opposition: 0.25, min_response_ratio: 0.6, calibration: 'NOT_CALIBRATED' },
+      workers: { eligible: 0, responding: 0, abstaining: 0, failed: 0, quarantined: 0, rejected_packets: 0 }, domains: [], dependency_groups: 0,
+      weighted_support: 0.7, weighted_opposition: 0.1, vetoes: [], challenge: [], missing_inputs: [], coordinator_version: 'blocked-test' } as ConsensusRecord;
+    await a('BEGIN');
+    try {
+      await a(`LOCK TABLE "${schema}".consensus_records IN ACCESS EXCLUSIVE MODE`);
+      const started = Date.now();
+      await expect(commitPostgresConsensus(committer, record, [])).rejects.toThrow('QCI_EVIDENCE_NOT_DURABLY_COMMITTED');
+      // The statement timeout (250 ms), not the 5 s lock timeout, ended the wait.
+      expect(Date.now() - started).toBeLessThan(POSTGRES_LOCK_TIMEOUT_MS);
+    } finally { await a('ROLLBACK'); }
+    expect(await b(`SELECT 1 FROM "${schema}".consensus_records WHERE id=$1`, [record.consensus_id])).toHaveLength(0);
+    expect((await b('SHOW statement_timeout'))[0].statement_timeout).toBe(baseline);
+    // Unblocked, the same connection commits on time and the receipt verifies.
+    const receipt = await commitPostgresConsensus(committer, record, []);
+    expect(await postgresCommittedConsensus(async (sql, params) => b(sql.replace(/consensus_records/, `"${schema}".consensus_records`), params),
+      record.consensus_id, Date.now(), receipt)).not.toBeNull();
   }, 30_000);
   it('fails a write unit closed when it cannot take a lock within the lock timeout', async () => {
     const writer = new PostgresRehearsalSession(b, schema);

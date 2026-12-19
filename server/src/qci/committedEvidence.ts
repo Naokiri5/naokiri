@@ -5,9 +5,27 @@ import { get, getDb, inTransaction, J, run, tx } from '../db/db.js';
 import { record } from '../core/latency.js';
 import { CONSENSUS_VALIDITY_MS, type ConsensusRecord, type EvidencePacket } from './schemas.js';
 
-const COMMIT_BUDGET_MS = 250;
+export const QCI_COMMIT_BUDGET_MS = 250;
+const COMMIT_BUDGET_MS = QCI_COMMIT_BUDGET_MS;
 type StoredConsensus = ConsensusRecord & { packets: EvidencePacket[]; evidence_hash: string; receipt_hash: string };
 export type ConsensusRow = { id: string; candidate_id: string; instrument: string; state: string; created_at: number; expires_at: number; record: string };
+
+/** A fresh single-use commit receipt; only its digest is ever stored. */
+export const newCommitReceipt = () => randomBytes(32).toString('hex');
+
+/**
+ * The consensus_records row of a commit, in INSERT column order, shared by the SQLite commit and the PostgreSQL
+ * port so both stores hold the same bytes for the same receipt. Pure: the record hashes the whole immutable payload,
+ * including the original packets and the receipt digest, never the receipt itself.
+ */
+export function consensusCommitRow(consensus: ConsensusRecord, packets: EvidencePacket[], receipt: string) {
+  const { commit_receipt: _previousReceipt, ...summary } = consensus;
+  const receipt_hash = sha256(receipt);
+  const payload = { ...summary, packets, receipt_hash };
+  const evidence_hash = sha256(canonical(payload));
+  return [consensus.consensus_id, consensus.candidate_id, consensus.instrument_id, consensus.state,
+    Date.parse(consensus.created_at), Date.parse(consensus.expires_at), J({ ...payload, evidence_hash })] as const;
+}
 
 /** Persist evidence, not permission. Hash the entire immutable fresh payload, including
  * the original packets; expired compacted/legacy records remain readable but cannot authorize entry. */
@@ -19,17 +37,12 @@ export function commitConsensus(consensus: ConsensusRecord, packets: EvidencePac
   // Commit only the challenge digest. If a synchronous commit finishes late or
   // throws, the raw receipt is never returned and the forensic row is unusable
   // for entry, even if the write actually reached disk.
-  const { commit_receipt: _previousReceipt, ...summary } = consensus;
-  const receipt = randomBytes(32).toString('hex');
-  const receipt_hash = sha256(receipt);
-  const payload = { ...summary, packets, receipt_hash };
-  const evidence_hash = sha256(canonical(payload));
+  const receipt = newCommitReceipt();
+  const row = consensusCommitRow(consensus, packets, receipt);
   try {
     db.exec('PRAGMA busy_timeout=250');
     tx(() => {
-      run('INSERT INTO consensus_records(id,candidate_id,instrument,state,created_at,expires_at,record) VALUES (?,?,?,?,?,?,?)',
-        consensus.consensus_id, consensus.candidate_id, consensus.instrument_id, consensus.state,
-        Date.parse(consensus.created_at), Date.parse(consensus.expires_at), J({ ...payload, evidence_hash }));
+      run('INSERT INTO consensus_records(id,candidate_id,instrument,state,created_at,expires_at,record) VALUES (?,?,?,?,?,?,?)', ...row);
     });
     // Synchronous SQLite cannot interrupt fsync; never emit actionable evidence after a slow commit.
     if (performance.now() - start > COMMIT_BUDGET_MS) throw new Error('QCI_COMMIT_BUDGET_EXCEEDED');
