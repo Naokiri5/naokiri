@@ -183,7 +183,12 @@ export type PublicCandlesResponse = { asOf: number; candles: unknown };
 export const publicCandlesPath = (symbol: string, interval: string, limit = 300) =>
   `/api/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
 export const publicDexPath = (query?: string) => `/api/market/dex${query ? `?q=${encodeURIComponent(query)}` : ''}`;
-/** Fallback source: only requested while the primary API has failed (e.g. the locked runtime answers 503). */
+/**
+ * Whether an API error is the deployment's runtime lock (web/api/runtime-gate.mjs, 503 runtime_not_certified). Only then
+ * is the read-only public market feed used; a local or certified server answers its own errors.
+ */
+export const isRuntimeLocked = (error: string | null | undefined) => !!error && /has not been certified here/.test(error);
+/** Fallback source: only requested while the trading API is behind the runtime lock. */
 export const usePublicCandles = (symbol: string, interval: string, enabled: boolean) =>
   useApi<PublicCandlesResponse>(enabled ? publicCandlesPath(symbol, interval) : null, { every: 30_000, isolatePath: true });
 export const usePublicDex = (enabled: boolean) => useApi<PublicDexResponse>(enabled ? publicDexPath() : null, { every: 60_000 });

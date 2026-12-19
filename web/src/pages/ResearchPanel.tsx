@@ -1,7 +1,7 @@
 import { RESEARCH_TIMEFRAMES, useWorkspacePreferences, type ResearchTimeframe } from '../workspacePreferences';
 import { lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { fmt, PUBLIC_MARKET_LABEL, useApi, usePublicCandles } from '../api';
+import { fmt, isRuntimeLocked, PUBLIC_MARKET_LABEL, useApi, usePublicCandles } from '../api';
 import { Icon } from '../brand';
 import { chartIntervalMs, readMarketCandles, readMarketEma } from '../marketEma';
 import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample, type OrderFlowSkill } from '../orderFlowEvidence';
@@ -510,7 +510,7 @@ function DeepEvidenceWorkspace({ symbol, interval, positions, research, research
   const { data, loading, error } = useApi<InstrumentSnapshot>(`/api/instrument/${encodeURIComponent(symbol)}?interval=${interval}`,
     { topics: ['scan'], every: 30_000, isolatePath: true });
   // Read-only public candles keep the chart usable while the trading API is unavailable (locked runtime).
-  const pub = usePublicCandles(symbol, interval, !!error && !data);
+  const pub = usePublicCandles(symbol, interval, !data && isRuntimeLocked(error));
   const fallback = error && !data && pub.data ? { candles: pub.data.candles } as InstrumentSnapshot : null;
   const instrument = error ? undefined : data?.instrument?.id;
   const positionLevels = useMemo(() => instrument ? (paperPositions ?? [])

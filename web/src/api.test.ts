@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, publicCandlesPath, publicDexPath, uploadFile } from './api';
+import { api, ApiError, isRuntimeLocked, publicCandlesPath, publicDexPath, uploadFile } from './api';
 
 const fetchMock = vi.fn<typeof fetch>();
 const dispatchEvent = vi.fn();
@@ -85,6 +85,9 @@ describe('public market data paths', () => {
   it('encodes the symbol, interval and search query for the read-only fallback endpoints', () => {
     expect(publicCandlesPath('BTCUSDT', '1h')).toBe('/api/market/candles?symbol=BTCUSDT&interval=1h&limit=300');
     expect(publicCandlesPath('A&B', '4h', 50)).toBe('/api/market/candles?symbol=A%26B&interval=4h&limit=50');
+    expect(isRuntimeLocked('MIA is not available on this deployment yet: the trading backend has not been certified here.')).toBe(true);
+    expect(isRuntimeLocked('HTTP 404')).toBe(false);
+    expect(isRuntimeLocked(null)).toBe(false);
     expect(publicDexPath()).toBe('/api/market/dex');
     expect(publicDexPath('pump fun')).toBe('/api/market/dex?q=pump%20fun');
   });

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CandleChart } from '../components/CandleChart';
 import { hierarchy, pack } from 'd3-hierarchy';
-import { api, fmt, PUBLIC_MARKET_LABEL, useApi, usePublicCandles, usePublicDex } from '../api';
+import { api, fmt, isRuntimeLocked, PUBLIC_MARKET_LABEL, useApi, usePublicCandles, usePublicDex } from '../api';
 import { chartIntervalMs, latestClosedEma, readConfirmedPivots, readMarketCandles, readMarketEma, type MarketCandle, type MarketEma } from '../marketEma';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Modal, Page, Tabs, useSort } from '../ui';
 import { DecisionView, IndicatorGrid } from './Intel';
@@ -27,7 +27,7 @@ export function Terminal() {
   // The API answers 404 (unknown symbol) / 503 (data not loaded) with a reason; with nothing loaded yet, show it as the banner.
   const gone: string | null = data?.unavailable ? data.reason : !data && error ? error : null;
   // Read-only public candles keep the chart usable when the trading API is unavailable (locked runtime).
-  const pub = usePublicCandles(symbol, iv, !!gone);
+  const pub = usePublicCandles(symbol, iv, !data && isRuntimeLocked(error));
   const pubCandles = gone ? readMarketCandles(pub.data?.candles) : null;
   return <Page title={`Market Terminal · ${data?.instrument?.base ?? symbol}`} sub={data?.instrument ? `${data.instrument.symbol} · Binance spot (public market data) · cross-venue checks: ${Object.keys(data.cross ?? {}).join(', ') || 'none'}` : ''}
     right={<><Freshness at={t?.receivedAt} label="quote" /><Action className="primary" label="Run full analysis" disabled={!!gone} run={async () => setAna(await api('/api/analyze', { body: { symbol } }))} /></>}>
@@ -146,7 +146,7 @@ export function Bubbles() {
 }
 
 export function Whales() {
-  const w = useApi('/api/whales', { topics: ['whale'], every: 60_000 }); const d = useApi('/api/dex', { every: 120_000 }); const pubDex = usePublicDex(!!d.error && !d.data);
+  const w = useApi('/api/whales', { topics: ['whale'], every: 60_000 }); const d = useApi('/api/dex', { every: 120_000 }); const pubDex = usePublicDex(!d.data && isRuntimeLocked(d.error));
   const [tab, setTab] = useState('CEX large prints'); const [sel, setSel] = useState<any>(null);
   return <Page title="Whale & Launch Monitor" sub="Large exchange prints (public aggregated trades above a liquidity-scaled threshold) and newly profiled DEX tokens with heuristic safety screening. Wallet-level tracking, copy trading and Telegram launch sources require credentials (see Connections Hub).">
     <ErrorLine e={w.error || d.error} />

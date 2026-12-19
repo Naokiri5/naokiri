@@ -142,7 +142,7 @@
 }
 
 /* Entrance: one short fade and rise, small stagger. */
-@keyframes mia-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes mia-rise { from { transform: translateY(8px); } to { transform: none; } }
 @media (prefers-reduced-motion: no-preference) {
   .mia-reveal, .atelier-hero-copy > *, .atelier-highlights a, .shell main > *, .mia-wallet-card, .mia-access-art {
     animation: mia-rise var(--mia-dur-slow) var(--mia-ease) both;
