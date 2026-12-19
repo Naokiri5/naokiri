@@ -50,11 +50,17 @@ function readRecord(): { record: RuntimeIntegrityRecord | null; invalid: boolean
 }
 
 /** Stores a completed integrity result (from takeover or the background lane) under the engine write fence. */
-export function storeIntegrityResult(result: ReturnType<typeof takeoverIntegrity>, source: RuntimeIntegrityRecord['source'], nowTs = Date.now(), fence?: LeaseFence): RuntimeIntegrityRecord {
+/** The stored integrity record for a result, bound to the fence that took it. Pure; shared by both stores. */
+export function integrityRecordFrom(result: ReturnType<typeof takeoverIntegrity>, source: RuntimeIntegrityRecord['source'], nowTs: number, fence?: LeaseFence): RuntimeIntegrityRecord {
   const record: RuntimeIntegrityRecord = { checkedAt: nowTs, ok: result.ok, source,
     ...(fence ? { fence: { name: fence.name, holder: fence.holder, acquired_at: fence.acquired_at, epoch: fence.epoch } } : {}),
     failed: result.checks.filter((c) => !c.ok).map((c) => ({ name: c.name, detail: String(c.detail).slice(0, 300) })) };
   if (!record.ok && !record.failed.length) record.failed.push({ name: 'integrity', detail: 'check reported failure without a failed check' });
+  return record;
+}
+
+export function storeIntegrityResult(result: ReturnType<typeof takeoverIntegrity>, source: RuntimeIntegrityRecord['source'], nowTs = Date.now(), fence?: LeaseFence): RuntimeIntegrityRecord {
+  const record = integrityRecordFrom(result, source, nowTs, fence);
   tx(() => { assertWriteFence(fence); setSetting(RUNTIME_INTEGRITY_KEY, record); });
   return record;
 }
@@ -67,7 +73,11 @@ function matchesProof(record: RuntimeIntegrityRecord | null, fence: LeaseFence) 
 }
 
 export function runtimeIntegrityDue(nowTs = Date.now(), fence?: LeaseFence): boolean {
-  const { record } = readRecord();
+  return integrityDueFor(readRecord().record, nowTs, fence);
+}
+
+/** The due rule on a stored record (or none). Pure; shared by both stores. */
+export function integrityDueFor(record: RuntimeIntegrityRecord | null, nowTs: number, fence?: LeaseFence): boolean {
   if (!record || record.checkedAt > nowTs || (fence && !matchesProof(record, fence))) return true;
   return nowTs - record.checkedAt >= (record.ok ? RUNTIME_INTEGRITY_INTERVAL_MS : RUNTIME_INTEGRITY_RETRY_MS);
 }

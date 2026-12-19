@@ -7,7 +7,21 @@ import { protectPositions } from '../exec/oms.js';
 import { verifyMemory } from '../ditas/memory.js';
 import type { VerifyResult } from './backup.js';
 
-type IntegrityCheck = VerifyResult['checks'][number] & { entriesOnly?: true };
+export type IntegrityCheck = VerifyResult['checks'][number] & { entriesOnly?: true };
+export type TakeoverIntegrity = { ok: boolean; checks: IntegrityCheck[] };
+
+/** The fill-evidence verdict: a historical settled-price disagreement pauses entries only. Shared by both stores. */
+export function fillEvidenceCheck(discrepancies: number, protectionScopeDiscrepancies: () => number): [boolean, string, true?] {
+  if (discrepancies === 0) return [true, 'fills, orders and positions reconcile'];
+  const historicalOnly = protectionScopeDiscrepancies() === 0;
+  return [false, `${discrepancies} fill or position discrepancies${historicalOnly ? ' in settled fill prices' : ''}`, historicalOnly ? true : undefined];
+}
+
+/** The protective-stop verdict over positionProtectionFrom's result. Shared by both stores. */
+export function protectiveStopsCheck(positions: { positionId: string; issue?: string | null }[]): [boolean, string] {
+  const bad = positions.filter((p) => p.issue === 'no active protective stop' || p.issue === 'stop/qty mismatch');
+  return [bad.length === 0, bad.length ? `${bad.length} open position(s) without a matching active stop: ${bad.slice(0, 5).map((p) => p.positionId).join(', ')}` : 'every open position has a matching active stop'];
+}
 
 /**
  * Live-database checks run before this process takes over the engine (holdEngine in bot/bot.ts). Same check shape as
@@ -15,7 +29,7 @@ type IntegrityCheck = VerifyResult['checks'][number] & { entriesOnly?: true };
  * on independently settled exposure pauses entry without interrupting otherwise verified position protection.
  * Protective stops are checked as records. Executable prices and books belong to the position monitor.
  */
-export function takeoverIntegrity(): { ok: boolean; checks: IntegrityCheck[] } {
+export function takeoverIntegrity(): TakeoverIntegrity {
   return readSnapshot(() => {
     const checks: IntegrityCheck[] = [];
     const add = (name: string, fn: () => [boolean, string, true?]) => {
@@ -37,16 +51,8 @@ export function takeoverIntegrity(): { ok: boolean; checks: IntegrityCheck[] } {
     add('audit chain', () => { const a = verifyAuditChain(); return [a.ok, a.ok ? `${a.entries} entries` : `broken at entry ${a.brokenAt}`]; });
     add('decision memory chain', () => { const d = verifyMemory(); return [d.ok, d.ok ? `${d.entries} events` : `broken at ${d.brokenAt}`]; });
     add('ledger reconcile', () => { const r = reconcile(); return [r.ok, r.detail]; });
-    add('paper fill evidence', () => {
-      const discrepancies = fillEvidenceMismatches();
-      if (discrepancies === 0) return [true, 'fills, orders and positions reconcile'];
-      const historicalOnly = fillEvidenceMismatches(PAPER_ACCOUNT, 'protection') === 0;
-      return [false, `${discrepancies} fill or position discrepancies${historicalOnly ? ' in settled fill prices' : ''}`, historicalOnly ? true : undefined];
-    });
-    add('protective stops', () => {
-      const bad = protectPositions().positions.filter((p) => p.issue === 'no active protective stop' || p.issue === 'stop/qty mismatch');
-      return [bad.length === 0, bad.length ? `${bad.length} open position(s) without a matching active stop: ${bad.slice(0, 5).map((p) => p.positionId).join(', ')}` : 'every open position has a matching active stop'];
-    });
+    add('paper fill evidence', () => fillEvidenceCheck(fillEvidenceMismatches(), () => fillEvidenceMismatches(PAPER_ACCOUNT, 'protection')));
+    add('protective stops', () => protectiveStopsCheck(protectPositions().positions));
     return { ok: checks.every((c) => c.ok), checks };
   });
 }
