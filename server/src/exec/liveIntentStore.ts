@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { all, get, run, tx, J } from '../db/db.js';
 import type { ExecutionIntent } from './demoLiveParity.js';
 
@@ -227,6 +228,14 @@ export function recordBinanceLiveVenueState(
     );
     if (Number(result.changes) !== 1) throw new Error('LIVE_INTENT_STATE_CHANGED');
   });
+}
+
+/** One local snapshot for a trusted account. Never open a DB or decode intent payloads here. */
+export function countBinanceIntentStates(db: DatabaseSync, accountId: string) {
+  assertText(accountId, 'account_id', 200);
+  return db.prepare(`SELECT status, COUNT(*) AS n FROM live_order_intents
+    WHERE environment='LIVE' AND venue='binance' AND account_id=?
+    GROUP BY status`).all(accountId);
 }
 
 /** Includes every nonterminal reservation so startup recovery can inspect it without resubmitting. */

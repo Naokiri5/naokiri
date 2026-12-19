@@ -1,7 +1,8 @@
 import { seedInstrument, seedBacktestFixture } from './helpers.js';
-import { describe, it, expect, beforeAll } from 'vitest';
-import { all, closeDb, openDb } from '../src/db/db.js';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { all, closeDb, openDb, getDb } from '../src/db/db.js';
 import { buildApp } from '../src/index.js';
+import { createSession, logout } from '../src/api/auth.js';
 import { DEFAULT_POLICY } from '../src/risk/policy.js';
 import { commandMode, JOE_TOOL_NAMES } from '../src/joe/joe.js';
 import { getControl, updateControl } from '../src/core/mode.js';
@@ -65,9 +66,57 @@ describe('HTTP API (auth, permissions, release gate)', () => {
     expect(body.demo).toMatchObject({ environment: 'DEMO', mode: 'PAPER', account: 'paper-bot', simulationOnly: true });
     expect(body.live).toMatchObject({ environment: 'LIVE', mode: 'BOUNDED_LIVE', account: null, canPlaceRealOrders: false });
     expect(body.live.unmetGates).toContain('G07');
+    expect(body.live.unmetGates).toContain('G12');
+    expect(body.live.recovery).toEqual({
+      status: 'UNAVAILABLE', canSubmit: false, financialReconciliationVerified: false,
+    });
     expect(body.releaseSummary).toMatch(/live execution LOCKED/);
   });
-  it('risk-increasing actions require step-up; risk-reducing ones do not', async () => {
+  it('does not use a session or request fields as Binance account authority', async () => {
+    const token = createSession('127.0.0.1', 'passphrase');
+
+    try {
+      const prepare = vi.spyOn(getDb(), 'prepare');
+
+      try {
+        const r = await app.inject({
+          method: 'GET',
+          url: '/api/trading/parity?accountId=account-a',
+          headers: {
+            cookie: `mia_session=${token}`,
+            'x-account-id': 'account-b',
+          },
+        });
+
+        expect(r.statusCode).toBe(200);
+        expect(r.headers['cache-control']).toBe('no-store');
+
+        const body = r.json();
+
+        expect(body.readOnly).toBe(true);
+        expect(body.live.account).toBeNull();
+        expect(body.live.canPlaceRealOrders).toBe(false);
+        expect(body.live.releaseEligible).toBe(false);
+        expect(body.live.unmetGates).toContain('G07');
+        expect(body.live.unmetGates).toContain('G12');
+
+        expect(body.live.recovery).toEqual({
+          status: 'UNAVAILABLE',
+          canSubmit: false,
+          financialReconciliationVerified: false,
+        });
+
+        expect(
+          prepare.mock.calls.some(([sql]) => /live_order_intents/i.test(sql)),
+        ).toBe(false);
+      } finally {
+        prepare.mockRestore();
+      }
+    } finally {
+      logout(token);
+    }
+  });
+    it('risk-increasing actions require step-up; risk-reducing ones do not', async () => {
     const password = 'correct horse battery'; const id = STRATEGIES[0].id; const worker = WORKERS[0].id;
     const statusUrl = `/api/lab/strategy/${id}/status`; const releaseUrl = `/api/workers/${worker}/release`;
     const post = (url: string, payload?: object) => app.inject({ method: 'POST', url, headers: H(), payload });

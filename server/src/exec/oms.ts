@@ -15,6 +15,8 @@ import { record } from '../core/latency.js';
 import type { DecisionReport } from '../decision/engine.js';
 import { reportUnprotected, markRecovered, sweepClosedPositions } from './incidents.js';
 import { crashpoint } from './crashpoint.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { countBinanceIntentStates } from './liveIntentStore.js';
 
 /**
  * Paper OMS (Part 26 / 32.6). Fills are simulated by walking the LIVE Binance order book
@@ -24,6 +26,32 @@ export const VENUE = 'binance-paper';
 const feeRate = () => (currentPolicy()?.policy ?? DEFAULT_POLICY).feeRate;
 
 export class OmsError extends Error {}
+
+/** Internal, pre-authorized scope only. Absence of rows is never clearance to trade. */
+export function inspectBinanceRecovery(scope: { db: DatabaseSync; accountId: string } | null) {
+  const locked = { canSubmit: false, financialReconciliationVerified: false } as const;
+  const unavailable = { status: 'UNAVAILABLE', ...locked } as const;
+  if (!scope || scope.accountId === PAPER_ACCOUNT) return unavailable;
+  try {
+    const counts = { reserved: 0, uncertain: 0, open: 0, terminalUnverified: 0 };
+    const rows = countBinanceIntentStates(scope.db, scope.accountId);
+    for (const { status, n } of rows) {
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= 0) return unavailable;
+      switch (status) {
+        case 'RESERVED': counts.reserved += n; break;
+        case 'SUBMITTING': case 'UNKNOWN': counts.uncertain += n; break;
+        case 'ACKNOWLEDGED': case 'PARTIALLY_FILLED': counts.open += n; break;
+        case 'FILLED': case 'REJECTED': case 'CANCELED': case 'EXPIRED': case 'EXPIRED_IN_MATCH':
+          counts.terminalUnverified += n; break;
+        default: return unavailable;
+      }
+    }
+    if (!Object.values(counts).every(Number.isSafeInteger)) return unavailable;
+    return { status: rows.length ? 'REVIEW_REQUIRED' : 'EMPTY', ...counts, ...locked } as const;
+  } catch {
+    return unavailable;
+  }
+}
 
 function insertOrder(o: { clientOrderId: string; instrument: string; side: 'BUY' | 'SELL'; type: string; qty: number; limit?: number | null; stop?: number | null; status: string; purpose: string; positionId?: string | null; decisionId?: string | null; reject?: string | null; at?: number }) {
   const id = uid('ord'); const t = o.at ?? Date.now(); // `at`: same timestamp as the fill/ledger rows written with it

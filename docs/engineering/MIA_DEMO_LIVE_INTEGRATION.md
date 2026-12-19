@@ -74,6 +74,37 @@ Before any execution wiring, implement and independently review authenticated Bi
 
 The review branch adds `server/src/exec/binanceSpot.ts` for strict parsing of Binance `PRICE_FILTER`, `LOT_SIZE`, `MARKET_LOT_SIZE`, `MIN_NOTIONAL` and `NOTIONAL` data, plus exact decimal quantity-step and reference-notional checks. Existing `exchangeInfo()` keeps its prior paper market-catalog contract; `exchangeInfoForSpotPreflight()` isolates strict metadata and reports rejected symbols individually so one unsupported filter cannot discard valid symbols. Disabled zero-valued PRICE_FILTER components are retained. The MARKET_LOT_SIZE parser accepts a zero minimum quantity but requires positive maximum and step values because those filters have no documented disable-by-zero rule. A successful local check is provisional and still requires authoritative venue validation.
 
-`BinanceSpotTradeSigner` is a trade-scoped **interface only** for one LIVE Spot market-order request. No signer, secret/key support, signature generation, private endpoint, order transport or runtime instance exists. Migration v6 and `server/src/exec/liveIntentStore.ts` add a LIVE-only, account-scoped reservation record with a stable client order ID, mismatched-intent collision rejection, UNKNOWN/SUBMITTING recovery states, Binance canceled/expired states, and idempotent repeats of identical terminal state/order-ID reports. Conflicting venue order IDs and terminal rewrites fail closed. The store is intentionally not wired to `routeEntry`, the paper OMS or any venue.
+`BinanceSpotTradeSigner` is a trade-scoped **interface only** for one LIVE Spot market-order request. No signer, secret/key support, signature generation, private endpoint, order transport or runtime instance exists. Migration v6 and `server/src/exec/liveIntentStore.ts` add a LIVE-only, account-scoped reservation record with a stable client order ID, mismatched-intent collision rejection, UNKNOWN/SUBMITTING recovery states, Binance canceled/expired states, and idempotent repeats of identical terminal state/order-ID reports. Conflicting venue order IDs and terminal rewrites fail closed. The store is intentionally not wired to `routeEntry`, paper execution or any venue.
 
-The new tests use synthetic metadata and the local SQLite store only. They were added but not run. The store does not reconcile with Binance, persist normalized fills/commissions, update positions or ledger entries, or prove crash recovery across a real submission. G07 and G12 therefore remain blocked, LIVE remains locked, and no readiness claim is made.
+The foundation tests use synthetic metadata and local SQLite. G07 and G12 remain blocked.
+
+## Read-only Binance recovery inspection
+
+`GET /api/trading/parity` requires a session. `validSession()` checks expiry without binding the
+owner to any Binance account. The route passes null to `oms.inspectBinanceRecovery` and always
+returns `live.recovery.status = "UNAVAILABLE"` without a journal query or counts. Request fields
+cannot supply scope. No account discovery, cross-account totals or authorization changes.
+
+Internal callers must already have authority for one exact LIVE account and an open database.
+Only offline fixtures supply that scope today. One grouped SELECT reads all local statuses.
+Missing scope, the paper account, unknown statuses and read failures yield UNAVAILABLE without
+counts. Every result includes `canSubmit: false` and `financialReconciliationVerified: false`.
+EMPTY means zero matching local rows. It never grants clearance or establishes settlement.
+Every nonempty snapshot requires review.
+
+| Local status | Bucket | Required interpretation |
+| --- | --- | --- |
+| RESERVED | reserved | Keep the original reservation and client ID. Never dispatch on restart. |
+| SUBMITTING, UNKNOWN | uncertain | Acceptance is unknown. Never retry or infer rejection. |
+| ACKNOWLEDGED, PARTIALLY_FILLED | open | Exposure and protection need independent verification. |
+| FILLED, REJECTED, CANCELED, EXPIRED, EXPIRED_IN_MATCH | terminalUnverified | Terminal order state does not prove settlement or zero exposure. |
+
+Inspection never advances state, submits, repairs or authorizes. It runs outside paper entry,
+monitoring, lease takeover and release gates. Repeated reads after restart reclassify persisted
+rows without changing them. This snapshot cannot validate payloads or establish venue truth.
+
+Future reconciliation must match account, symbol, original client ID and any known venue ID.
+Conflicts or missing evidence stay unresolved. Deduplicate overlapping stream and trade records
+by account, symbol and trade ID. Verify quantities, fees by asset, balances, protection and
+atomic ledger effects before separately recording settlement. See Binance [order queries](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#query-order-user_data)
+and [execution reports](https://github.com/binance/binance-spot-api-docs/blob/master/user-data-stream.md#order-update).
