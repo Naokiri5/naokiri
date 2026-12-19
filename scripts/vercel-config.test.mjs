@@ -27,9 +27,9 @@ test('no repository-root config that the web-rooted project would silently ignor
   assert.throws(() => readdirSync(new URL('api/', root)), /ENOENT/);
 });
 
-test('only the wallet gateway, the research functions and the inert gate are deployable API functions', () => {
+test('only the wallet gateway, the research and public market-data functions and the inert gate are deployable API functions', () => {
   const files = readdirSync(new URL('web/api/', root), { withFileTypes: true });
-  assert.deepEqual(files.map(file => file.name).sort(), ['auth-gateway.ts', 'research-latest.ts', 'research-tick.ts', 'runtime-gate.mjs']);
+  assert.deepEqual(files.map(file => file.name).sort(), ['auth-gateway.ts', 'market-candles.ts', 'market-dex.ts', 'research-latest.ts', 'research-tick.ts', 'runtime-gate.mjs']);
   assert.ok(files.every(file => file.isFile()));
 });
 
@@ -39,10 +39,11 @@ test('ignored builds use only the verified documentation-only preview helper', (
   assert.match(config.ignoreCommand, /exit 1/);
 });
 
-test('only the eight exact identity routes and two research routes precede the API fallback', () => {
+test('only the eight exact identity routes, two research routes and two public market-data routes precede the API fallback', () => {
   const identity = config.rewrites.slice(0, 8);
   const research = config.rewrites.slice(8, 10);
-  const [api, spa, ...rest] = config.rewrites.slice(10);
+  const market = config.rewrites.slice(10, 12);
+  const [api, spa, ...rest] = config.rewrites.slice(12);
   assert.deepEqual(identity,
     ['/api/auth/state', '/api/auth/privy/config', '/api/auth/privy/login', '/api/auth/logout', '/api/auth/health',
       '/api/auth/sessions/revoke-others', '/api/auth/mfa/enroll', '/api/auth/mfa/verify']
@@ -51,6 +52,11 @@ test('only the eight exact identity routes and two research routes precede the A
   assert.deepEqual(research, [
     { source: '/api/research/latest', destination: '/api/research-latest' },
     { source: '/api/research-tick', destination: '/api/research-tick' },
+  ]);
+  // Read-only public market data (owner session enforced in the function); each keeps its dashboard URL.
+  assert.deepEqual(market, [
+    { source: '/api/market/candles', destination: '/api/market-candles' },
+    { source: '/api/market/dex', destination: '/api/market-dex' },
   ]);
   assert.deepEqual(api, { source: '/api/:path*', destination: '/api/runtime-gate' });
   assert.equal(spa.destination, '/index.html');
@@ -61,9 +67,9 @@ test('only the eight exact identity routes and two research routes precede the A
   // `/api` alone is safe only because the API rewrite is first and `:path*` accepts zero segments (queries are ignored).
   const apiPattern = /^\/api(?:\/.*)?$/;
   for (const path of ['/api', '/api/', '/api/a/b']) assert.ok(apiPattern.test(path), path);
-  assert.equal(config.rewrites.indexOf(api), 10);
+  assert.equal(config.rewrites.indexOf(api), 12);
   // Every other API path, including look-alikes, still lands on the runtime gate.
-  const exact = new Set(config.rewrites.slice(0, 10).map(({ source }) => source));
+  const exact = new Set(config.rewrites.slice(0, 12).map(({ source }) => source));
   for (const path of ['/api/research', '/api/research/other', '/api/research-tick/x', '/api/stream']) assert.ok(!exact.has(path), path);
   const apiHeaders = config.headers.find((entry) => entry.source === '/api/(.*)').headers;
   assert.ok(apiHeaders.some(({ key, value }) => key === 'Cache-Control' && /no-store/.test(value)));

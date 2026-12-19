@@ -1,7 +1,7 @@
 import { RESEARCH_TIMEFRAMES, useWorkspacePreferences, type ResearchTimeframe } from '../workspacePreferences';
 import { lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { fmt, useApi } from '../api';
+import { fmt, PUBLIC_MARKET_LABEL, useApi, usePublicCandles } from '../api';
 import { Icon } from '../brand';
 import { chartIntervalMs, readMarketCandles, readMarketEma } from '../marketEma';
 import { formatFlowFixed, orderFlowRemainingMs, type OrderFlowSample, type OrderFlowSkill } from '../orderFlowEvidence';
@@ -376,6 +376,7 @@ function MarketWindow({ data, loading, symbol, interval, positionLevels }: {
     </div>
     {!!positionLevels.length && <div className="hint">Dashed levels show recorded paper entries, stops and pending targets.</div>}
     <div className="hint">The most recent candle may still be forming.</div>
+    {!data?.instrument && <div className="hint">{PUBLIC_MARKET_LABEL} · Binance spot candles; analysis unavailable.</div>}
   </>;
 }
 
@@ -508,6 +509,9 @@ function DeepEvidenceWorkspace({ symbol, interval, positions, research, research
 }) {
   const { data, loading, error } = useApi<InstrumentSnapshot>(`/api/instrument/${encodeURIComponent(symbol)}?interval=${interval}`,
     { topics: ['scan'], every: 30_000, isolatePath: true });
+  // Read-only public candles keep the chart usable while the trading API is unavailable (locked runtime).
+  const pub = usePublicCandles(symbol, interval, !!error && !data);
+  const fallback = error && !data && pub.data ? { candles: pub.data.candles } as InstrumentSnapshot : null;
   const instrument = error ? undefined : data?.instrument?.id;
   const positionLevels = useMemo(() => instrument ? (paperPositions ?? [])
     .filter((position) => position.instrument === instrument)
@@ -521,7 +525,7 @@ function DeepEvidenceWorkspace({ symbol, interval, positions, research, research
     <Card title="DEEP spot chart" className="mia-market-chart" right={timeframePicker}>
       {marketPicker}
       <ErrorLine e={error} />
-      <MarketWindow data={error ? null : data} loading={loading} symbol={symbol} interval={interval} positionLevels={positionLevels} />
+      <MarketWindow data={error ? fallback : data} loading={loading} symbol={symbol} interval={interval} positionLevels={positionLevels} />
       <Link className="mia-panel-link" to={`/terminal/${encodeURIComponent(symbol)}`}>Market Terminal <Icon name="arrow" size={15} /></Link>
     </Card>
     {positions}

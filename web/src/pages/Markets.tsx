@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CandleChart } from '../components/CandleChart';
 import { hierarchy, pack } from 'd3-hierarchy';
-import { api, fmt, useApi } from '../api';
+import { api, fmt, PUBLIC_MARKET_LABEL, useApi, usePublicCandles, usePublicDex } from '../api';
 import { chartIntervalMs, latestClosedEma, readConfirmedPivots, readMarketCandles, readMarketEma, type MarketCandle, type MarketEma } from '../marketEma';
 import { Action, Badge, Card, Chg, Empty, ErrorLine, Freshness, Modal, Page, Tabs, useSort } from '../ui';
 import { DecisionView, IndicatorGrid } from './Intel';
@@ -26,10 +26,19 @@ export function Terminal() {
   const chartLoading = !data && !error && (loading || requestedAt === null);
   // The API answers 404 (unknown symbol) / 503 (data not loaded) with a reason; with nothing loaded yet, show it as the banner.
   const gone: string | null = data?.unavailable ? data.reason : !data && error ? error : null;
+  // Read-only public candles keep the chart usable when the trading API is unavailable (locked runtime).
+  const pub = usePublicCandles(symbol, iv, !!gone);
+  const pubCandles = gone ? readMarketCandles(pub.data?.candles) : null;
   return <Page title={`Market Terminal · ${data?.instrument?.base ?? symbol}`} sub={data?.instrument ? `${data.instrument.symbol} · Binance spot (public market data) · cross-venue checks: ${Object.keys(data.cross ?? {}).join(', ') || 'none'}` : ''}
     right={<><Freshness at={t?.receivedAt} label="quote" /><Action className="primary" label="Run full analysis" disabled={!!gone} run={async () => setAna(await api('/api/analyze', { body: { symbol } }))} /></>}>
     <ErrorLine e={gone ? null : error} />
-    {gone ? <div className="banner info">No data for {symbol}: {gone}</div> :
+    {gone ? <>
+      <div className="banner info">No data for {symbol}: {gone}</div>
+      {!!pubCandles?.length && <Card title={`${symbol} · ${PUBLIC_MARKET_LABEL}`} right={<div className="row" role="group" aria-label="Chart timeframe">{RESEARCH_TIMEFRAMES.map((x) => <button type="button" key={x} aria-pressed={x === iv} className={`sm ${x === iv ? 'primary' : ''}`} onClick={() => setIv(x)}>{x}</button>)}</div>}>
+        <CandleChart candles={pubCandles} ema={null} />
+        <div className="hint" style={{ marginTop: 6 }}>Binance spot public candles, read only. No analysis, trading or paper authority.</div>
+      </Card>}
+    </> :
     <div className="grid terminal-layout">
       <div className="col" style={{ gap: 14 }}>
         <Card title={<span className="row"><span className="mono" style={{ fontSize: 18 }}>{fmt.px(t?.last)}</span><Chg v={t?.changePct} /><span className="hint">H {fmt.px(t?.high)} · L {fmt.px(t?.low)} · Vol {fmt.big(t?.quoteVolume)}</span></span>}
@@ -137,7 +146,7 @@ export function Bubbles() {
 }
 
 export function Whales() {
-  const w = useApi('/api/whales', { topics: ['whale'], every: 60_000 }); const d = useApi('/api/dex', { every: 120_000 });
+  const w = useApi('/api/whales', { topics: ['whale'], every: 60_000 }); const d = useApi('/api/dex', { every: 120_000 }); const pubDex = usePublicDex(!!d.error && !d.data);
   const [tab, setTab] = useState('CEX large prints'); const [sel, setSel] = useState<any>(null);
   return <Page title="Whale & Launch Monitor" sub="Large exchange prints (public aggregated trades above a liquidity-scaled threshold) and newly profiled DEX tokens with heuristic safety screening. Wallet-level tracking, copy trading and Telegram launch sources require credentials (see Connections Hub).">
     <ErrorLine e={w.error || d.error} />
@@ -147,6 +156,8 @@ export function Whales() {
       <Card title="Thresholds" flush><table><tbody>{(w.data?.thresholds ?? []).map((t: any) => <tr key={t.symbol}><td>{t.symbol}</td><td className="num">{fmt.usd(t.threshold, 0)}</td></tr>)}</tbody></table></Card></div>}
     {tab === 'DEX launches' && <Card flush title="Latest DEX token profiles" right={<Freshness at={d.data?.asOf} />}><div className="banner info" style={{ margin: 12 }}>{d.data?.note}</div><div className="tablewrap"><table><thead><tr><th>Token</th><th>Chain / DEX</th><th className="num">Liquidity</th><th className="num">Vol 24h</th><th className="num">24h</th><th className="num">Buys/Sells</th><th>Safety</th></tr></thead>
       <tbody>{(d.data?.pairs ?? []).map((p: any) => <tr key={p.pairAddress} className="click" onClick={() => setSel(p)}><td><b>{p.baseSymbol}</b> <span className="faint">{p.baseName}</span></td><td>{p.chainId} · {p.dexId}</td><td className="num">{fmt.usd(p.liquidityUsd, 0)}</td><td className="num">{fmt.big(p.volume24h)}</td><td className="num"><Chg v={p.change24h} /></td><td className="num">{fmt.num(p.buys24h, 0)}/{fmt.num(p.sells24h, 0)}</td><td><Badge v={p.safety.status} /></td></tr>)}</tbody></table>{!d.data?.pairs?.length && <Empty>Loading DEX listings…</Empty>}</div></Card>}
+    {tab === 'DEX launches' && !d.data && !!pubDex.data?.pairs.length && <Card flush title={`DEX Screener · pump.fun · Solana — ${PUBLIC_MARKET_LABEL}`} right={<Freshness at={pubDex.data.asOf} />}><div className="tablewrap"><table><thead><tr><th>Token</th><th>DEX</th><th className="num">Price</th><th className="num">Liquidity</th><th className="num">Vol 24h</th><th className="num">24h</th><th className="num">Buys/Sells</th></tr></thead>
+      <tbody>{pubDex.data.pairs.map((p) => <tr key={p.pairAddress}><td><b>{p.baseSymbol}</b> <span className="faint">{p.baseName}</span> {p.url && <a href={p.url} target="_blank" rel="noreferrer noopener">↗</a>}</td><td>{p.dexId}{p.pump && <> <Badge v="pump.fun" tone="b-violet" /></>}</td><td className="num">{fmt.px(p.priceUsd)}</td><td className="num">{fmt.usd(p.liquidityUsd, 0)}</td><td className="num">{fmt.big(p.volume24h)}</td><td className="num"><Chg v={p.change24h} /></td><td className="num">{fmt.num(p.buys24h, 0)}/{fmt.num(p.sells24h, 0)}</td></tr>)}</tbody></table></div><div className="hint" style={{ margin: 12 }}>Token names are untrusted external content. Safety screening is unavailable while the trading API is locked; nothing here is automation-eligible.</div></Card>}
     {tab === 'Copy trading' && <Card title="Copy trading (Part 4.4)"><div className="col"><Badge v="PENDING_CREDENTIALS" /><p className="muted">Copy trading mirrors identified wallets. It needs an on-chain indexer (EVM/Solana RPC + explorer API) to discover, rank and validate whale wallets. No wallet data is simulated. When configured, copied trades will still pass the full QCI → decision → risk pipeline and never bypass your limits.</p><Link to="/connections">Configure providers in the Connections Hub →</Link></div></Card>}
     {sel && <Modal title={`${sel.baseSymbol} · ${sel.chainId}`} onClose={() => setSel(null)}><div className="col"><div className="row"><Badge v={sel.safety.status} /><span className="muted">Automation-eligible: no</span><a href={sel.url} target="_blank" rel="noreferrer noopener">DEX Screener ↗</a></div><table><tbody>{sel.safety.checks.map((c: any) => <tr key={c.name}><td>{c.name}</td><td><Badge v={c.result} /></td><td className="muted">{c.detail}</td></tr>)}</tbody></table><div className="hint">Token names and descriptions are untrusted external content.</div></div></Modal>}
   </Page>;

@@ -47,6 +47,14 @@
       "destination": "/api/research-tick"
     },
     {
+      "source": "/api/market/candles",
+      "destination": "/api/market-candles"
+    },
+    {
+      "source": "/api/market/dex",
+      "destination": "/api/market-dex"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/runtime-gate"
     },
