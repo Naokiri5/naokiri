@@ -171,6 +171,23 @@ export function useApi<T = any>(path: string | null, opts: { topics?: string[]; 
   };
 }
 
+/** Public, read-only market data served by owner-session Vercel functions while the trading runtime is locked. */
+export const PUBLIC_MARKET_LABEL = 'Public market data · read only';
+export type PublicDexPair = {
+  chainId: string; dexId: string; pump: boolean; pairAddress: string; url: string; baseSymbol: string; baseName: string; quoteSymbol: string;
+  priceUsd: number | null; liquidityUsd: number | null; volume24h: number | null; change1h: number | null; change24h: number | null;
+  buys24h: number | null; sells24h: number | null; pairCreatedAt: number | null;
+};
+export type PublicDexResponse = { asOf: number; pairs: PublicDexPair[] };
+export type PublicCandlesResponse = { asOf: number; candles: unknown };
+export const publicCandlesPath = (symbol: string, interval: string, limit = 300) =>
+  `/api/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+export const publicDexPath = (query?: string) => `/api/market/dex${query ? `?q=${encodeURIComponent(query)}` : ''}`;
+/** Fallback source: only requested while the primary API has failed (e.g. the locked runtime answers 503). */
+export const usePublicCandles = (symbol: string, interval: string, enabled: boolean) =>
+  useApi<PublicCandlesResponse>(enabled ? publicCandlesPath(symbol, interval) : null, { every: 30_000, isolatePath: true });
+export const usePublicDex = (enabled: boolean) => useApi<PublicDexResponse>(enabled ? publicDexPath() : null, { every: 60_000 });
+
 // Cache formatters only. Market values and owner data never enter this cache.
 const fixedFormats = new Map<number, Intl.NumberFormat>();
 let priceFormat: Intl.NumberFormat | undefined;

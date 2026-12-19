@@ -453,6 +453,10 @@ answers from `web/api/runtime-gate.mjs`.
 - **Who can read it.** `GET /api/research/latest` (rewritten to `/api/research-latest`) answers only a verified owner
   session (the same session check as sign-in; never cached) and returns 401 otherwise, 503 when the store is unavailable.
   The dashboard shows the capture time; a snapshot older than 45 minutes is labelled stale.
+- **Public market data (read only).** `GET /api/market/candles` (Binance spot klines; `symbol`, `interval` 15m/1h/4h/1d, `limit` 1..500) and
+  `GET /api/market/dex` (DexScreener Solana pairs incl. pump.fun/PumpSwap; optional `q`) are rewritten to `/api/market-candles` and `/api/market-dex`
+  ahead of the runtime-gate catch-all. Same owner-session check and production-only gate as the research read; 20 s bounded in-memory cache,
+  12 s upstream timeout, generic 502 on upstream failure. The dashboard falls back to them when the trading API fails. No trading, wallet or paper authority.
 - **Environment variables (Production scope only).** `CRON_SECRET` (random, at least 16 characters; Vercel sends it as
   `Authorization: Bearer ...` to the schedule) and `MIA_RESEARCH_DATABASE_URL`. The tick does nothing unless
   `VERCEL_ENV=production`, the bearer token matches (constant-time) and both values are valid.
