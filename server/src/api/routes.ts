@@ -423,7 +423,9 @@ export async function routes(app: FastifyInstance) {
       live: { environment: 'LIVE', mode: 'BOUNDED_LIVE', account: null,
         canPlaceRealOrders: false, releaseEligible: release.liveAllowed,
         unmetGates: release.gates.filter((g) => g.status !== 'PASS').map((g) => g.id),
-        reason: 'Certified live adapter, isolated signer, durable reservation and external authorization are not installed in this build.' },
+        // The owner session proves no Binance account scope. Never infer it from request data.
+        recovery: oms.inspectBinanceRecovery(null),
+        reason: 'Local reservations do not authorize execution. No certified live adapter, isolated signer or external authorization is installed.' },
       releaseSummary: release.summary,
     };
   });
