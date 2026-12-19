@@ -52,6 +52,17 @@
   --mia-shadow: none;
   --mia-radius-card: 14px;
   --mia-graphite: #302d39;
+  /* Spacing (4px base), radius and motion scales. One easing curve; durations come from here. */
+  --mia-s1: 4px; --mia-s2: 8px; --mia-s3: 12px; --mia-s4: 16px; --mia-s5: 24px; --mia-s6: 32px;
+  --mia-r-sm: 8px; --mia-r-md: 12px; --mia-r-lg: 16px; --mia-r-xl: 24px;
+  --mia-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mia-dur-fast: 120ms; --mia-dur: 200ms; --mia-dur-slow: 480ms;
+  /* Liquid glass: a material for chrome only (nav, rails, modals, floating tags). */
+  --mia-glass-bg: color-mix(in srgb, var(--mia-panel) 74%, transparent);
+  --mia-glass-solid: var(--mia-panel);
+  --mia-glass-blur: blur(20px) saturate(1.5);
+  --mia-glass-edge: inset 0 1px 0 color-mix(in srgb, var(--mia-text) 10%, transparent);
+  --mia-glass-shadow: 0 8px 28px rgb(8 6 18 / .28);
 }
 
 :root[data-theme='light'] {
@@ -88,6 +99,9 @@
   --mia-sage-wash: #e6f0ea;
   --mia-shadow: 0 1px 2px rgba(37, 43, 49, .04), 0 10px 28px rgba(37, 43, 49, .06);
   --mia-radius-card: 20px;
+  --mia-glass-bg: color-mix(in srgb, var(--mia-panel) 70%, transparent);
+  --mia-glass-edge: inset 0 1px 0 rgb(255 255 255 / .8);
+  --mia-glass-shadow: 0 8px 28px rgb(37 43 49 / .10);
 }
 
 .mia-wordmark {
@@ -97,9 +111,9 @@
   color: var(--mia-text);
   font-family: var(--mia-ui);
   font-size: 25px;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1;
-  letter-spacing: -.075em;
+  letter-spacing: 0;
   white-space: nowrap;
 }
 
@@ -110,3 +124,40 @@
 .mia-wordmark-art { display: block; width: 82px; height: auto; }
 .mia-compact-signature { display: block; width: 108px; height: auto; max-width: 100%; }
 .mia-primary-signature { display: block; width: 168px; height: auto; max-width: 100%; }
+
+/* Glass surfaces. Each carries a solid fallback; never apply to dense tables or text-heavy panels. */
+.mia-glass, .atelier-header, .atelier-nav, .atelier .atelier-holo, .atelier-mobile-nav:not([hidden]),
+.shell .top, .shell .mia-primary-nav, .modal, .drawer, .fab, .mia-wallet-card,
+.top .results, .mia-section-index {
+  background: var(--mia-glass-bg);
+  -webkit-backdrop-filter: var(--mia-glass-blur);
+  backdrop-filter: var(--mia-glass-blur);
+  box-shadow: var(--mia-glass-edge), var(--mia-glass-shadow);
+}
+.modal-bg { -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .mia-glass, .atelier-header, .atelier-nav, .atelier .atelier-holo, .atelier-mobile-nav:not([hidden]),
+  .shell .top, .shell .mia-primary-nav, .modal, .drawer, .fab, .mia-wallet-card,
+  .top .results, .mia-section-index { background: var(--mia-glass-solid); }
+}
+
+/* Entrance: one short fade and rise, small stagger. */
+@keyframes mia-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .mia-reveal, .atelier-hero-copy > *, .atelier-highlights a, .shell main > *, .mia-wallet-card, .mia-access-art {
+    animation: mia-rise var(--mia-dur-slow) var(--mia-ease) both;
+  }
+  .atelier-hero-copy > :nth-child(2), .atelier-highlights a:nth-child(2), .shell main > :nth-child(2) { animation-delay: 60ms; }
+  .atelier-hero-copy > :nth-child(3), .atelier-highlights a:nth-child(3), .shell main > :nth-child(3) { animation-delay: 120ms; }
+  .shell main > :nth-child(n+4) { animation-delay: 160ms; }
+  .modal, .drawer { animation: mia-rise var(--mia-dur-slow) var(--mia-ease) both; }
+  /* Slow glass highlight sweep on hover (chrome only). */
+  .fab { position: fixed; overflow: hidden; }
+  .atelier .atelier-holo { overflow: hidden; }
+  .atelier .atelier-holo::after, .fab::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / .12) 50%, transparent 65%);
+    transform: translateX(-60%); transition: transform 900ms var(--mia-ease), opacity var(--mia-dur) var(--mia-ease);
+  }
+  .atelier .atelier-holo:hover::after, .fab:hover::after { opacity: 1; transform: translateX(60%); }
+}

@@ -13,7 +13,7 @@
   padding: 21px max(clamp(18px, 2.5vw, 42px), calc((100% - 1240px) / 2)) 42px;
   scroll-padding-block: 18px;
 }
-.shell h1 { font-size: clamp(26px, 2.55vw, 38px); line-height: 1.1; font-weight: 600; letter-spacing: -.03em; margin-bottom: 8px; }
+.shell h1 { font-size: clamp(26px, 2.55vw, 36px); line-height: 1.1; font-weight: 500; letter-spacing: -.03em; margin-bottom: 8px; }
 .shell .sub { margin-bottom: 20px; max-width: 690px; }
 .shell.mia-operator-shell > .top {
   grid-area: header;
@@ -23,7 +23,7 @@
   gap: 9px 16px;
   min-width: 0;
   padding: 10px 22px;
-  background: var(--panel);
+  border-bottom-color: color-mix(in srgb, var(--mia-text) 8%, transparent);
 }
 .mia-operator-shell .brand {
   grid-area: brand;
@@ -86,15 +86,14 @@
 .mia-top-status .seg:hover { background: var(--panel2); }
 .mia-top-status .seg .v { font-family: var(--sans); font-weight: 600; }
 .mia-top-status .seg[data-seg='mode'] { padding-inline: 0 7px; }
-.mia-top-status .mode { padding: 4px 7px; font-size: 10.5px; }
+.mia-top-status .mode { padding: 4px 7px; font-size: 11px; }
 .mia-top-status .dot { width: 6px; height: 6px; }
 .mia-primary-nav {
   grid-area: nav;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  background: var(--panel);
-  border-inline-end: 1px solid var(--line);
+  gap: 4px;
+  border-inline-end: 1px solid color-mix(in srgb, var(--mia-text) 8%, transparent);
   padding: 22px 12px;
   overflow-y: auto;
 }
@@ -104,11 +103,13 @@
   gap: 9px;
   min-height: 44px;
   padding: 6px 12px;
-  border-radius: 8px;
+  border-radius: var(--mia-r-sm);
   color: var(--muted);
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 500;
+  transition: background-color var(--mia-dur) var(--mia-ease), color var(--mia-dur) var(--mia-ease), transform var(--mia-dur-fast) var(--mia-ease);
 }
+.mia-primary-nav > a:active { transform: scale(.98); }
 .mia-primary-nav > a:hover, .mia-primary-nav > a.active { color: var(--text); text-decoration: none; background: var(--panel2); }
 .mia-primary-nav > a.active { box-shadow: inset 2px 0 var(--accent); }
 .mia-primary-nav > a.active svg { color: var(--accent); }
@@ -123,7 +124,7 @@
   border-radius: 8px;
   color: var(--muted);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .mia-rail-toggle:hover { background: var(--panel2); color: var(--text); }
 @media (min-width: 761px) {
@@ -139,7 +140,7 @@
 }
 .shell .card .hd h2 { font-size: 14px; font-weight: 600; }
 .shell .stat .v { font: 600 22px/1.3 var(--sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.shell .stat .k { font-size: 11px; font-weight: 700; letter-spacing: .045em; }
+.shell .stat .k { font-size: 12px; font-weight: 500; letter-spacing: 0; }
 .shell .tablewrap { scrollbar-color: var(--line2) transparent; }
 .shell .section-tools { width: fit-content; max-width: 100%; }
 .shell .section-tools[open] { width: 100%; }
@@ -185,7 +186,7 @@
   isolation: isolate;
   border: 1px solid var(--line);
   border-radius: var(--mia-radius-card);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--mia-cream) 26%, var(--panel2)), var(--panel2));
+  background: var(--panel2);
   box-shadow: var(--mia-shadow);
 }
 .mia-autopilot-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
@@ -256,7 +257,7 @@
 .mia-session-hero { padding: clamp(16px, 2.1vw, 28px) clamp(12px, 2.4vw, 28px) 16px; }
 .mia-session-main { display: grid; gap: 13px; }
 .mia-session-copy h2 { color: var(--muted); font-size: 13px; font-weight: 600; margin: 0 0 7px; }
-.mia-session-title { font: italic 400 clamp(29px, 3.9vw, 51px) / 1.04 var(--mia-display); letter-spacing: -.025em; }
+.mia-session-title { font: italic 400 clamp(29px, 3.9vw, 51px) / 1.04 var(--mia-display); letter-spacing: -.02em; }
 .mia-session-hero[data-verdict='hold'] .mia-session-title { color: var(--warn); }
 .mia-session-hero[data-verdict='halt'] .mia-session-title { color: var(--down); }
 .mia-session-copy p { color: var(--muted); margin: 8px 0 0; font-size: 13px; max-width: 56ch; }
@@ -270,7 +271,7 @@
 }
 .mia-session-actions > a { padding-inline: 4px; }
 .mia-session-protection { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; margin-top: 14px; color: var(--muted); }
-.mia-session-protection > span:first-of-type { color: var(--text); font-weight: 700; }
+.mia-session-protection > span:first-of-type { color: var(--text); font-weight: 600; }
 .mia-session-checklist { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 8px; }
 .mia-session-checklist > summary, .mia-advanced > summary { width: fit-content; cursor: pointer; font-weight: 600; padding-block: 3px; }
 .mia-session-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; }
@@ -527,7 +528,7 @@
 .mia-swipe[data-phase='fired'] .mia-swipe-handle:disabled { opacity: 1; }
 .mia-swipe[data-disabled] .mia-swipe-track { filter: grayscale(.6); opacity: .6; }
 @media (prefers-reduced-motion: no-preference) {
-  .mia-swipe:not([data-phase='dragging']) :is(.mia-swipe-handle, .mia-swipe-fill) { transition: left .28s cubic-bezier(.2, 1.4, .4, 1), width .28s cubic-bezier(.2, 1.4, .4, 1); }
+  .mia-swipe:not([data-phase='dragging']) :is(.mia-swipe-handle, .mia-swipe-fill) { transition: left var(--mia-dur-slow) var(--mia-ease), width var(--mia-dur-slow) var(--mia-ease); }
 }
 .mia-auth-preview { margin: 0 0 14px; display: grid; }
 .mia-auth-preview > div { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -569,13 +570,13 @@
   min-width: 56px; min-height: 44px; flex-shrink: 0; padding: 8px 4px;
   background: transparent; border: 0; position: relative; display: grid; place-items: center;
 }
-.mia-display-switch::before { content: ''; position: absolute; width: 48px; height: 28px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 38%, var(--panel2)); border: 1px solid transparent; transition: background-color .18s cubic-bezier(.22, 1, .36, 1); }
-.mia-display-switch > span { position: relative; display: block; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 24%); transform: translateX(-10px); transition: transform .18s cubic-bezier(.22, 1, .36, 1); }
+.mia-display-switch::before { content: ''; position: absolute; width: 48px; height: 28px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 38%, var(--panel2)); border: 1px solid transparent; transition: background-color var(--mia-dur) var(--mia-ease); }
+.mia-display-switch > span { position: relative; display: block; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 24%); transform: translateX(-10px); transition: transform var(--mia-dur) var(--mia-ease); }
 .mia-display-switch[aria-checked="true"]::before { background: var(--mia-lavender); border-color: var(--mia-lavender); }
 .mia-display-switch[aria-checked="true"] > span { transform: translateX(10px); }
 .mia-guardian-progress progress { display: block; width: 100%; height: 12px; margin: 10px 0; accent-color: var(--mia-lavender); }
 @media (hover:hover) and (prefers-reduced-motion: no-preference) {
-  .mia-section-index-links button, .mia-equity-ranges button { transition: border-color .15s, background .15s, transform .15s; }
+  .mia-section-index-links button, .mia-equity-ranges button { transition: border-color var(--mia-dur) var(--mia-ease), background-color var(--mia-dur) var(--mia-ease), transform var(--mia-dur-fast) var(--mia-ease); }
   .mia-section-index-links button:hover, .mia-equity-ranges button:hover { border-color: var(--line2); color: var(--text); }
   .mia-section-index-links button:active, .mia-equity-ranges button:active { transform: scale(.97); }
 }
@@ -602,3 +603,11 @@
 .mia-engine-lede { margin: 0 0 10px; max-width: 76ch; color: var(--mia-text); line-height: 1.6; }
 .mia-gate-evidence summary { cursor: pointer; }
 .mia-gate-evidence-full { max-height: 240px; overflow: auto; margin-top: 6px; overflow-wrap: anywhere; }
+
+/* Sign-in: the card overlaps the robot so the glass has something to refract. */
+@media (min-width: 641px) {
+  .mia-access-frame { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .mia-access-art { justify-self: start; width: 112%; margin-inline-end: -12%; }
+  .mia-access-frame > .mia-wallet-card { position: relative; z-index: 1; }
+}
+.mia-wallet-card { border-color: color-mix(in srgb, var(--mia-text) 8%, transparent); }
