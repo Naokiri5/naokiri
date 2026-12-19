@@ -121,7 +121,7 @@ export async function withPaperAdmissionFixture(query: PgQuery, connectionString
     const observed: PgQuery = async (sql, params = []) => (await monitor.query(sql, params)).rows;
     const at = await postgresClock(observed);
     const request = (report: DecisionReport, authorization: PostgresEntryRequest['authorization']): PostgresEntryRequest => ({
-      fence, at, report, authorization, actor: 'bot', riskGate: { storage: storageStatus },
+      fence, at, report, authorization, actor: 'bot', riskGate: { storage: storageStatus }, storeAuthority: { offline: config.offline },
       admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
       priceEntry(qty, dbNow) {
         const book = market.deep.get(report.instrumentId)?.book;

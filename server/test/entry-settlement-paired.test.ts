@@ -138,7 +138,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
   const priced = (id: string, fill: Fill) => ({ ...fill, bookAt: market.deep.get(id)?.book?.ts });
   const request = (report: DecisionReport, at: number, fill: Fill, overrides: Partial<PostgresEntryRequest> = {}): PostgresEntryRequest => ({
     fence, at, report, authorization: gateFor(report, at), admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
-    priceEntry: () => priced(report.instrumentId, fill), riskGate: { storage: storageStatus }, ...overrides,
+    priceEntry: () => priced(report.instrumentId, fill), riskGate: { storage: storageStatus }, storeAuthority: { offline: config.offline }, ...overrides,
   });
   // Reports are created after the snapshot import, so copy their stored decision evidence into PostgreSQL first.
   /** Authorization issued by the PostgreSQL gate on PostgreSQL's current state (after earlier rehearsal bookings). */
@@ -348,6 +348,47 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     expect(await query(`SELECT 1 FROM positions`)).toHaveLength(0);
   });
 
+  it('refuses to book or queue without the entry authority judged on PostgreSQL, writing nothing', async () => {
+    const report = entryReport(instrument, last);
+    await importSnapshot();
+    const at = Date.now(), cash = await pgCash(query);
+    const reason = 'STORE_AUTHORITY_REQUIRED: the entry authority must be judged on PostgreSQL inside the unit';
+    const { storeAuthority: _omitted, ...unjudged } = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' });
+    expect(await settle(query, unjudged as unknown as PostgresEntryRequest)).toEqual({ ok: false, reason });
+    expect(await settle(query, { ...unjudged, storeAuthority: {} } as unknown as PostgresEntryRequest)).toEqual({ ok: false, reason });
+    expect(await pgCash(query)).toBe(cash);
+    expect(await query(`SELECT 1 FROM positions`)).toHaveLength(0);
+    expect(await query(`SELECT 1 FROM orders`)).toHaveLength(0);
+    const approval = { ...report, decision: 'APPROVED_FOR_USER_CONFIRMATION' } as DecisionReport;
+    expect(await approvals(query).queue({ fence, at, report: approval, admission: admission(approval) } as never)).toEqual({ ok: false, reason });
+    expect(await query(`SELECT 1 FROM orders`)).toHaveLength(0);
+  });
+
+  it('runs the protection check online, and a caller cannot switch it off by claiming offline', async () => {
+    const report = entryReport(instrument, last);
+    await importSnapshot();
+    // Without a protection checkpoint on this store, nothing can show the open positions are being watched.
+    await query(`DELETE FROM brainos_lane_checkpoints WHERE lane='protection'`);
+    const at = Date.now(), cash = await pgCash(query);
+    const fill = { price: last, impactBps: 1, basis: 'BOOK' };
+    const approval = { ...report, decision: 'APPROVED_FOR_USER_CONFIRMATION' } as DecisionReport;
+    const refused = { ok: false, reason: 'SESSION_PROTECTION_UNVERIFIED' };
+    const offlineConfig = config.offline;
+    try {
+      config.offline = false;
+      expect(await settle(query, request(report, at, fill, { storeAuthority: { offline: false } }))).toEqual(refused);
+      // With the runtime online, a request that claims offline is judged online all the same.
+      expect(await settle(query, request(report, at, fill, { storeAuthority: { offline: true } }))).toEqual(refused);
+      expect(await approvals(query).queue({ fence, at, report: approval, admission: admission(approval), storeAuthority: { offline: true } }))
+        .toMatchObject({ ok: false });
+      expect(await pgCash(query)).toBe(cash);
+      expect(await query(`SELECT 1 FROM positions`)).toHaveLength(0);
+      // Only an offline runtime skips it (the incumbent's rule): the same request then books.
+      config.offline = true;
+      expect(await settle(query, request(report, at, fill, { storeAuthority: { offline: true } }))).toMatchObject({ ok: true });
+    } finally { config.offline = offlineConfig; }
+  });
+
   it('refuses a session that is not running or not bound to this fence, and rolls back on lease loss inside the unit', async () => {
     const report = entryReport(instrument, last);
     await importSnapshot();
@@ -398,12 +439,12 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const strangerGate = request(stranger, queuedAt, { price: last, impactBps: 1, basis: 'BOOK' });
     const sqliteId = sqliteAt(queuedAt, () => queueForApproval(report, fence));
     expect(sqliteId).toBeTruthy();
-    const queued = await approvals(query).queue({ fence, at: queuedAt, report, admission: admission(report) });
+    const queued = await approvals(query).queue({ fence, at: queuedAt, report, admission: admission(report) , storeAuthority: { offline: config.offline } });
     expect(queued).toMatchObject({ ok: true });
     expect(await pgOrder(coid)).toEqual(sqliteOrder(coid));
-    expect(await approvals(query).queue({ fence, at: queuedAt, report, admission: admission(report) }))
+    expect(await approvals(query).queue({ fence, at: queuedAt, report, admission: admission(report) , storeAuthority: { offline: config.offline } }))
       .toEqual({ ok: false, reason: `DUPLICATE: order ${(queued as any).orderId} already PENDING_APPROVAL` });
-    expect(await approvals(query).queue({ fence, at: queuedAt, report: entryReport(instrument, last, t0), admission: admission(report) }))
+    expect(await approvals(query).queue({ fence, at: queuedAt, report: entryReport(instrument, last, t0), admission: admission(report), storeAuthority: { offline: config.offline } }))
       .toEqual({ ok: false, reason: 'decision PAPER_TRADE does not request approval' });
 
     const execAt = Date.now();
@@ -443,7 +484,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const ids: Record<string, string> = {};
     for (const r of [rejected, elapsed, missing, alive, refused]) {
       ids[r.candidateId] = sqliteAt(queuedAt, () => queueForApproval(r, fence))!;
-      expect(await approvals(query).queue({ fence, at: queuedAt, report: r, admission: admission(r) })).toMatchObject({ ok: true });
+      expect(await approvals(query).queue({ fence, at: queuedAt, report: r, admission: admission(r) , storeAuthority: { offline: config.offline } })).toMatchObject({ ok: true });
     }
     const cashBefore = await pgCash(query);
     const pgId = async (r: DecisionReport) => String((await query('SELECT id FROM orders WHERE client_order_id=$1', [`entry-${r.candidateId}`]))[0].id);
@@ -502,7 +543,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     // APPROVAL mode: approvals queue and the owner executes; automatic entries are halted and write nothing.
     const control = String((await query(`SELECT value FROM settings WHERE key='control'`))[0].value);
     await query(`UPDATE settings SET value=$1 WHERE key='control'`, [JSON.stringify({ ...JSON.parse(control), mode: 'APPROVAL' })]);
-    for (const r of [approved, changed, evidenced]) expect(await approvals(query).queue({ fence, at, report: r, admission: admission(r) })).toMatchObject({ ok: true });
+    for (const r of [approved, changed, evidenced]) expect(await approvals(query).queue({ fence, at, report: r, admission: admission(r) , storeAuthority: { offline: config.offline } })).toMatchObject({ ok: true });
     expect(await settle(query, gates.bot)).toEqual({ ok: false, reason: 'SESSION_OWNER_ENTRY_HALT' });
     expect(await query('SELECT 1 FROM orders WHERE client_order_id=$1', [`entry-${bot.candidateId}`])).toHaveLength(0);
     expect(await settle(query, { ...gates.approved, at: Date.now(), actor: 'owner' })).toMatchObject({ ok: true });
@@ -523,7 +564,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
 
     // The approval's recorded ceilings bind execution (PR #147): a tampered pending quantity is refused without a
     // row change, and a fill above the approved limit price is recorded as a refusal on the pending order.
-    for (const r of [tampered, pricey]) expect(await approvals(query).queue({ fence, at, report: r, admission: admission(r) })).toMatchObject({ ok: true });
+    for (const r of [tampered, pricey]) expect(await approvals(query).queue({ fence, at, report: r, admission: admission(r) , storeAuthority: { offline: config.offline } })).toMatchObject({ ok: true });
     const pendingQty = Number((await query('SELECT qty FROM orders WHERE client_order_id=$1', [`entry-${tampered.candidateId}`]))[0].qty);
     expect(pendingQty).toBeGreaterThan(0);
     expect(Number((await query('SELECT limit_price FROM orders WHERE client_order_id=$1', [`entry-${tampered.candidateId}`]))[0].limit_price)).toBeGreaterThan(0);
@@ -562,7 +603,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const report = entryReport(instrument, last, Date.now(), 'APPROVED_FOR_USER_CONFIRMATION');
     await importSnapshot();
     const at = Date.now(), owner = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }, { actor: 'owner' });
-    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) });
+    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) , storeAuthority: { offline: config.offline } });
     if (!queued.ok) throw new Error(queued.reason);
     const before = await approvalFinancialSnapshot();
     // Throw after the fill event itself has been inserted, i.e. every financial write AND both audits exist
@@ -593,7 +634,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const report = entryReport(instrument, last, Date.now(), 'APPROVED_FOR_USER_CONFIRMATION');
     await importSnapshot();
     const at = Date.now(), owner = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }, { actor: 'owner' });
-    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) });
+    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) , storeAuthority: { offline: config.offline } });
     if (!queued.ok) throw new Error(queued.reason);
     const before = await approvalFinancialSnapshot();
     let commits = 0;
@@ -628,7 +669,7 @@ describe('entry settlement: SQLite OMS and PostgreSQL rehearsal agree', () => {
     const report = entryReport(instrument, last, Date.now(), 'APPROVED_FOR_USER_CONFIRMATION');
     await importSnapshot();
     const at = Date.now(), owner = request(report, at, { price: last, impactBps: 1, basis: 'BOOK' }, { actor: 'owner' });
-    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) });
+    const queued = await approvals(query).queue({ fence, at, report, admission: admission(report) , storeAuthority: { offline: config.offline } });
     if (!queued.ok) throw new Error(queued.reason);
     // Individual order summary columns still look unfilled; only the fill table carries execution evidence.
     await query(`INSERT INTO fills(id,order_id,qty,price,fee,liquidity,ts) VALUES($1,$2,$3,$4,$5,'TAKER',$6)`,

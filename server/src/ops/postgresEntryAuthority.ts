@@ -12,12 +12,16 @@ import { readSessionRow } from './postgresDurableSession.js';
 import { readPostgresCheckpoint } from './postgresLaneCheckpoint.js';
 import { readPostgresLease } from './postgresLease.js';
 import type { PgQuery } from './postgresMigration.js';
+import { config } from '../config.js';
 import { postgresRuntimeIntegrity } from './postgresRuntimeIntegrity.js';
 import { currentProtectionCheckpoint, protectionCheckpointMatchesMonitor } from './protectionHealth.js';
 import { mandateEntryDenialWith, strategyConfigVersion } from './tradingMandate.js';
 
 /** The entry-authority facts of this store at `at` (session, owner control, policy, lease, integrity, reconciliation, checkpoint). */
-export async function readPostgresAuthorityFacts(query: PgQuery, at: number, offline: boolean) {
+export async function readPostgresAuthorityFacts(query: PgQuery, at: number, requestedOffline: boolean) {
+  // A caller can only make the checks stricter: offline skips protection and integrity, so it holds only when the
+  // runtime itself is offline (config.offline, as the incumbent reads it at the gate).
+  const offline = requestedOffline && config.offline;
   const session = await readSessionRow(query, false);
   const controlRow = (await query(`SELECT value FROM settings WHERE key='control'`))[0];
   // A missing control setting is the default (OBSERVE); malformed JSON throws, as the incumbent getSetting did.

@@ -195,7 +195,7 @@ describe('PAPER bundles: SQLite OMS and PostgreSQL rehearsal agree', () => {
         authorization: authorizationFor(report, gate(report, now, reduction), now),
         admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
         priceEntry: bookPrice(report), exitDepthVerified: exitDepth(report), quoteFresh: () => true,
-        lastCandleAt: market.deep.get(report.instrumentId)?.engines['1h'].last?.t, riskGate: { storage: storageStatus },
+        lastCandleAt: market.deep.get(report.instrumentId)?.engines['1h'].last?.t, riskGate: { storage: storageStatus }, storeAuthority: { offline: config.offline },
       })),
       ...overrides,
     };

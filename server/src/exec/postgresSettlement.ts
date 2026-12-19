@@ -236,9 +236,10 @@ export interface PostgresEntryRequest {
   /**
    * The rest of the entry authority judged on this store under the unit's locks (ops/postgresEntryAuthority.ts, the shared
    * paperSpotEntryDenial rule): reconciliation, protection checkpoint and runtime integrity, besides the session checks.
-   * The PostgreSQL entry lane always sets it; without it these remain the incumbent runtime's (F6.03/F6.04).
+   * Required: a request without it is refused with STORE_AUTHORITY_REQUIRED. `offline` is the runtime's own setting
+   * (config.offline), as the incumbent reads it.
    */
-  storeAuthority?: { offline: boolean };
+  storeAuthority: { offline: boolean };
 }
 export type PostgresEntryResult = { ok: true; orderId: string; positionId: string; costUnits: number } | { ok: false; reason: string; recorded?: true };
 
@@ -434,6 +435,8 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
   const actor = request.actor ?? 'bot';
   if (report.source === 'MANUAL') return { ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' };
   if (bundle && actor !== 'bot') return { ok: false, reason: 'BUNDLE_REQUIRES_AUTOMATIC_ENTRY' };
+  // Required: a request without it (an untyped caller) is refused before anything is judged or written.
+  if (typeof request.storeAuthority?.offline !== 'boolean') return { ok: false, reason: 'STORE_AUTHORITY_REQUIRED: the entry authority must be judged on PostgreSQL inside the unit' };
   const coid = `entry-${report.candidateId}`;
   const row = (await query('SELECT * FROM orders WHERE client_order_id=$1', [coid]))[0];
   const pending = row ? approvalRow(row) : null;
@@ -491,11 +494,9 @@ export async function settlePostgresEntryUnit(query: PgQuery, request: PostgresE
   const admitted = entryAdmission(locked, control, { report, fence: request.fence, admission: request.admission, at, judgedAt,
     entryCreatedAt: entryEvidenceAt(report, at, pending?.created_at), approvalMode: actor === 'owner' });
   if ('reason' in admitted) return { ok: false, reason: admitted.reason };
-  if (request.storeAuthority) {
-    const denial = postgresEntryDenial(await readPostgresAuthorityFacts(query, judgedAt, request.storeAuthority.offline), request.fence,
-      entryEvidenceAt(report, at, pending?.created_at), { scope: request.admission.scope, strategy: report.strategy });
-    if (denial) return { ok: false, reason: denial };
-  }
+  const denial = postgresEntryDenial(await readPostgresAuthorityFacts(query, judgedAt, request.storeAuthority.offline), request.fence,
+    entryEvidenceAt(report, at, pending?.created_at), { scope: request.admission.scope, strategy: report.strategy });
+  if (denial) return { ok: false, reason: denial };
   const { session, mandate } = admitted;
   // Mandate-policy agreement is an admission check (SQLite mandateEntryDenial, a conflict with no row), so it is
   // judged before any refusal that records: a changed or missing policy never leaves a REJECTED order.
@@ -635,7 +636,7 @@ export interface PostgresApprovalRequest {
   report: DecisionReport;
   admission: PostgresEntryRequest['admission'];
   /** As PostgresEntryRequest.storeAuthority: the full entry authority on this store under the queue's locks. */
-  storeAuthority?: { offline: boolean };
+  storeAuthority: { offline: boolean };
 }
 export type PostgresApprovalResult = { ok: true; orderId: string } | { ok: false; reason: string };
 
@@ -655,6 +656,7 @@ export class PostgresApprovals {
     const { report } = request;
     if (report.source === 'MANUAL') return { ok: false, reason: 'MANUAL_ANALYSIS_HAS_NO_ENTRY_AUTHORITY' };
     if (report.decision !== 'APPROVED_FOR_USER_CONFIRMATION') return { ok: false, reason: `decision ${report.decision} does not request approval` };
+    if (typeof request.storeAuthority?.offline !== 'boolean') return { ok: false, reason: 'STORE_AUTHORITY_REQUIRED: the entry authority must be judged on PostgreSQL inside the unit' };
     return this.session.transaction(async query => {
       await lockPostgresFence(query, request.fence);
       const locked = await readLocked(query);
@@ -665,12 +667,10 @@ export class PostgresApprovals {
       const judgedAt = Math.max(at, dbNow);
       const admitted = entryAdmission(locked, control, { report, fence: request.fence, admission: request.admission, at,
         judgedAt, entryCreatedAt: entryEvidenceAt(report, at), approvalMode: true });
-      if (!('reason' in admitted) && request.storeAuthority) {
-        const denial = postgresEntryDenial(await readPostgresAuthorityFacts(query, judgedAt, request.storeAuthority.offline), request.fence,
-          entryEvidenceAt(report, at), { scope: request.admission.scope, strategy: report.strategy });
-        if (denial) return { ok: false, reason: denial };
-      }
       if ('reason' in admitted) return { ok: false, reason: admitted.reason };
+      const denial = postgresEntryDenial(await readPostgresAuthorityFacts(query, judgedAt, request.storeAuthority.offline), request.fence,
+        entryEvidenceAt(report, at), { scope: request.admission.scope, strategy: report.strategy });
+      if (denial) return { ok: false, reason: denial };
       // SQLite queueForApproval: the stored decision and its consensus must verify before anything is queued.
       const evidenceDenial = await postgresDecisionEvidenceDenial(query, report, at);
       if (evidenceDenial) return { ok: false, reason: evidenceDenial };

@@ -134,7 +134,7 @@ describe('F2 paired replay: one PAPER lifecycle ends identically on SQLite and P
   };
   const entryRequest = (report: DecisionReport, at: number, fill: { price: number; impactBps: number; basis: string },
     auth = authorization(report, at)): PostgresEntryRequest => ({
-    fence, at, report, actor: 'bot', authorization: auth,
+    fence, at, report, actor: 'bot', authorization: auth, storeAuthority: { offline: config.offline },
     admission: { scope: classifyEntryScope(report), strategyConfigVersion: strategyConfigVersion() },
     priceEntry: () => ({ ...fill, bookAt: market.deep.get(report.instrumentId)!.book!.ts }),
     riskGate: { storage: storageStatus },
