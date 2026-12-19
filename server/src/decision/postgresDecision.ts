@@ -19,7 +19,9 @@ import { controlAuthorityFrom, type ControlState } from '../core/mode.js';
 import { captureMarketView, snapshotFromView, type ProposalTickerObservation } from '../ditas/memory.js';
 import { verifiedWorkerContextFrom, type SnapshotRow } from '../ditas/memoryEvidence.js';
 import { postgresRecallPriorOutcomes } from '../ditas/postgresRecall.js';
-import { buildCandidateContext } from '../market/scanner.js';
+import { config } from '../config.js';
+import { buildCandidateContext, paperScanAwaitsSession } from '../market/scanner.js';
+import { readSessionRow } from '../ops/postgresDurableSession.js';
 import { freezeWorkerContext } from '../market/workerContext.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { postgresClock, type PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
@@ -153,10 +155,39 @@ export async function decidePostgres(session: PostgresRehearsalSession, args: De
   await session.transaction(async query => {
     const at = Date.now();
     await assertClocksAgree(query, at);
+    if (args.scanCheckpoint && args.source !== 'MANUAL') await assertScanKeyOpen(query, args);
     await recordPostgresDecision(query, { report, candidate: args.cand, consensusId: args.qci.consensus_id, snapshotId: args.ctx.memorySnapshotId }, at);
   });
   bus.publish('decision', { id: report.id, asset: report.asset, decision: report.decision, score: report.opportunity.score, strategy: args.cand.strategyId });
   return report;
+}
+
+/**
+ * The scan's last word before its decision is written, inside the write transaction:
+ *   - one writer per scan key at a time (a transaction-scoped advisory lock on the key), so two scanners, or an old and a
+ *     new process, cannot both pass the check below for the same candle;
+ *   - no automated decision for this key already stands: a terminal one (anything but a capacity DENY) consumes the key,
+ *     and a capacity DENY is only re-evaluated at a strictly newer settlement cursor (ScanLedger.restore's rule);
+ *   - while online paper trading, the paper session is still RUNNING (paperScanAwaitsSession), so a session suspended
+ *     mid-scan does not consume the candle.
+ * A refusal throws; the scan forgets the key, and the next scan restores it from the stored history.
+ */
+async function assertScanKeyOpen(query: PgQuery, args: DecisionArgs) {
+  const checkpoint = args.scanCheckpoint!;
+  await query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`mia:scan:${checkpoint.key}`]);
+  const automated = `CASE WHEN report IS JSON THEN (report::json->>'source') IS DISTINCT FROM 'MANUAL' ELSE true END`;
+  const rows = await query(`SELECT risk_decision, CASE WHEN report IS JSON THEN report::json->'scanCheckpoint'->>'settlementCursor' END AS cursor
+    FROM decisions WHERE instrument=$1 AND strategy=$2 AND ${automated}
+      AND CASE WHEN report IS JSON THEN report::json->'scanCheckpoint'->>'key' END = $3`,
+    [args.cand.instrumentId, args.cand.strategyId, checkpoint.key]);
+  for (const r of rows) {
+    const cursor = Number(r.cursor);
+    if (r.risk_decision !== 'DENY' || !Number.isSafeInteger(cursor) || cursor >= checkpoint.settlementCursor)
+      throw new Error('SCAN_KEY_ALREADY_DECIDED');
+  }
+  const control = (await postgresControl(query)).control;
+  const session = await readSessionRow(query, false);
+  if (paperScanAwaitsSession(control, config.offline, () => session)) throw new Error('SCAN_SESSION_NOT_RUNNING');
 }
 
 /**

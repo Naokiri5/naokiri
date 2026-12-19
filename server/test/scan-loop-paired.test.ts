@@ -141,4 +141,64 @@ describe('scan loop: PostgreSQL rehearsal and SQLite agree', () => {
     await scanner().scanOnce(r => healthy.push(r));
     expect(healthy.length).toBe(result.candidates);
   });
+
+  const historySelect = 'SELECT 1 FROM decisions WHERE instrument=$1 AND strategy=$2 AND created_at>=$3';
+  const wrapped = (wrap: PgQuery) => new PostgresScanner(new PostgresRehearsalSession(wrap, schema), { storage: storageStatus });
+
+  it('refuses a second decision on a candle another scanner already decided, and one scan at a time per instance', async () => {
+    await importSnapshot();
+    const first: DecisionReport[] = [];
+    await scanner().scanOnce(r => first.push(r));
+    expect(first.length).toBeGreaterThan(0);
+    const decisions = Number((await query('SELECT COUNT(*)::int AS n FROM decisions'))[0].n);
+    // A second scanner that read its history before the first one committed (simulated: its history read sees nothing).
+    const stale = wrapped(async (sql, params) => sql.includes(historySelect) ? [] : query(sql, params));
+    const again: DecisionReport[] = [];
+    await stale.scanOnce(r => again.push(r));
+    expect(again).toEqual([]);
+    expect(Number((await query('SELECT COUNT(*)::int AS n FROM decisions'))[0].n)).toBe(decisions);
+    const s = scanner();
+    const running = s.scanOnce();
+    await expect(s.scanOnce()).rejects.toThrow('SCAN_ALREADY_RUNNING');
+    await running;
+  });
+
+  it('does not decide when the paper session is suspended mid-scan', async () => {
+    await importSnapshot();
+    config.offline = false;
+    await query(`INSERT INTO brainos_sessions(session_id,version,state,environment,mind,fence_epoch,suspend_reason,started_at,updated_at)
+      VALUES('brainos-autopilot',1,'RUNNING','PAPER','SPOT_PAPER',1,'NONE',$1,$1)
+      ON CONFLICT (session_id) DO UPDATE SET state='RUNNING', environment='PAPER', mind='SPOT_PAPER', started_at=$1`, [Date.now()]);
+    let suspended = false;
+    const s = wrapped(async (sql, params) => {
+      if (!suspended && sql.includes('pg_advisory_xact_lock')) { suspended = true; await query("UPDATE brainos_sessions SET state='ENTRY_SUSPENDED_RISK_HALT', suspend_reason='RISK_HALT'"); }
+      return query(sql, params);
+    });
+    const reports: DecisionReport[] = [];
+    const result = await s.scanOnce(r => reports.push(r));
+    expect(suspended).toBe(true);
+    expect(result.candidates).toBeGreaterThan(0);
+    expect(reports).toEqual([]);
+    expect(await query('SELECT 1 FROM decisions')).toHaveLength(0);
+  });
+
+  it('a store fault on one key is logged and the rest of the universe is still scanned', async () => {
+    await importSnapshot();
+    const eth = 'crypto:binance:ETHUSDT';
+    const before = market.lastScanAt;
+    const faulty = wrapped(async (sql, params) => {
+      if (sql.includes(historySelect) && params?.[0] === eth) throw new Error('simulated read fault');
+      return query(sql, params);
+    });
+    const result = await faulty.scanOnce();
+    expect(result.universe).toBe(3);
+    expect(market.lastScanAt).not.toBe(before);
+    // The other instruments' outcomes were still recorded on PostgreSQL.
+    const others = await query("SELECT DISTINCT instrument FROM ditas_events WHERE kind IN ('NO_SIGNAL','REJECTED') AND instrument<>$1", [eth]);
+    expect(others.length).toBeGreaterThan(0);
+    // The faulted keys were forgotten, so a healthy scan decides them.
+    const healthy: DecisionReport[] = [];
+    await scanner().scanOnce(r => healthy.push(r));
+    expect(healthy.some(r => r.instrumentId === eth)).toBe(true);
+  });
 });

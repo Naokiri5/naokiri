@@ -10,7 +10,10 @@
  *
  * The board, rejection log and recent decisions it publishes are the same in-memory views the incumbent loop fills, so
  * the owner sees one scanner whichever store is authoritative. Not wired to the runtime: no server path constructs it,
- * and ops/financialWriter.ts still refuses PostgreSQL. Exactly one scanner may run against a store.
+ * and ops/financialWriter.ts still refuses PostgreSQL. One scan runs at a time per instance (SCAN_ALREADY_RUNNING), and
+ * the decision write refuses a key another scanner already decided (decidePostgres, assertScanKeyOpen). A store fault on
+ * one key is logged and that key retried next scan; the rest of the universe is still scanned. Evidence committed before
+ * a decision that then fails (proposal snapshot, consensus) stays as an unlinked record; the retry writes new ones.
  */
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { config } from '../config.js';
@@ -32,11 +35,18 @@ export interface PostgresScanResult { candidates: number; universe: number; sett
 export class PostgresScanner {
   /** The ledger of keys this scanner has evaluated, restored from this store's decision history after a restart. */
   private readonly ledger = new ScanLedger();
+  private running = false;
 
   constructor(private readonly session: PostgresRehearsalSession, private readonly riskGate: PostgresGateHost) {}
 
   /** As scanOnce: one pass over the universe; `continueScan` lets due protection run between instruments. */
   async scanOnce(onDecision?: (r: DecisionReport, snapshotId?: string) => void, continueScan?: () => boolean): Promise<PostgresScanResult> {
+    if (this.running) throw new Error('SCAN_ALREADY_RUNNING');
+    this.running = true;
+    try { return await this.scan(onDecision, continueScan); } finally { this.running = false; }
+  }
+
+  private async scan(onDecision?: (r: DecisionReport, snapshotId?: string) => void, continueScan?: () => boolean): Promise<PostgresScanResult> {
     const t0 = performance.now();
     const { ctl, sessionRow, settlementCursor } = await this.session.readSnapshot(async query => ({
       ctl: (await postgresControl(query)).control,
@@ -56,23 +66,30 @@ export class PostgresScanner {
       const x = scanInstrument(id);
       if (!x) continue;
       const { inst, f1 } = x;
-      if (!f1) { await recordPostgresScanOutcome(this.session, noCandlesRecord(id)); continue; }
+      if (!f1) {
+        try { await recordPostgresScanOutcome(this.session, noCandlesRecord(id)); }
+        catch (e) { rejectLog(inst.symbol, 'error', `record: ${String((e as { message?: unknown })?.message ?? e).slice(0, 200)}`); }
+        continue;
+      }
       for (const s of STRATEGIES) {
         if (ctl.disabledStrategies.includes(s.id)) continue;
         const { key, candleT, sinceTs, expiresAt } = scanKey(id, s, f1.t);
         const meta = { instrumentId: id, strategyId: s.id };
         const observedAt = Date.now();
-        // An async store reads the history up front, only when the ledger will consult it at this instant.
-        const reader = ledger.historyWanted(key, expiresAt, observedAt, settlementCursor)
-          ? await this.session.readSnapshot(query => postgresDenialReader(query, id, s.id, sinceTs)) : refuseHistoryRead;
-        ledger.restore(key, meta, sinceTs, expiresAt, observedAt, settlementCursor, reader);
-        if (ledger.verdict(key, observedAt, settlementCursor) !== 'EVALUATE') continue;
-        const screen = screenStrategy(x, s, key, awaitingPaperSession);
-        if (screen.kind === 'record') {
-          await recordPostgresScanOutcome(this.session, screen.record);
-          if (screen.reject) rejectLog(inst.symbol, screen.reject.stage, screen.reject.reason);
-          continue;
-        }
+        let screen: ReturnType<typeof screenStrategy>;
+        try {
+          // An async store reads the history up front, only when the ledger will consult it at this instant.
+          const reader = ledger.historyWanted(key, expiresAt, observedAt, settlementCursor)
+            ? await this.session.readSnapshot(query => postgresDenialReader(query, id, s.id, sinceTs)) : refuseHistoryRead;
+          ledger.restore(key, meta, sinceTs, expiresAt, observedAt, settlementCursor, reader);
+          if (ledger.verdict(key, observedAt, settlementCursor) !== 'EVALUATE') continue;
+          screen = screenStrategy(x, s, key, awaitingPaperSession);
+          if (screen.kind === 'record') {
+            await recordPostgresScanOutcome(this.session, screen.record);
+            if (screen.reject) rejectLog(inst.symbol, screen.reject.stage, screen.reject.reason);
+            continue;
+          }
+        } catch (e) { scanCandidateFailed(ledger, key, inst.symbol, s, e); continue; }
         if (screen.kind === 'skip') continue;
         candidates++;
         try {

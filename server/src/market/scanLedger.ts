@@ -73,11 +73,6 @@ export class ScanLedger {
     return { version: 1, key, settlementCursor, expiresAt, waitEligible: this.waiting.has(key) || this.waiting.size < MAX_WAITING };
   }
 
-  /**
-   * Rehydrate only the current candle's key from canonical decision history (no second persistent queue).
-   * Terminal or invalid reports consume the key. All-legacy capacity history keeps its previous one-time
-   * fresh re-evaluation behavior; a valid checkpoint always waits for a strictly newer committed cursor.
-   */
   /** Whether restore() would read the stored decision history for this key now (an async store reads it up front). */
   historyWanted(key: string, expiresAt: number, nowTs: number, epoch: number): boolean {
     if (this.processed.has(key)) return false;
@@ -86,6 +81,11 @@ export class ScanLedger {
     return !(previous && (epoch <= previous.epoch || this.reevaluationsLeft <= 0));
   }
 
+  /**
+   * Rehydrate only the current candle's key from canonical decision history (no second persistent queue).
+   * Terminal or invalid reports consume the key. All-legacy capacity history keeps its previous one-time
+   * fresh re-evaluation behavior; a valid checkpoint always waits for a strictly newer committed cursor.
+   */
   restore(key: string, meta: { instrumentId: string; strategyId: string }, sinceTs: number, expiresAt: number, nowTs: number, epoch: number,
     readDenials: CapacityDenialReader = storedCapacityDenials) {
     if (this.processed.has(key)) return;
