@@ -10,6 +10,7 @@ const TOPIC = 'fill.recorded.v1';
 const eventId = /^[A-Za-z0-9:_.-]{1,128}$/;
 
 /** Committed full PAPER exits advance this cursor even if the process stops before publishing the position update. */
+/** The id of the latest committed paper close (audit row): the scan ledger's capacity epoch. */
 export function paperSettlementCursor(): number {
   return get<{ id: number }>(`SELECT id FROM audit_log WHERE action='${TOPIC}' AND
     CASE WHEN json_valid(detail) THEN json_extract(detail,'$.payload.side')='SELL'

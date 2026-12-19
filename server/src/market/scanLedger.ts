@@ -78,14 +78,15 @@ export class ScanLedger {
    * Terminal or invalid reports consume the key. All-legacy capacity history keeps its previous one-time
    * fresh re-evaluation behavior; a valid checkpoint always waits for a strictly newer committed cursor.
    */
-  restore(key: string, meta: { instrumentId: string; strategyId: string }, sinceTs: number, expiresAt: number, nowTs: number, epoch: number) {
+  restore(key: string, meta: { instrumentId: string; strategyId: string }, sinceTs: number, expiresAt: number, nowTs: number, epoch: number,
+    readDenials: CapacityDenialReader = storedCapacityDenials) {
     if (this.processed.has(key)) return;
     if (!validCursor(epoch) || !Number.isSafeInteger(nowTs) || nowTs >= expiresAt) { this.markProcessed(key); return; }
     const previous = this.waiting.get(key);
     // Read again immediately before a due re-evaluation: a decision may have committed before
     // a publication failure prevented its in-memory record from updating.
     if (previous && (epoch <= previous.epoch || this.reevaluationsLeft <= 0)) return;
-    const rows = storedCapacityDenials(meta.instrumentId, meta.strategyId, sinceTs);
+    const rows = readDenials(meta.instrumentId, meta.strategyId, sinceTs);
     if (!rows) { this.markProcessed(key); return; }
     let latest: { checkpoint: ScanDecisionCheckpoint; row: StoredCapacityDenial } | undefined;
     for (const row of rows) {
@@ -148,20 +149,17 @@ export class ScanLedger {
   clear() { this.processed.clear(); this.waiting.clear(); }
 }
 
-interface StoredCapacityDenial {
+export interface StoredCapacityDenial {
   risk: Pick<RiskDecision, 'decision' | 'reasonCodes'>;
   checkpoint: unknown;
   at: number;
 }
-/** Read canonical automated decision history; null means some terminal outcome was found. */
-function storedCapacityDenials(instrumentId: string, strategyId: string, sinceTs: number): StoredCapacityDenial[] | null {
-  // On-demand analysis writes evidence but cannot consume an automated scan's candle. Old or unreadable
-  // reports retain the conservative restart behavior.
-  const automated = "CASE WHEN json_valid(report) THEN json_extract(report, '$.source') IS NOT 'MANUAL' ELSE 1 END";
-  if (get(`SELECT 1 FROM decisions WHERE instrument=? AND strategy=? AND created_at>=? AND ${automated} AND (risk_decision IS NULL OR risk_decision<>'DENY') LIMIT 1`,
-    instrumentId, strategyId, sinceTs)) return null;
-  const rows = all<{ report: string; created_at: number }>(`SELECT report,created_at FROM decisions WHERE instrument=? AND strategy=? AND created_at>=? AND ${automated} AND risk_decision='DENY' ORDER BY created_at,id`,
-    instrumentId, strategyId, sinceTs);
+/** A candle's stored automated decision history: its capacity-only denials, or null when anything else ended the key. */
+export type CapacityDenialReader = (instrumentId: string, strategyId: string, sinceTs: number) => StoredCapacityDenial[] | null;
+
+/** The classification both stores share: a terminal decision, or a denial that is not capacity-only, ends the key. */
+export function capacityDenialsFrom(terminal: boolean, rows: readonly { report: string; created_at: number }[]): StoredCapacityDenial[] | null {
+  if (terminal) return null;
   const denials: StoredCapacityDenial[] = [];
   for (const row of rows) {
     try {
@@ -171,6 +169,16 @@ function storedCapacityDenials(instrumentId: string, strategyId: string, sinceTs
     } catch { return null; }
   }
   return denials;
+}
+/** Read canonical automated decision history; null means some terminal outcome was found. */
+export function storedCapacityDenials(instrumentId: string, strategyId: string, sinceTs: number): StoredCapacityDenial[] | null {
+  // On-demand analysis writes evidence but cannot consume an automated scan's candle. Old or unreadable
+  // reports retain the conservative restart behavior.
+  const automated = "CASE WHEN json_valid(report) THEN json_extract(report, '$.source') IS NOT 'MANUAL' ELSE 1 END";
+  if (get(`SELECT 1 FROM decisions WHERE instrument=? AND strategy=? AND created_at>=? AND ${automated} AND (risk_decision IS NULL OR risk_decision<>'DENY') LIMIT 1`,
+    instrumentId, strategyId, sinceTs)) return null;
+  return capacityDenialsFrom(false, all<{ report: string; created_at: number }>(`SELECT report,created_at FROM decisions WHERE instrument=? AND strategy=? AND created_at>=? AND ${automated} AND risk_decision='DENY' ORDER BY created_at,id`,
+    instrumentId, strategyId, sinceTs));
 }
 
 /** A terminal automated decision from this candle prevents any re-evaluation, even after an interruption. */

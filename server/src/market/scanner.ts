@@ -15,9 +15,9 @@ import { decide, type DecisionReport } from '../decision/engine.js';
 import { newsContext } from '../news/news.js';
 import { printContext } from '../whales/prints.js';
 import { correlation } from '../portfolio/correlation.js';
-import { accountState, openPositions } from '../portfolio/ledger.js';
-import { currentPolicy, DEFAULT_POLICY } from '../risk/policy.js';
-import { strategyStats } from '../lab/lab.js';
+import { accountState, openPositions, type AccountState } from '../portfolio/ledger.js';
+import { currentPolicy, DEFAULT_POLICY, type RiskPolicy } from '../risk/policy.js';
+import { strategyStats, type StrategyStats } from '../lab/lab.js';
 import { readIndicators } from '../workers/indicators.js';
 import { getControl } from '../core/mode.js';
 import { uid } from '../core/util.js';
@@ -48,19 +48,29 @@ function rejectLog(symbol: string, stage: string, reason: string) {
   rejections.push({ at: Date.now(), symbol, stage, reason }); if (rejections.length > 500) rejections.splice(0, rejections.length - 500);
 }
 
-export function buildCandidateContext(cand: Candidate) {
+/** What a candidate's context reads from the store: the risk policy, the account, the strategy's backtest stats. */
+export interface ScanStoreInputs { policy: RiskPolicy; account: AccountState; strategyStats: StrategyStats }
+export const sqliteScanInputs = (cand: Candidate): ScanStoreInputs =>
+  ({ policy: currentPolicy()?.policy ?? DEFAULT_POLICY, account: accountState(), strategyStats: strategyStats(cand.strategyId) });
+
+/** Open positions that move with `instrumentId` at or above the policy threshold; an unknown correlation counts. */
+export function correlatedOpenCount(positions: readonly { instrument: string }[], instrumentId: string, threshold: number): number {
+  return positions.filter((p) => { const c = correlation(p.instrument, instrumentId); return c == null || c >= threshold; }).length;
+}
+
+export function buildCandidateContext(cand: Candidate, inputs: ScanStoreInputs = sqliteScanInputs(cand)) {
   const d = market.deep.get(cand.instrumentId)!;
   const observed = market.tickers.get(cand.instrumentId);
   const t = observed ? { ...observed } : null;
   const quoteSampledAtMs = Date.now();
   const btc = market.deep.get('crypto:binance:BTCUSDT');
-  const pol = currentPolicy()?.policy ?? DEFAULT_POLICY;
-  const acct = accountState();
+  const pol = inputs.policy;
+  const acct = inputs.account;
   const stopPct = (cand.signal.entryRef - cand.signal.stop) / cand.signal.entryRef;
   const equity = acct.equity > 0 ? acct.equity : 10_000;
   const intended = Math.min((equity * pol.riskPerTradePct) / 100 / stopPct, equity * pol.maxPositionNotionalPct / 100);
   const imp = bookImpact(d.book, 'buy', Math.max(intended, 10));
-  const ss = strategyStats(cand.strategyId);
+  const ss = inputs.strategyStats;
   const asOf = Date.now();
   const frameQuality = Object.fromEntries((['15m', '1h', '4h'] as const).map(iv => [iv, assessQuality(cand.instrumentId, iv, asOf)]));
   const btcQuality = { '1h': assessQuality('crypto:binance:BTCUSDT', '1h', asOf), '4h': assessQuality('crypto:binance:BTCUSDT', '4h', asOf) };
@@ -151,7 +161,7 @@ export async function scanOnce(onDecision?: (r: DecisionReport, snapshotId?: str
       if (Date.now() >= expiresAt || market.deep.get(id)?.engines['1h'].last?.t !== candleT) {
         ledger.markProcessed(key); continue;
       }
-      const correlatedOpen = openPositions().filter((p) => { const c = correlation(p.instrument, id); return c == null || c >= (currentPolicy()?.policy ?? DEFAULT_POLICY).correlationThreshold; }).length;
+      const correlatedOpen = correlatedOpenCount(openPositions(), id, (currentPolicy()?.policy ?? DEFAULT_POLICY).correlationThreshold);
       // A settlement may commit while QCI awaited; record the cursor actually observed just before the decision.
       const decisionCheckpoint = ledger.checkpoint(key, paperSettlementCursor(), expiresAt);
       const rep = decide(ctx.candidate, ctx, qci, ctx.strategyStats, correlatedOpen, undefined, decisionCheckpoint);

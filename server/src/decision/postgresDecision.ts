@@ -19,6 +19,7 @@ import { controlAuthorityFrom, type ControlState } from '../core/mode.js';
 import { captureMarketView, snapshotFromView, type ProposalTickerObservation } from '../ditas/memory.js';
 import { verifiedWorkerContextFrom, type SnapshotRow } from '../ditas/memoryEvidence.js';
 import { postgresRecallPriorOutcomes } from '../ditas/postgresRecall.js';
+import { buildCandidateContext } from '../market/scanner.js';
 import { freezeWorkerContext } from '../market/workerContext.js';
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { postgresClock, type PostgresRehearsalSession } from '../ops/postgresRehearsalSession.js';
@@ -29,7 +30,8 @@ import { SUPPORT_DISCOUNT_KEY, supportDiscountsFrom } from '../qci/supportDiscou
 import { evaluateRiskPostgres, type PostgresGateHost } from '../risk/postgresGate.js';
 import { postgresCurrentPolicy } from '../risk/postgresPolicy.js';
 import { DEFAULT_POLICY } from '../risk/policy.js';
-import type { WorkerContext } from '../workers/types.js';
+import type { Candidate, WorkerContext } from '../workers/types.js';
+import { postgresCorrelatedOpen, postgresScanInputs, postgresSettlementCursor } from './postgresScanInputs.js';
 import { completeDecision, decisionReadsNeeded, prepareDecision, type DecisionArgs, type DecisionFacts, type DecisionReport } from './engine.js';
 import { recordPostgresDecision, recordPostgresOpportunity } from './postgresDecisionMemory.js';
 
@@ -50,44 +52,62 @@ async function assertClocksAgree(query: PgQuery, at: number): Promise<void> {
   if (Math.abs(await postgresClock(query) - at) > MAX_EVIDENCE_CLOCK_SKEW_MS) throw new Error('EVIDENCE_CLOCK_SKEW');
 }
 
+/** An opportunity's stored snapshot, or the capture written now: the PROPOSAL or scan-outcome path on PostgreSQL. */
+interface CaptureInput {
+  kind: 'PROPOSAL' | 'NO_SIGNAL' | 'REJECTED'; instrumentId: string; strategyId?: string; dedupeKey: string; reason: string;
+  candidate?: Candidate; context?: WorkerContext; proposalTicker?: ProposalTickerObservation;
+}
+
 /**
- * captureProposalContext on PostgreSQL. As on SQLite, a candidate's stored proposal is reused without a new capture.
- * Otherwise the live market view is read once, synchronously, at the process clock the market data itself carries
- * (SQLite captures on one Date.now()), before any await, so no later market update can enter the snapshot. The owner
- * controls and the prior-outcome recall are then read in one consistent PostgreSQL snapshot, the snapshot is assembled
- * from those, and the PROPOSAL event and snapshot are written together at that same `asOf`.
+ * recordOpportunity's capture on PostgreSQL. As on SQLite, an event already stored under the dedupe key is returned
+ * without a new capture. Otherwise the live market view is read once, synchronously, at the process clock the market
+ * data itself carries (SQLite captures on one Date.now()), before any await, so no later market update can enter the
+ * snapshot. The owner controls and (for a proposal) the prior-outcome recall are then read in one consistent PostgreSQL
+ * snapshot, the snapshot is assembled from those, and the event and snapshot are written together at that same `asOf`.
  */
+async function capturePostgresOpportunity(session: PostgresRehearsalSession, input: CaptureInput): Promise<{ eventId: string; snapshotId: string | null }> {
+  const existing = (await session.readSnapshot(query => query('SELECT id,snapshot_id,instrument FROM ditas_events WHERE dedupe_key=$1', [input.dedupeKey])))[0];
+  if (existing) {
+    if (existing.instrument !== input.instrumentId) throw new Error('invalid original snapshot reference');
+    return { eventId: String(existing.id), snapshotId: existing.snapshot_id == null ? null : String(existing.snapshot_id) };
+  }
+  const asOf = Date.now();
+  const view = captureMarketView(input.instrumentId, '1h', asOf, input.context,
+    input.kind === 'PROPOSAL' ? { ticker: input.proposalTicker } : undefined);
+  const reads = await session.readSnapshot(async query => {
+    await assertClocksAgree(query, asOf);
+    return { control: (await postgresControl(query)).control,
+      recall: view.recallInput ? await postgresRecallPriorOutcomes(query, view.recallInput) : null };
+  });
+  const snapshot = snapshotFromView(view, { control: reads.control, recall: asked => {
+    if (asked !== view.recallInput || !reads.recall) throw new Error('PROPOSAL_RECALL_INPUT_CHANGED');
+    return reads.recall;
+  } });
+  const stored = await session.transaction(async query => {
+    await assertClocksAgree(query, asOf);
+    return recordPostgresOpportunity(query, { kind: input.kind, instrumentId: input.instrumentId, strategyId: input.strategyId,
+      dedupeKey: input.dedupeKey, reason: input.reason, candidate: input.candidate, snapshot }, asOf);
+  });
+  return { eventId: stored.id, snapshotId: stored.snapshotId ?? null };
+}
+
+/** captureProposalContext on PostgreSQL: the PROPOSAL and its snapshot, the context bound to that snapshot. */
 export async function recordPostgresProposal(session: PostgresRehearsalSession, input: {
   context: WorkerContext; reason: string; proposalTicker: ProposalTickerObservation;
 }): Promise<WorkerContext> {
   const candidate = input.context.candidate;
-  const dedupeKey = `proposal:${candidate.id}`;
-  const existing = (await session.readSnapshot(query => query('SELECT snapshot_id,instrument FROM ditas_events WHERE dedupe_key=$1', [dedupeKey])))[0];
-  let snapshotId: string | null;
-  if (existing) {
-    if (existing.instrument !== candidate.instrumentId) throw new Error('invalid original snapshot reference');
-    snapshotId = existing.snapshot_id == null ? null : String(existing.snapshot_id);
-  } else {
-    const asOf = Date.now();
-    const view = captureMarketView(candidate.instrumentId, '1h', asOf, input.context, { ticker: input.proposalTicker });
-    const reads = await session.readSnapshot(async query => {
-      await assertClocksAgree(query, asOf);
-      return { control: (await postgresControl(query)).control,
-        recall: view.recallInput ? await postgresRecallPriorOutcomes(query, view.recallInput) : null };
-    });
-    const snapshot = snapshotFromView(view, { control: reads.control, recall: asked => {
-      if (asked !== view.recallInput || !reads.recall) throw new Error('PROPOSAL_RECALL_INPUT_CHANGED');
-      return reads.recall;
-    } });
-    const stored = await session.transaction(async query => {
-      await assertClocksAgree(query, asOf);
-      return recordPostgresOpportunity(query, { kind: 'PROPOSAL', instrumentId: candidate.instrumentId, strategyId: candidate.strategyId,
-        dedupeKey, reason: input.reason, candidate: input.context.candidate, snapshot }, asOf);
-    });
-    snapshotId = stored.snapshotId ?? null;
-  }
+  const { snapshotId } = await capturePostgresOpportunity(session, { kind: 'PROPOSAL', instrumentId: candidate.instrumentId,
+    strategyId: candidate.strategyId, dedupeKey: `proposal:${candidate.id}`, reason: input.reason, candidate,
+    context: input.context, proposalTicker: input.proposalTicker });
   if (!snapshotId) throw new Error('WORKER_SNAPSHOT_UNAVAILABLE');
   return freezeWorkerContext({ ...input.context, memorySnapshotId: snapshotId });
+}
+
+/** The scanner's NO_SIGNAL and REJECTED records (no worker context) on PostgreSQL, once per dedupe key. */
+export function recordPostgresScanOutcome(session: PostgresRehearsalSession, input: {
+  kind: 'NO_SIGNAL' | 'REJECTED'; instrumentId: string; strategyId?: string; dedupeKey: string; reason: string;
+}) {
+  return capturePostgresOpportunity(session, input);
 }
 
 /** runConsensus on PostgreSQL: the same coordinator, this store's support discounts, the commit on PostgreSQL. */
@@ -140,16 +160,42 @@ export async function decidePostgres(session: PostgresRehearsalSession, args: De
 }
 
 /**
- * One candidate through the scan's evidence path on PostgreSQL: proposal snapshot, consensus, decision. The worker
- * context and the scan arguments come from the caller (the scanner), as in market/scanner.ts.
+ * A candidate's proposal and consensus on PostgreSQL: the worker context built from this store's policy, account and
+ * strategy stats (decision/postgresScanInputs.ts), its PROPOSAL snapshot, and the consensus committed here.
  */
+export async function proposePostgresCandidate(session: PostgresRehearsalSession, input: { candidate: Candidate; reason: string }) {
+  const { context: built, proposalTicker } = buildCandidateContext(input.candidate, await postgresScanInputs(session, input.candidate));
+  const context = await recordPostgresProposal(session, { context: built, reason: input.reason, proposalTicker });
+  return { context, consensus: await runPostgresConsensus(session, context) };
+}
+
+/** The caller's scan ledger turns this store's settlement cursor into the decision's checkpoint (ScanLedger.checkpoint). */
+export type ScanCheckpointFor = (settlementCursor: number) => NonNullable<DecisionArgs['scanCheckpoint']>;
+
+/**
+ * The decision after QCI on PostgreSQL, as the scanner makes it: the correlated open positions and the settlement
+ * cursor read on this store just before the decision (one snapshot), then decidePostgres. On-demand (MANUAL) analysis
+ * takes neither, as analyzeInstrument does.
+ */
+export async function decidePostgresCandidate(session: PostgresRehearsalSession, input: {
+  context: WorkerContext; consensus: ConsensusRecord; source?: DecisionReport['source'];
+  scanCheckpoint?: ScanCheckpointFor; riskGate: PostgresGateHost;
+}): Promise<DecisionReport> {
+  const { context, consensus } = input;
+  const manual = input.source === 'MANUAL';
+  const { correlatedOpen, cursor } = manual ? { correlatedOpen: 0, cursor: null } : await session.readSnapshot(async query => ({
+    correlatedOpen: await postgresCorrelatedOpen(query, context.candidate.instrumentId),
+    cursor: input.scanCheckpoint ? await postgresSettlementCursor(query) : null }));
+  const scanCheckpoint = input.scanCheckpoint && cursor !== null ? input.scanCheckpoint(cursor) : undefined;
+  return decidePostgres(session, { cand: context.candidate, ctx: context, qci: consensus, stratStats: context.strategyStats,
+    correlatedOpen, source: input.source, scanCheckpoint }, input.riskGate);
+}
+
+/** One candidate through the scan's whole evidence path on PostgreSQL. */
 export async function evaluatePostgresCandidate(session: PostgresRehearsalSession, input: {
-  context: WorkerContext; reason: string; proposalTicker: ProposalTickerObservation;
-  correlatedOpen: number; source?: DecisionReport['source']; scanCheckpoint?: DecisionArgs['scanCheckpoint']; riskGate: PostgresGateHost;
+  candidate: Candidate; reason: string; source?: DecisionReport['source']; scanCheckpoint?: ScanCheckpointFor; riskGate: PostgresGateHost;
 }): Promise<{ report: DecisionReport; consensus: ConsensusRecord; context: WorkerContext }> {
-  const context = await recordPostgresProposal(session, input);
-  const consensus = await runPostgresConsensus(session, context);
-  const report = await decidePostgres(session, { cand: context.candidate, ctx: context, qci: consensus, stratStats: context.strategyStats,
-    correlatedOpen: input.correlatedOpen, source: input.source, scanCheckpoint: input.scanCheckpoint }, input.riskGate);
+  const { context, consensus } = await proposePostgresCandidate(session, input);
+  const report = await decidePostgresCandidate(session, { context, consensus, source: input.source, scanCheckpoint: input.scanCheckpoint, riskGate: input.riskGate });
   return { report, consensus, context };
 }

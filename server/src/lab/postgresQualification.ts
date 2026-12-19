@@ -5,7 +5,8 @@
  */
 import type { PgQuery } from '../ops/postgresMigration.js';
 import { postgresInteger } from '../ops/postgresRehearsalSession.js';
-import { EVIDENCE_ORDER, strategyQualificationFromRows, type StoredBacktest } from './evidence.js';
+import { cohortFromRows, EVIDENCE_ORDER, strategyQualificationFromRows, type StoredBacktest } from './evidence.js';
+import { strategyStatsFromCohort, type StrategyStats } from './lab.js';
 import type { QualificationReport } from './qualification.js';
 
 const text = (value: unknown) => {
@@ -13,11 +14,20 @@ const text = (value: unknown) => {
   return value;
 };
 
-export async function postgresStrategyQualification(query: PgQuery, strategyId: string): Promise<QualificationReport> {
-  const rows: StoredBacktest[] = (await query(`SELECT id, instrument, interval, created_at::text AS created_at, result
+/** The backtest evidence rows on PostgreSQL, in the incumbent order and field types. */
+export async function postgresBacktestRows(query: PgQuery, strategyId: string): Promise<StoredBacktest[]> {
+  return (await query(`SELECT id, instrument, interval, created_at::text AS created_at, result
     FROM backtests WHERE strategy_id=$1 ORDER BY ${EVIDENCE_ORDER}`, [strategyId])).map(row => ({
     id: text(row.id), instrument: text(row.instrument), interval: text(row.interval),
     created_at: postgresInteger(row.created_at), result: text(row.result),
   }));
-  return strategyQualificationFromRows(strategyId, rows);
+}
+
+export async function postgresStrategyQualification(query: PgQuery, strategyId: string): Promise<QualificationReport> {
+  return strategyQualificationFromRows(strategyId, await postgresBacktestRows(query, strategyId));
+}
+
+/** strategyStats (lab/lab.ts) on PostgreSQL: the same cohort and stats from this store's backtest rows. */
+export async function postgresStrategyStats(query: PgQuery, strategyId: string): Promise<StrategyStats> {
+  return strategyStatsFromCohort(cohortFromRows(strategyId, await postgresBacktestRows(query, strategyId)));
 }

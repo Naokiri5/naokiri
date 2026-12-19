@@ -199,8 +199,7 @@ describe('scan decision evidence: PostgreSQL rehearsal and SQLite agree', () => 
   it('keeps the evidence chronology recall requires: snapshot, report, decision row, then DECISION event', async () => {
     await importSnapshot();
     const cand = candidate('cand-scan-chrono', instrument, last);
-    const { context, proposalTicker } = buildCandidateContext(cand);
-    const out = await evaluatePostgresCandidate(session(), { context, reason: 'fixture proposal', proposalTicker, correlatedOpen: 0, riskGate });
+    const out = await evaluatePostgresCandidate(session(), { candidate: cand, reason: 'fixture proposal', riskGate });
     const snap = Number((await query('SELECT created_at::text AS t FROM ditas_snapshots WHERE id=$1', [out.context.memorySnapshotId]))[0].t);
     const asOf = JSON.parse(String((await query('SELECT payload FROM ditas_snapshots WHERE id=$1', [out.context.memorySnapshotId]))[0].payload)).asOf;
     const decided = Number((await query('SELECT created_at::text AS t FROM decisions WHERE id=$1', [out.report.id]))[0].t);
@@ -216,8 +215,12 @@ describe('scan decision evidence: PostgreSQL rehearsal and SQLite agree', () => 
     const sqliteBefore = sqliteCounts();
     const pgBefore = await pgCounts();
     const cand = candidate('cand-scan-e2e', instrument, last);
-    const { context, proposalTicker } = buildCandidateContext(cand);
-    const out = await evaluatePostgresCandidate(session(), { context, reason: 'fixture proposal', proposalTicker, correlatedOpen: 0, riskGate });
+    const cursors: number[] = [];
+    const out = await evaluatePostgresCandidate(session(), { candidate: cand, reason: 'fixture proposal', riskGate,
+      scanCheckpoint: cursor => { cursors.push(cursor); return { version: 1, key: 'k', settlementCursor: cursor, expiresAt: Date.now() + 60_000, waitEligible: true }; } });
+    // The checkpoint is made from PostgreSQL's own settlement cursor, read just before the decision.
+    expect(cursors).toEqual([0]);
+    expect(out.report.scanCheckpoint).toMatchObject({ settlementCursor: 0 });
     expect(out.context.memorySnapshotId).toEqual(expect.any(String));
     expect(out.consensus.commit_receipt).toEqual(expect.any(String));
     expect(out.report.consensus.id).toBe(out.consensus.consensus_id);

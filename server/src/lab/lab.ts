@@ -85,7 +85,12 @@ export { oosCohort, strategyQualification } from './evidence.js';
 import { oosCohort, strategyQualification } from './evidence.js';
 
 export function strategyStats(strategyId: string) {
-  const cohort = oosCohort(strategyId);
+  return strategyStatsFromCohort(oosCohort(strategyId));
+}
+export type StrategyStats = ReturnType<typeof strategyStats>;
+
+/** The stats the scanner and lab show for one cohort (shared by every store's reader). */
+export function strategyStatsFromCohort(cohort: ReturnType<typeof oosCohort>) {
   if (!cohort?.trades.length) return null;
   const { modelVersion, instruments, trades } = cohort;
   return { ...stats(trades), modelVersion, instruments, monteCarlo: monteCarlo(trades.map((trade) => trade.r)) };

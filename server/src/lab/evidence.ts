@@ -22,7 +22,8 @@ export function oosCohort(strategyId: string) {
   return cohortFromRows(strategyId, evidenceRows(strategyId));
 }
 
-function cohortFromRows(strategyId: string, rows: readonly StoredBacktest[]) {
+/** The out-of-sample cohort from stored backtest rows in EVIDENCE_ORDER; each store reads the rows, this decides. */
+export function cohortFromRows(strategyId: string, rows: readonly StoredBacktest[]) {
   const definition = strategyById(strategyId); if (!definition) return null;
   const parsed = rows.map(row => ({ row, result: P<BtResult>(row.result) }));
   const legacy = { modelVersion: 1, instruments: new Set<string>(), trades: [] as BtTrade[] };
