@@ -5,6 +5,10 @@
  *   stage <file> <new-directory>  isolated encrypted restore rehearsal (offline only)
  *   inventory <staged-directory>  write a private row/schema inventory without opening runtime storage
  *   import-postgres <staged-directory> <mia_rehearsal_name> [--dry-run]  isolated PostgreSQL import and reconciliation
+ *   integrity-postgres <mia_rehearsal_name>                   takeover integrity checks on an imported schema (read only)
+ *   compare-postgres <staged-directory> <mia_rehearsal_name> [--final]  the staged SQLite copy and the schema, side by side (read only);
+ *                      --final also fails while the book is not flat and settled (cutover copy)
+ *   rehearse-engine <mia_rehearsal_name>                      one offline engine tick on the schema; books nothing
  *   list               list complete backups, newest first
  * Online and production backups require MIA_BACKUP_KEY in the environment.
  */
@@ -31,6 +35,46 @@ try {
     console.log(report.persisted
       ? `PostgreSQL import verified and persisted: ${report.verifiedTables.length} tables. Production runtime is NOT activated.`
       : `PostgreSQL dry run verified and rolled back: ${report.verifiedTables.length} tables. Nothing persisted; production runtime is NOT activated.`);
+  } else if (cmd === 'integrity-postgres' || cmd === 'compare-postgres' || cmd === 'rehearse-engine') {
+    const schema = cmd === 'compare-postgres' ? destination : arg;
+    const staged = cmd === 'compare-postgres' ? arg : undefined;
+    const final = cmd === 'compare-postgres' && extra.length === 1 && extra[0] === '--final';
+    if (!schema || (extra.length && !final) || (cmd !== 'compare-postgres' && destination))
+      throw new Error(`usage: backup ${cmd} ${cmd === 'compare-postgres' ? '<staged-directory> ' : ''}<mia_rehearsal_name>${cmd === 'compare-postgres' ? ' [--final]' : ''}`);
+    const { withMigrationDatabase } = await import('./postgresMigrationCli.js');
+    const { PostgresRehearsalSession } = await import('./postgresRehearsalSession.js');
+    const tools = await import('./postgresRehearsalTools.js');
+    // Open (and checksum) the staged copy before connecting, so a bad directory fails without touching PostgreSQL.
+    const snapshot = staged ? (await import('./migrationInventory.js')).openVerifiedStagedSnapshot(staged) : undefined;
+    try {
+      const ok = await withMigrationDatabase(`mia-rehearsal-${cmd}`, async query => {
+        const session = new PostgresRehearsalSession(query, schema);
+        if (cmd === 'integrity-postgres') {
+          const result = await tools.rehearsalIntegrity(session);
+          for (const c of result.checks) console.log(`  ${c.ok ? '✓' : '✗'} ${c.name}: ${c.detail}`);
+          console.log(result.ok ? `Integrity checks passed on ${schema}.` : `Integrity checks FAILED on ${schema}.`);
+          return result.ok;
+        }
+        if (cmd === 'compare-postgres') {
+          const report = await tools.compareStores(snapshot!.db, snapshot!.marker.schema, session);
+          for (const d of report.differences) console.log(`  ✗ ${d.field}: sqlite=${String(d.sqlite)} postgres=${String(d.postgres)}`);
+          for (const t of report.tablesDiffering) console.log(`  ✗ table ${t}: rows or content differ`);
+          for (const b of report.cutoverBlockers) console.log(`  ${final ? '✗' : '!'} not ready to switch: ${b}`);
+          console.log(`  tables compared by content: ${report.tablesCompared}`);
+          console.log(`  rows: ${Object.entries(report.postgres.rows).map(([t, n]) => `${t}=${n}`).join(' ')}`);
+          console.log(`  paper cash units: ${report.postgres.cashUnits}; last audit hash: ${report.postgres.lastAuditHash ?? 'none'}`);
+          console.log(report.equal ? `Stores match (${schema}).` : `Stores DIFFER: ${report.differences.length} field(s), ${report.tablesDiffering.length} table(s).`);
+          if (final && report.cutoverBlockers.length) console.log('Not a cutover copy: the book is not flat and settled.');
+          return report.equal && (!final || report.cutoverBlockers.length === 0);
+        }
+        const report = await tools.rehearseEngine(session);
+        for (const lane of report.tick.lanes) console.log(`  ${lane.status === 'FAILED' ? '✗' : '·'} ${lane.lane}: ${lane.status}${lane.reason ? ` (${lane.reason})` : ''}`);
+        for (const problem of report.problems) console.log(`  ✗ ${problem}`);
+        console.log(report.ok ? `Engine rehearsal passed on ${schema}; lease released, nothing booked.` : `Engine rehearsal FAILED on ${schema}${report.leaseReleased ? '' : ' (lease NOT released; it expires after its TTL)'}.`);
+        return report.ok;
+      });
+      process.exitCode = ok ? 0 : 1;
+    } finally { snapshot?.db.close(); }
   } else {
     // Reject invalid staging calls before importing modules that initialize runtime storage.
     const evidence = process.env.MIA_EVIDENCE_KEY;
@@ -56,7 +100,7 @@ try {
       console.log(`Staged verified snapshot schema v${manifest.schema} in a new isolated directory. Production readiness is NOT certified.`);
     }
     else if (cmd === 'list') { for (const m of listBackups()) console.log(`${new Date(m.createdAt).toISOString()}  ${m.file}  ${m.bytes} bytes  schema v${m.schema}${m.encrypted ? '  encrypted' : ''}`); }
-    else { console.error('usage: backup create | verify <file> | stage <file> <new-directory> | inventory <staged-directory> | import-postgres <staged-directory> <mia_rehearsal_name> [--dry-run] | list'); process.exitCode = 2; }
+    else { console.error('usage: backup create | verify <file> | stage <file> <new-directory> | inventory <staged-directory> | import-postgres <staged-directory> <mia_rehearsal_name> [--dry-run] | integrity-postgres <mia_rehearsal_name> | compare-postgres <staged-directory> <mia_rehearsal_name> [--final] | rehearse-engine <mia_rehearsal_name> | list'); process.exitCode = 2; }
   }
 } catch (e: any) { console.error(`✖ ${e?.message ?? e}`); process.exitCode = 1; }
 finally { closeDb?.(); }

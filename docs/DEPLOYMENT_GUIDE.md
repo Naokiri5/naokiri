@@ -373,6 +373,9 @@ Official capability references: [Function limits](https://vercel.com/docs/functi
 [Fastify Workflow integration](https://workflow-sdk.dev/docs/getting-started/fastify).
 These are deployment options, not a declaration of an activated or verified hosted runtime.
 
+After an import, `integrity-postgres`, `compare-postgres` and `rehearse-engine` check the imported schema (runbook
+Phase A steps 4–6); they accept only a `mia_rehearsal_*` schema and never make PostgreSQL the writer.
+
 The planned single-writer switch, its go/no-go checklist and the rollback procedure are in
 [`docs/brainos/CUTOVER_RUNBOOK.md`](brainos/CUTOVER_RUNBOOK.md). It cannot be executed yet.
 

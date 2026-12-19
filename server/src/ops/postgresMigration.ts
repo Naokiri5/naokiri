@@ -122,6 +122,29 @@ async function digestTarget(query: PgQuery, table: string, columns: Column[]) {
   }
   return digest.finish();
 }
+/** The importer's typed content digest of one SQLite table, read in primary-key order, without importing it. */
+function sourceDigest(source: DatabaseSync, table: string, columns: Column[]) {
+  const read = source.prepare(`SELECT ${columns.map(c => safeName(c.name)).join(', ')} FROM ${safeName(table)} ORDER BY ${selectOrder(orderedPk(columns))}`);
+  read.setReadBigInts(true);
+  const digest = createTableDigest(columns.map(c => c.name));
+  for (const raw of read.iterate()) digest.add(normalize(columns, raw, true));
+  return digest.finish();
+}
+
+/**
+ * Cutover rehearsal: every canonical table's row count and typed content digest on both stores, with the encoding
+ * the importer reconciles with. `query` must already be scoped to the imported schema (a rehearsal read snapshot).
+ */
+export async function compareTableDigests(source: DatabaseSync, version: number, query: PgQuery) {
+  const catalog = trustedCatalog(source, version);
+  const tables: { table: string; sqlite: { rows: string; dataSha256: string }; postgres: { rows: string; dataSha256: string } }[] = [];
+  for (const table of catalog.tables) {
+    const columns = tableColumns(source, table.name);
+    tables.push({ table: table.name, sqlite: sourceDigest(source, table.name, columns), postgres: await digestTarget(query, table.name, columns) });
+  }
+  return tables;
+}
+
 async function mapSequences(source: DatabaseSync, query: PgQuery, schema: string, identities: {table:string,column:string}[]) {
   const read = source.prepare('SELECT name, seq FROM sqlite_sequence ORDER BY name');
   read.setReadBigInts(true);

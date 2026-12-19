@@ -39,7 +39,7 @@ one database to the other mid-flight.
 | 5 | `storeAuthority` required on entry and approval requests | type + test | **NOT IMPLEMENTED** |
 | 6 | Composition root can select the PostgreSQL engine driver | config + startup test | **NOT IMPLEMENTED** |
 | 7 | `MIA_FINANCIAL_WRITER=postgres` accepted only with the checks above | `financialWriter` test | **NOT IMPLEMENTED** (refused) |
-| 8 | Phase A rehearsal passed (needs the operator commands marked in section 4) on a copy of the real backup within the last 7 days | rehearsal log, section 4 | Not run |
+| 8 | Phase A rehearsal passed on a copy of the real backup within the last 7 days | rehearsal log, section 4 | Not run |
 | 9 | Rollback rehearsed end to end (section 7.1) | rehearsal log | Not run |
 | 10 | Owner says "switch" in writing, naming the commit and the window | owner message | **Owner decision** |
 
@@ -65,17 +65,31 @@ Run on a protected, isolated machine with `MIA_OFFLINE=1`. Use a **new** schema 
    The importer accepts schema versions 15–18 (current: 18). It refuses an existing schema, checks every table's row
    count and typed row hashes, and stores a receipt in `mia_migration_receipt`. A newer schema version needs an
    importer update first.
-4. Run the takeover integrity checks against the imported schema (`PostgresIntegrity.check`): quick check, schema,
-   audit chain, decision-memory chain, ledger reconcile, paper fill evidence, protective stops. All must pass.
-   **NOT IMPLEMENTED as a command**: the checks exist and are tested, but there is no operator CLI to run them on a
-   named schema yet.
-5. Compare money and state between the staged SQLite file and the schema: paper cash (exact decimal), open
-   positions (must be zero for a cutover copy), session state, the last audit and memory chain hashes. The importer's
-   receipt already proves row-for-row equality; this step is the human-readable cross-check. **NOT IMPLEMENTED as a
-   command**: run the queries by hand until a report command exists.
-6. Run the engine driver against the rehearsal schema for at least one full cadence of every lane, offline, and
-   confirm: takeover stored, protection COMPLETED, background integrity refresh stored with source `runtime`.
-   **NOT IMPLEMENTED as a command**: today this is covered only by `server/test/postgres-engine.test.ts`.
+4. Run the takeover integrity checks on the imported schema: quick check, schema, audit chain, decision-memory chain,
+   ledger reconcile, paper fill evidence, protective stops. All must pass (exit code 0).
+   ```sh
+   MIA_OFFLINE=1 npm run backup -- integrity-postgres mia_rehearsal_n
+   ```
+5. Compare the staged SQLite copy with the schema. Every canonical table is compared by row count and by the
+   importer's typed digest of every column of every row, so a changed fee or quantity cannot match. A readable
+   summary sits beside it: orders by status, open positions, paper cash in exact ledger units, unreconciled orders,
+   positions without a stop, active protection incidents, session states, and the last audit and memory hashes.
+   Every difference fails the command. It also lists what keeps the book from being switched: positions not
+   CLOSED, pending approvals, active orders, active incidents, unreconciled orders, sessions not CLOSED. A rehearsal
+   copy may have these; with `--final` they fail the command, which the cutover copy must pass. Run this before
+   step 6, which writes run state to the schema.
+   ```sh
+   MIA_OFFLINE=1 npm run backup -- compare-postgres /protected/rehearsal-N mia_rehearsal_n
+   ```
+6. Run one offline engine tick on the schema: takeover with its checks, protection, the background lane. It books
+   nothing (no decisions are handed over), writes only run state to the rehearsal schema (lease, lane
+   checkpoints, the integrity record) and releases its lease. An open position without market data fails
+   protection, as it should.
+   ```sh
+   MIA_OFFLINE=1 npm run backup -- rehearse-engine mia_rehearsal_n
+   ```
+   All three commands use the migration connection (`MIA_POSTGRES_MIGRATION_URL`, verified TLS) and accept only a
+   `mia_rehearsal_*` schema.
 7. Record the commit, backup file name, schema name, receipt digest and every check result in the rehearsal log.
    Then drop the rehearsal schema.
 
@@ -103,7 +117,9 @@ Pick a quiet window. Allow at least 2 hours. One person runs it; the owner is re
 **B3. Load PostgreSQL**
 
 9. Stage the final backup and import it into the production schema exactly as in Phase A steps 2–3 (dry run first).
-10. Re-run Phase A steps 4–5 on the production schema. Any difference stops the cutover: go to section 7.1.
+   Today the importer and the rehearsal commands only accept a `mia_rehearsal_*` schema; naming the schema the
+   runtime will use belongs to go/no-go row 6 (**NOT IMPLEMENTED**).
+10. Re-run Phase A steps 4–5 on the production schema, step 5 with `--final` (the copy must be flat and settled). Any difference stops the cutover: go to section 7.1.
 11. Set `MIA_POSTGRES_STORAGE_QUOTA_MB` to the database plan's storage limit. Without it the risk gate refuses every
     entry (by design).
 
@@ -170,7 +186,5 @@ then, delete nothing.
 - Scan lane writing decision evidence to PostgreSQL (go/no-go 4).
 - Required `storeAuthority` on entry and approval requests (5).
 - Composition-root selection of the PostgreSQL engine and an authorized `MIA_FINANCIAL_WRITER=postgres` (6, 7).
-- Operator commands for Phase A steps 4–6: integrity check, state comparison report and an offline engine run on a
-  named schema.
 - A PostgreSQL → SQLite reverse export, or the owner's written acceptance of 7.2 step 4.
 - G0 host and G1 database (1, 2), then G4–G10 as listed in `DRAFT_RECOVERY_REGISTRY.md`.

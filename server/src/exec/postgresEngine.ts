@@ -142,6 +142,17 @@ export class PostgresEngine {
     return { fence, takeover, reason: null };
   }
 
+  /**
+   * Give up the lease (an orderly stop); the next holder runs its own takeover. True when this engine held no lease
+   * or its exact generation was released; false when the release failed (the lease then expires after its TTL).
+   */
+  async release(): Promise<boolean> {
+    const fence = this.fence;
+    this.fence = null;
+    if (!fence) return true;
+    try { return await this.leases.release(fence); } catch { return false; }
+  }
+
   /** Last non-fatal takeover problem (session recovery), for the operator. */
   lastError: string | null = null;
 
