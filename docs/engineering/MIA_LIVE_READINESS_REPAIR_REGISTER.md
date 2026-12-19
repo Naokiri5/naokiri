@@ -2,6 +2,8 @@
 
 This register maps all 50 findings in the November 22, 2026 live-trading audit to their canonical owners and acceptance evidence. The code baseline is `main@dc6bc1b`. MIA's autonomy target is a supervised progression from reproducible research to automated PAPER operation, followed by independently certified, explicitly authorized bounded LIVE execution. The existing decision, risk, OMS, ledger, and release-gate services own that progression. [Existing DEMO/LIVE integration record](MIA_DEMO_LIVE_INTEGRATION.md)
 
+The Binance foundation on the review branch adds strict, offline-testable Spot filter parsing and an isolated LIVE-intent reservation journal. Neither is wired to `routeEntry`, the paper OMS, or an order transport; there is still no signer implementation, reconciliation client, or executable LIVE venue. This is groundwork, not a live-readiness claim.
+
 **Foundation** identifies a narrowly scoped change in this work. **Existing** identifies behavior or evidence already on the baseline. **Unmerged** identifies related branch work. **Open** identifies engineering or evidence still required. A focused test supports the behavior it exercises. Venue, operating, and release claims require the corresponding external or prospective evidence.
 
 ## Execution lifecycle and account isolation
@@ -10,16 +12,16 @@ One order lifecycle should own intent, protection, fills, uncertain outcomes, an
 
 | Audit | Canonical owner | Progress and acceptance evidence |
 | --- | --- | --- |
-| 1 | OMS and venue ports | **Open.** Certify one venue adapter against account permissions, venue order IDs, and integration tests. |
-| 2 | Signing boundary and release gates | **Open.** Certify an isolated, trade-scoped signer with per-order policy, disabled withdrawals, and rotation procedures. |
+| 1 | OMS and venue ports | **Foundation.** Binance Spot filters are parsed and locally checked offline. No order transport, account-permission verification, venue certification, or integration test exists. |
+| 2 | Signing boundary and release gates | **Foundation.** A single-order, trade-scoped signer port is typed; no signer, key handling, transaction firewall, withdrawal isolation, or rotation procedure exists. G07 remains NOT_IMPLEMENTED. |
 | 3 | Mode and release gates | **Existing.** LIVE is locked. Activation requires build-specific G01–G14 evidence, independent approval, and explicit owner authorization. |
 | 4 | Parity contract and OMS | **Foundation.** Harden final risk, control, and expiry checks in the unwired contract. Production wiring requires durable reservation and reconciliation. |
-| 5 | OMS and database | **Open.** Persist an account-scoped order intent and stable client order ID before submission. Test crashes before and after submission. |
-| 6 | Parity contract and venue reconciliation | **Foundation.** Ambiguous or malformed receipts enter `UNKNOWN` in the contract. Durable recovery still needs an authenticated venue lookup by original client order ID. |
+| 5 | OMS and database | **Foundation.** An additive LIVE-only table now reserves an account-scoped idempotency key and stable Binance-compatible client ID; a repeated key with different intent is rejected. It is not connected to the OMS; crash injection around an actual venue write remains unproven. |
+| 6 | Parity contract and venue reconciliation | **Foundation.** The contract and inert store retain uncertain states and prohibit re-submission. Canceled/expired states and stable venue-order identity are modeled; identical terminal reports are idempotent. No authenticated Binance lookup by original client order ID exists, so `UNKNOWN` cannot yet be safely resolved. |
 | 7 | OMS and venue state | **Unmerged.** Reuse #97's account-scoped reducer. Prove persisted partial fills, cancellations, rejections, and unknown outcomes across restarts. |
 | 8 | OMS protection and venue adapter | **Open.** Verify exchange-accepted stop quantity and status and quarantine entries when protection is unavailable. |
 | 9 | Position monitor and venue protection | **Existing.** PAPER relies on the application monitor. LIVE requires native protection as the primary control and tested recovery monitoring. |
-| 10 | OMS and ledger | **Open.** Scope orders, fills, positions, reservations, risk budgets, and reconciliation to the same account and environment identity. |
+| 10 | OMS and ledger | **Open.** Existing paper accounting remains separate. Live orders, fills, positions, balances, risk budgets, and reconciliation are not yet account/environment-scoped in the canonical OMS and ledger. |
 
 ## Risk policy and capital protection
 

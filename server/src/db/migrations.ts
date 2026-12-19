@@ -113,6 +113,27 @@ const MIGRATIONS: string[] = [
   CREATE TABLE runtime_leases (name TEXT PRIMARY KEY, holder TEXT NOT NULL, acquired_at INTEGER NOT NULL,
     renewed_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
   `,
+  // v6 — inert LIVE intent reservations. No venue adapter or signer consumes this table yet.
+  `
+  CREATE TABLE live_order_intents (
+    id TEXT PRIMARY KEY,
+    environment TEXT NOT NULL CHECK (environment = 'LIVE'),
+    venue TEXT NOT NULL CHECK (venue = 'binance'),
+    account_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    client_order_id TEXT NOT NULL,
+    instrument TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('RESERVED','SUBMITTING','UNKNOWN','ACKNOWLEDGED','PARTIALLY_FILLED','FILLED','REJECTED','CANCELED','EXPIRED','EXPIRED_IN_MATCH')),
+    venue_order_id TEXT,
+    reason_code TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (environment, account_id, idempotency_key),
+    UNIQUE (venue, account_id, client_order_id)
+  );
+  CREATE INDEX live_order_intents_recovery ON live_order_intents(status, updated_at);
+  `,
 ];
 
 /** `target` lets upgrade tests stop at an older schema version; production always migrates to the latest. */

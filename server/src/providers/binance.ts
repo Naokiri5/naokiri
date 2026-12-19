@@ -1,5 +1,6 @@
 import { fetchProvider, registerProvider, setRateLimit } from './http.js';
 import type { Candle } from '../market/types.js';
+import { parseBinanceSpotExchangeInfo, type BinanceSpotExchangeInfo } from '../exec/binanceSpot.js';
 
 /** Binance public market-data mirror (data-api.binance.vision). Read-only, no key. */
 const BASE = 'https://data-api.binance.vision/api/v3';
@@ -21,8 +22,12 @@ export async function tickers24h(): Promise<Ticker24[]> {
     bidPrice: +t.bidPrice, askPrice: +t.askPrice,
   }));
 }
+async function rawExchangeInfo(): Promise<unknown> {
+  return fetchProvider('binance', `${BASE}/exchangeInfo?permissions=SPOT`, { timeoutMs: 20_000 });
+}
+/** Existing paper market-catalog contract; intentionally independent of strict LIVE filters. */
 export async function exchangeInfo(): Promise<SymbolRules[]> {
-  const raw = await fetchProvider('binance', `${BASE}/exchangeInfo?permissions=SPOT`, { timeoutMs: 20_000 });
+  const raw: any = await rawExchangeInfo();
   return raw.symbols.map((s: any) => {
     const f = (t: string) => s.filters.find((x: any) => x.filterType === t) ?? {};
     return {
@@ -31,6 +36,10 @@ export async function exchangeInfo(): Promise<SymbolRules[]> {
       minNotional: +(f('NOTIONAL').minNotional ?? f('MIN_NOTIONAL').minNotional ?? 0),
     };
   });
+}
+/** Strict, per-symbol LIVE-preflight metadata; no order transport or signer is wired to it. */
+export async function exchangeInfoForSpotPreflight(): Promise<BinanceSpotExchangeInfo> {
+  return parseBinanceSpotExchangeInfo(await rawExchangeInfo());
 }
 export async function klines(symbol: string, interval: string, limit = 300): Promise<Candle[]> {
   const raw: any[] = await fetchProvider('binance', `${BASE}/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`);

@@ -42,10 +42,10 @@ The stacked PRs are **not merged by this PR**; this avoids pulling unrelated cha
 ## Invariants and limitations
 
 1. Current demo execution continues through the original `bot/bot.ts → exec/oms.ts → risk/gate.ts → portfolio/ledger.ts` path. This change does **not** replace the OMS or alter financial writes.
-2. The guarded TypeScript `routeEntry()` is **prototype-level** until adapters are wired to an atomic persisted reservation and real broker reconciliation. Do not call it from the bot without that work.
+2. The guarded TypeScript `routeEntry()` is **prototype-level** until adapters are wired to an atomic persisted reservation and real broker reconciliation. A LIVE-only reservation journal now exists as groundwork but is not connected to it. Do not call it from the bot without the remaining work.
 3. `LIVE` and `BOUNDED_LIVE` remain **locked**. A TypeScript interface is not a certified signer, external protective stop or executable brokerage connection.
 4. Never blindly retry a live venue call with an unknown outcome; reconcile against its stable client order ID first.
-5. Extend schema with explicit environment and account scopes before any real venue implementation; keep simulated and real funds separate.
+5. Keep every live financial record explicitly scoped by environment and account; the new intent journal does not scope or reconcile canonical orders, fills, positions, balances or ledger entries.
 6. Any change to financial state requires CI green, crash injection, restore/recovery, browser checks, owner-authorized release, security review and independent venue testing.
 7. A READY frontend or test-runner does not mean the long-running Fastify bot is deployed. MIA needs persistent backend compute and backed-up storage.
 
@@ -68,4 +68,12 @@ Offline standalone parity-package compile/tests passed before the import, but **
 
 ## Next safe coding milestone
 
-Create a small PR to adapt the current **paper OMS** to the shared intent metadata without changing paper fills, stops or ledger results. Then add atomic environment/account-scoped reservation, fencing and an order reducer **by adapting PR #97**, followed by TESTNET-only venue protocol tests using PR #92. Enable real-money trading only after G01–G14, independent review, owner reauthorization, native protection and recoverable financial accounting.
+Before any execution wiring, implement and independently review authenticated Binance lookup by stable client order ID, crash/restart reconciliation, exchange-native protection, account/balance and fill/fee reconciliation, and an external isolated signer/firewall. Then adapt the existing OMS through an account/environment-scoped order reducer without changing PAPER fills, stops or ledger results. TESTNET protocol testing requires separate authorization and must not place orders under the current development constraint. Enable real-money trading only after G01–G14, independent review, owner reauthorization, native protection and recoverable financial accounting.
+
+## Binance Spot foundation on the review branch
+
+The review branch adds `server/src/exec/binanceSpot.ts` for strict parsing of Binance `PRICE_FILTER`, `LOT_SIZE`, `MARKET_LOT_SIZE`, `MIN_NOTIONAL` and `NOTIONAL` data, plus exact decimal quantity-step and reference-notional checks. Existing `exchangeInfo()` keeps its prior paper market-catalog contract; `exchangeInfoForSpotPreflight()` isolates strict metadata and reports rejected symbols individually so one unsupported filter cannot discard valid symbols. Disabled zero-valued PRICE_FILTER components are retained. The MARKET_LOT_SIZE parser accepts a zero minimum quantity but requires positive maximum and step values because those filters have no documented disable-by-zero rule. A successful local check is provisional and still requires authoritative venue validation.
+
+`BinanceSpotTradeSigner` is a trade-scoped **interface only** for one LIVE Spot market-order request. No signer, secret/key support, signature generation, private endpoint, order transport or runtime instance exists. Migration v6 and `server/src/exec/liveIntentStore.ts` add a LIVE-only, account-scoped reservation record with a stable client order ID, mismatched-intent collision rejection, UNKNOWN/SUBMITTING recovery states, Binance canceled/expired states, and idempotent repeats of identical terminal state/order-ID reports. Conflicting venue order IDs and terminal rewrites fail closed. The store is intentionally not wired to `routeEntry`, the paper OMS or any venue.
+
+The new tests use synthetic metadata and the local SQLite store only. They were added but not run. The store does not reconcile with Binance, persist normalized fills/commissions, update positions or ledger entries, or prove crash recovery across a real submission. G07 and G12 therefore remain blocked, LIVE remains locked, and no readiness claim is made.
