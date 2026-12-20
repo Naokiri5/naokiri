@@ -5,8 +5,10 @@ Step 2 **in progress**: the emergency actions are done (`POST /api/emergency/:ac
 stop on PostgreSQL, `exec/postgresEmergency.ts`, `test/emergency-paired.test.ts`). Close-all still refuses on PostgreSQL
 because it needs the owner step-up check (group D). On PostgreSQL the halt (control flags, session halt, cancelled
 approvals) commits first in one transaction; audit, alert and the protection check cannot roll it back, and a damaged
-control value, audit chain or session record is reported, not allowed to block the kill switch. `POST /api/control` and
-the other owner actions are next. The owner-session check on a PostgreSQL API still reads the SQLite sign-in tables
+control value, audit chain or session record is reported, not allowed to block the kill switch. `POST /api/control` is moved for
+the changes that only reduce risk (pause, kill switch, disabling strategies); a change that raises risk (mode, resume,
+clearing the kill switch, re-enabling a strategy) needs the owner step-up and refuses on PostgreSQL with nothing written.
+Both stores now use one rule for which changes raise risk (`controlRaisesRisk`). The other owner actions are next. The owner-session check on a PostgreSQL API still reads the SQLite sign-in tables
 (group D). Steps 3–7 not started.
 
 ## Why

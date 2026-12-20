@@ -1,6 +1,6 @@
 import { ditasRoutes } from '../ditas/routes.js';
 import { refusalBody, refusedOnStores, sqliteApiStores, type ApiStores } from './stores.js';
-import { PostgresEmergency } from '../exec/postgresEmergency.js';
+import { controlRaisesRisk, PostgresEmergency } from '../exec/postgresEmergency.js';
 import { acknowledgeEvidenceFindings, evaluateEvidenceIntegrity, MAX_ACKNOWLEDGE } from '../ditas/evidenceIntegrity.js';
 import { recentChoiceShadows } from '../ditas/memory.js';
 import { paperChoiceOutcomes } from '../ditas/execution.js';
@@ -609,7 +609,7 @@ export async function routes(app: FastifyInstance, opts: { stores?: ApiStores } 
     return { policy: currentPolicy(), defaults: DEFAULT_POLICY, history: policyHistory().slice(0, 20), account: acct, control: getControl(), display: displayMode(), positions: pos, correlation: { instruments: pos.map((p) => p.instrument), matrix: corr }, protection: oms.protectPositions(), incidents: listIncidents(), gates: releaseGates() };
   });
   app.post('/api/risk/policy', async (req) => { const b = z.object({ policy: z.unknown(), password: PW.optional() }).strict().parse(req.body ?? {}); stepUp(req, b); return acceptPolicy('owner', b.policy); });
-  app.post('/api/control', async (req) => {
+  app.post('/api/control', async (req, reply) => {
     const strategies = z.array(z.string().max(60)).max(50).optional();
     const b = z.object({
       mode: z.enum(['OBSERVE', 'PAPER', 'APPROVAL', 'BOUNDED_LIVE']).optional(),
@@ -617,6 +617,13 @@ export async function routes(app: FastifyInstance, opts: { stores?: ApiStores } 
       disabledStrategies: strategies, expectedDisabledStrategies: strategies, password: PW.optional(),
     }).parse(req.body);
     const { password, expectedDisabledStrategies, ...patch } = b;
+    if (pgEmergency) {
+      const r = await pgEmergency.control('owner', patch, expectedDisabledStrategies);
+      if (r.ok) return r.control;
+      if (r.reason === 'STALE_STRATEGIES') throw httpError(409, 'Strategy controls changed. Check the refreshed list before trying again.');
+      // Risk-raising changes need the owner step-up, which moves with group D (API_POSTGRES_PLAN.md step 5).
+      return reply.code(503).send(refusalBody);
+    }
     // Anything that INCREASES risk needs the passphrase: mode changes, clearing an emergency, resuming after a pause,
     // and re-enabling strategies (the last two previously needed only a session).
     const cur = getControl();
@@ -628,8 +635,7 @@ export async function routes(app: FastifyInstance, opts: { stores?: ApiStores } 
       }
     };
     if (expectedDisabledStrategies) checkStrategies(cur.disabledStrategies);
-    const reEnables = !!patch.disabledStrategies && cur.disabledStrategies.some((s) => !patch.disabledStrategies!.includes(s));
-    if (patch.mode || patch.emergency === false || patch.pausedNewOrders === false || reEnables) stepUp(req, b);
+    if (controlRaisesRisk(cur, patch)) stepUp(req, b);
     return tx(() => {
       const paperRequested = patch.mode === 'PAPER' || patch.mode === 'APPROVAL';
       const current = getControl();

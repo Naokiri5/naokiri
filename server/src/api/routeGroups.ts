@@ -159,4 +159,6 @@ export const API_ROUTE_GROUPS: Readonly<Record<string, ApiRouteGroup>> = {
 export const POSTGRES_READY_ROUTES: ReadonlySet<string> = new Set<string>([
   // Step 2: pause, cancel-pending, protect and stop. close-all still refuses on PostgreSQL (owner step-up, group D).
   'POST /api/emergency/:action',
+  // Risk-reducing changes only (pause, kill switch, disable strategies); risk-raising ones refuse (owner step-up, group D).
+  'POST /api/control',
 ]);

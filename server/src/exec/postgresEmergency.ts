@@ -11,7 +11,7 @@
  * Close-all is not here: it needs the owner step-up check, which moves with group D.
  */
 import { bus } from '../core/bus.js';
-import { displayMode, planControlUpdate, type ControlState } from '../core/mode.js';
+import { controlAuthorityFrom, displayMode, planControlUpdate, type ControlState } from '../core/mode.js';
 import { appendPostgresJournal } from '../journal/postgresJournal.js';
 import { DEFAULT_NOTIFY_PREFS, notificationRecord, sendTelegram, type NotifyPrefs } from '../notify/notify.js';
 import { BRAINOS_SESSION_ID } from '../ops/sessionContract.js';
@@ -41,6 +41,31 @@ export async function updatePostgresControl(query: PgQuery, actor: string, patch
 async function writeControl(query: PgQuery, to: ControlState, at: number) {
   await query(`INSERT INTO settings(key,value,updated_at) VALUES('control',$1,$2)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, [JSON.stringify(to), at]);
+}
+
+/**
+ * The stored control value under FOR UPDATE. Malformed JSON reads as absent, so a halt starts from the safe default
+ * (OBSERVE); `unreadable` tells the caller to always rewrite it and to say so, since its strategy list is lost.
+ */
+async function lockedControlValue(query: PgQuery): Promise<{ value: Partial<ControlState>; unreadable: boolean }> {
+  const [row] = await query(`SELECT value FROM settings WHERE key='control' FOR UPDATE`);
+  if (!row) return { value: {}, unreadable: false };
+  try {
+    const value = JSON.parse(String(row.value)) as unknown;
+    if (value && typeof value === 'object' && !Array.isArray(value)) return { value: value as Partial<ControlState>, unreadable: false };
+  } catch { /* reported below */ }
+  return { value: {}, unreadable: true };
+}
+
+const UNREADABLE_CONTROL_NOTE = 'Stored owner control was unreadable; reset to the safe default (OBSERVE). Earlier disabled strategies could not be kept.';
+
+/** The owner-control fields an API caller may set. */
+export type ControlPatch = Partial<Pick<ControlState, 'mode' | 'pausedNewOrders' | 'emergency' | 'disabledStrategies'>>;
+
+/** Whether a control change raises risk, so it needs the owner step-up (the /api/control rule). */
+export function controlRaisesRisk(current: ControlState, patch: ControlPatch) {
+  const reEnables = !!patch.disabledStrategies && current.disabledStrategies.some(s => !patch.disabledStrategies!.includes(s));
+  return !!patch.mode || patch.emergency === false || patch.pausedNewOrders === false || reEnables;
 }
 
 /** Run one optional step inside the caller's transaction; a failure undoes only that step. */
@@ -82,8 +107,8 @@ async function notifyPrefs(query: PgQuery): Promise<NotifyPrefs> {
   return row ? JSON.parse(String(row.value)) as NotifyPrefs : DEFAULT_NOTIFY_PREFS;
 }
 
-/** What a halt committed. `controlRecorded` and `sessionHalted` are false only when that part could not be written. */
-interface HaltResult { control: ControlState; cancel: { state: 'CONFIRMED'; cancelled: number } | null; auditRecorded: boolean; sessionHalted: boolean }
+/** What a halt committed. `auditRecorded` and `sessionHalted` are false only when that part could not be written. */
+interface HaltResult { control: ControlState; cancel: { state: 'CONFIRMED'; cancelled: number } | null; auditRecorded: boolean; sessionHalted: boolean; controlReset: boolean }
 
 export class PostgresEmergency {
   constructor(private readonly session: PostgresRehearsalSession) {}
@@ -100,11 +125,10 @@ export class PostgresEmergency {
       await query('SELECT 1 FROM brainos_sessions WHERE session_id=$1 FOR UPDATE', [BRAINOS_SESSION_ID]);
       await lockFinancialTables(query);
       const at = await postgresClock(query);
-      const [row] = await query(`SELECT value FROM settings WHERE key='control' FOR UPDATE`);
-      let stored: Partial<ControlState> = {};
-      try { stored = row ? JSON.parse(String(row.value)) as Partial<ControlState> : {}; } catch { stored = {}; }
-      const { from, to } = planControlUpdate(stored, actor, patch, undefined, at);
+      const stored = await lockedControlValue(query);
+      const { from, to } = planControlUpdate(stored.value, actor, patch, undefined, at);
       await writeControl(query, to, at);
+      if (stored.unreadable) await appendPostgresJournal(query, 'RISK', UNREADABLE_CONTROL_NOTE, at);
       const cancelled = cancel ? await optional(query, 'mia_cancel', () => cancelPendingRows(query, actor, at)) : null;
       // The SQLite route skips a CLOSED session on stop; pause halts whatever suspendUnit allows (it ignores CLOSED).
       const halted = await optional(query, 'mia_session', async () => {
@@ -118,7 +142,7 @@ export class PostgresEmergency {
       if (kind === 'RISK_HALT') await appendPostgresJournal(query, 'INTERVENTION', `New orders paused by ${actor}`, at);
       if (cancelled?.ok) await appendPostgresJournal(query, 'INTERVENTION', `${cancelled.value} pending entries cancelled by ${actor}`, at);
       return { control: to, cancel: cancelled?.ok ? { state: 'CONFIRMED' as const, cancelled: cancelled.value } : null,
-        auditRecorded: audited.ok, sessionHalted: halted.ok };
+        auditRecorded: audited.ok, sessionHalted: halted.ok, controlReset: stored.unreadable };
     });
   }
 
@@ -129,6 +153,47 @@ export class PostgresEmergency {
     const done = await this.halt(actor, { pausedNewOrders: true }, 'RISK_HALT', false);
     this.published(done.control);
     return { state: 'CONFIRMED' as const, ...problems(done) };
+  }
+
+  /**
+   * POST /api/control on PostgreSQL, for the changes that only reduce risk: pausing, the kill switch, and disabling more
+   * strategies. A change that raises risk (mode, resume, clearing the kill switch, re-enabling a strategy) needs the
+   * owner step-up, which moves with group D, so it is refused with nothing written. Same order as the SQLite route:
+   * the stale-view check, then no write when nothing changes, then a RUNNING session's entries halt (EMERGENCY_HALT
+   * for the kill switch, else RISK_HALT), then the control write. Lock order and savepoints as for halt().
+   */
+  async control(actor: string, patch: ControlPatch, expectedDisabledStrategies?: string[]):
+    Promise<{ ok: true; control: ControlState & Partial<Record<'auditRecorded' | 'sessionHalted' | 'controlReset', boolean>> }
+      | { ok: false; reason: 'STEP_UP_REQUIRED' | 'STALE_STRATEGIES' }> {
+    const done = await this.session.transaction(async query => {
+      await query('SELECT 1 FROM brainos_sessions WHERE session_id=$1 FOR UPDATE', [BRAINOS_SESSION_ID]);
+      await lockFinancialTables(query);
+      const at = await postgresClock(query);
+      const stored = await lockedControlValue(query);
+      const current = controlAuthorityFrom(stored.value).control;
+      if (expectedDisabledStrategies && JSON.stringify(expectedDisabledStrategies) !== JSON.stringify(current.disabledStrategies))
+        return { ok: false as const, reason: 'STALE_STRATEGIES' as const };
+      if (controlRaisesRisk(current, patch)) return { ok: false as const, reason: 'STEP_UP_REQUIRED' as const };
+      const changed = (patch.pausedNewOrders !== undefined && patch.pausedNewOrders !== current.pausedNewOrders)
+        || (patch.emergency !== undefined && patch.emergency !== current.emergency)
+        || (patch.disabledStrategies !== undefined && JSON.stringify(patch.disabledStrategies) !== JSON.stringify(current.disabledStrategies));
+      // An unreadable stored value is always rewritten (never reported as if it were the stored state).
+      if (!changed && !stored.unreadable) return { ok: true as const, control: current, changed: false, problems: {} };
+      const halted = await optional(query, 'mia_session', async () => {
+        const old = await readLocked(query);
+        if (old?.state === 'RUNNING') await suspendUnit(query, old, patch.emergency ? 'EMERGENCY_HALT' : 'RISK_HALT', at);
+      });
+      const { from, to } = planControlUpdate(stored.value, actor, patch, undefined, at);
+      await writeControl(query, to, at);
+      if (stored.unreadable) await appendPostgresJournal(query, 'RISK', UNREADABLE_CONTROL_NOTE, at);
+      const audited = await optional(query, 'mia_audit', () => appendPostgresAudit(query, actor, 'control.update', { from, to }, AUDIT_UNVERIFIED));
+      return { ok: true as const, control: to, changed: true,
+        problems: problems({ control: to, cancel: null, auditRecorded: audited.ok, sessionHalted: halted.ok, controlReset: stored.unreadable }) };
+    });
+    if (!done.ok) return done;
+    if (done.changed) this.published(done.control);
+    // A clean change answers exactly as SQLite does; any part that could not be recorded is named.
+    return { ok: true, control: { ...done.control, ...done.problems } };
   }
 
   /** POST /api/emergency/cancel-pending. */
@@ -189,5 +254,6 @@ function problems(done: HaltResult) {
   return {
     ...(done.auditRecorded ? {} : { auditRecorded: false }),
     ...(done.sessionHalted ? {} : { sessionHalted: false }),
+    ...(done.controlReset ? { controlReset: true } : {}),
   };
 }

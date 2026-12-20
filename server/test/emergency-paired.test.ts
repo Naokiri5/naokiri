@@ -122,21 +122,22 @@ describe('emergency actions: the PostgreSQL API and the SQLite API agree', () =>
   const sqliteTrading = () => JSON.stringify({ ...sqliteState(), audit: undefined,
     events: all<Row>('SELECT version FROM brainos_session_events ORDER BY version') });
 
-  async function call(stores: 'sqlite' | 'postgres', action: string, payload: Record<string, string> = {}) {
+  async function post(stores: 'sqlite' | 'postgres', url: string, payload: Record<string, unknown> = {}) {
     config.offline = true;
     const app = await buildApp(stores === 'postgres' ? { stores: postgresApiStores(new PostgresRehearsalSession(query, schema)) } : {});
     try {
-      return await app.inject({ method: 'POST', url: `/api/emergency/${action}`, headers: { cookie, 'x-mia-csrf': '1' }, payload });
+      return await app.inject({ method: 'POST', url, headers: { cookie, 'x-mia-csrf': '1' }, payload: payload as Record<string, string> });
     } finally { await app.close(); config.offline = offline; }
   }
+  const call = (stores: 'sqlite' | 'postgres', action: string, payload: Record<string, unknown> = {}) => post(stores, `/api/emergency/${action}`, payload);
 
-  /** Run the action on PostgreSQL first (SQLite must not move), then on SQLite, and compare everything. */
-  async function bothAgree(action: string) {
+  /** Run the request on PostgreSQL first (SQLite must not move), then on SQLite, and compare everything. */
+  async function bothAgree(action: string, url = `/api/emergency/${action}`, payload: Record<string, unknown> = {}) {
     const before = sqliteTrading();
-    const onPg = await call('postgres', action);
+    const onPg = await post('postgres', url, payload);
     expect(onPg.statusCode).toBe(200);
     expect(sqliteTrading()).toBe(before);
-    const onSqlite = await call('sqlite', action);
+    const onSqlite = await post('sqlite', url, payload);
     expect(onSqlite.statusCode).toBe(200);
     expect(normalizeApiAnswer(onPg.json())).toEqual(normalizeApiAnswer(onSqlite.json()));
     expect(await pgState()).toEqual(sqliteState());
@@ -214,6 +215,87 @@ describe('emergency actions: the PostgreSQL API and the SQLite API agree', () =>
     const state = await pgState();
     expect(state.control).toMatchObject({ pausedNewOrders: true });
     expect(state.session).toMatchObject({ state: 'ENTRY_SUSPENDED_RISK_HALT' });
+  });
+
+  const control = (payload: Record<string, unknown>) => bothAgree('control', '/api/control', payload);
+
+  it('the control panel: pause, disable a strategy and the kill switch agree on both stores', async () => {
+    const paused = await control({ pausedNewOrders: true });
+    expect(paused).toMatchObject({ pausedNewOrders: true, emergency: false });
+    expect((await pgState()).session).toMatchObject({ state: 'ENTRY_SUSPENDED_RISK_HALT' });
+    // Repeating it changes nothing in either store.
+    await control({ pausedNewOrders: true });
+    expect(await control({ disabledStrategies: ['trend_pullback'], expectedDisabledStrategies: [] }))
+      .toMatchObject({ disabledStrategies: ['trend_pullback'] });
+    expect(await control({ emergency: true })).toMatchObject({ emergency: true });
+  });
+
+  it('the kill switch from the control panel halts a running session as an emergency', async () => {
+    await control({ emergency: true });
+    expect((await pgState()).session).toMatchObject({ state: 'EMERGENCY_KILL_SWITCH', suspend_reason: 'EMERGENCY_HALT' });
+  });
+
+  it('refuses risk-raising control changes on PostgreSQL with nothing written', async () => {
+    await control({ pausedNewOrders: true, disabledStrategies: ['trend_pullback'] });
+    const before = JSON.stringify(await pgState());
+    const sqliteBefore = sqliteTrading();
+    for (const payload of [{ mode: 'OBSERVE' }, { pausedNewOrders: false }, { emergency: false }, { disabledStrategies: [] },
+      { mode: 'PAPER', password: PASSPHRASE }]) {
+      const res = await post('postgres', '/api/control', payload);
+      expect({ payload, status: res.statusCode }).toEqual({ payload, status: 503 });
+      expect(res.json().error).toContain('ROUTE_NOT_ON_POSTGRES');
+    }
+    expect(JSON.stringify(await pgState())).toBe(before);
+    expect(sqliteTrading()).toBe(sqliteBefore);
+  });
+
+  it('refuses a stale strategy view with 409 on both stores', async () => {
+    for (const stores of ['postgres', 'sqlite'] as const) {
+      const res = await post(stores, '/api/control', { disabledStrategies: ['trend_pullback'], expectedDisabledStrategies: ['other'] });
+      expect(res.statusCode).toBe(409);
+    }
+    expect((await pgState()).control).toMatchObject({ disabledStrategies: [] });
+  });
+
+  it('the control panel kill switch commits over a damaged control value and audit chain', async () => {
+    await query(`UPDATE settings SET value='{bad' WHERE key='control'`);
+    await query(`UPDATE audit_log SET hash='not-a-hash' WHERE id=(SELECT MAX(id) FROM audit_log)`);
+    const res = await post('postgres', '/api/control', { emergency: true });
+    expect(res.statusCode).toBe(200);
+    expect((await pgState()).control).toMatchObject({ mode: 'OBSERVE', emergency: true });
+  });
+
+  it('the control panel reports a session halt or audit row it could not write', async () => {
+    await query(`UPDATE brainos_sessions SET state='NOT_A_STATE'`);
+    await query(`UPDATE audit_log SET hash='not-a-hash' WHERE id=(SELECT MAX(id) FROM audit_log)`);
+    const res = await post('postgres', '/api/control', { pausedNewOrders: true });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ pausedNewOrders: true, sessionHalted: false, auditRecorded: false });
+  });
+
+  it('an unreadable control value is rewritten and reported, even when the patch matches the default', async () => {
+    await query(`UPDATE settings SET value='[1,2]' WHERE key='control'`);
+    const res = await post('postgres', '/api/control', { disabledStrategies: [] });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ mode: 'OBSERVE', controlReset: true });
+    const stored = JSON.parse(String((await query(`SELECT value FROM settings WHERE key='control'`))[0].value));
+    expect(stored).toMatchObject({ mode: 'OBSERVE', disabledStrategies: [] });
+    const notes = await query(`SELECT summary FROM journal WHERE kind='RISK' AND summary LIKE 'Stored owner control was unreadable%'`);
+    expect(notes).toHaveLength(1);
+  });
+
+  it('leaves a session that is not RUNNING as it is, like SQLite', async () => {
+    await control({ pausedNewOrders: true });
+    await control({ emergency: true });
+    expect((await pgState()).session).toMatchObject({ state: 'ENTRY_SUSPENDED_RISK_HALT' });
+  });
+
+  it('refuses the current mode and BOUNDED_LIVE on PostgreSQL', async () => {
+    for (const mode of ['PAPER', 'BOUNDED_LIVE']) {
+      const res = await post('postgres', '/api/control', { mode, password: PASSPHRASE });
+      expect(res.statusCode).toBe(503);
+    }
+    expect((await pgState()).control).toMatchObject({ mode: 'PAPER' });
   });
 
   it('still needs an owner session on PostgreSQL', async () => {
